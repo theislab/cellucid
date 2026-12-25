@@ -158,16 +158,29 @@ test('a run tests one state of each sibling: every checkout takes the commit the
   assert.deepEqual(/for repository in ([^;]+);/.exec(command)[1].trim().split(/\s+/).sort(), read);
 });
 
-test('every workflow that checks out code ends a download that stands still, so that the checkout asks again', () => {
-  // `actions/checkout` tries a fetch three times, but only one that ends: git waits on a silent line for ever by itself.
+test('every checkout of every workflow comes through a download that stands still and a connection that never comes about', () => {
+  const isCheckout = step => String(step?.uses ?? '').startsWith('actions/checkout@');
   const names = readdirSync(new URL('../.github/workflows/', import.meta.url)).filter(name => /\.ya?ml$/.test(name));
-  const checkingOut = names.filter(name => Object.values(readWorkflow(name).jobs)
-    .some(job => job.steps?.some(step => String(step.uses ?? '').startsWith('actions/checkout@'))));
+  const checkingOut = names.filter(name => Object.values(readWorkflow(name).jobs).some(job => job.steps?.some(isCheckout)));
   assert.ok(checkingOut.includes('test.yml') && checkingOut.includes('deploy.yml'));
   for (const name of checkingOut) {
-    const { GIT_HTTP_LOW_SPEED_LIMIT: bytes, GIT_HTTP_LOW_SPEED_TIME: seconds } = readWorkflow(name).env ?? {};
+    // `actions/checkout` tries a fetch three times, but only one that ends: git waits on a silent line for ever by itself.
+    const { env = {}, jobs } = readWorkflow(name);
+    const { GIT_HTTP_LOW_SPEED_LIMIT: bytes, GIT_HTTP_LOW_SPEED_TIME: seconds } = env;
     assert.ok(Number(bytes) > 0 && Number(seconds) > 0, `${name}: env names git's lowest speed and for how long`);
-    // Three tries and the two waits of up to 20 s between them fit into the five minutes a checkout has.
-    assert.ok(3 * Number(seconds) + 40 < 300, `${name}: three tries end before the step's own limit`);
+    // That speed is asked only of a connection that stands. One that never comes about lasts five minutes in git, which
+    // has no limit for it: the step's own limit ends it, and the same checkout is asked once more.
+    for (const [id, { steps = [] }] of Object.entries(jobs)) {
+      for (let at = 0; at < steps.length; at++) {
+        if (!isCheckout(steps[at])) continue;
+        const [first, again] = [steps[at], steps[++at]];
+        const where = `${name}, ${id}: "${first.name}"`;
+        assert.ok(first.id && first['continue-on-error'] === true && first['timeout-minutes'] <= 5, `${where} is a first try with a limit`);
+        assert.equal(again?.if, `steps.${first.id}.outcome == 'failure'`, `${where} is asked once more where it failed`);
+        assert.deepEqual([again.uses, again.with, again['continue-on-error']], [first.uses, first.with, undefined], `${where}: the second asks for the same, and its failure counts`);
+        // Three tries and the two waits of up to 20 s between them fit into it.
+        assert.ok(3 * Number(seconds) + 40 < 60 * again['timeout-minutes'], `${where}: three tries end before the second step's own limit`);
+      }
+    }
   }
 });

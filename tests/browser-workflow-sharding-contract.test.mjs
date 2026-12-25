@@ -136,6 +136,8 @@ test('the first job tells a push, a pull request, a night, one with nothing to a
     const asked = kind.steps.filter(step => runsIn(step, { github, inputs, status: 'success' }));
     return { run: evaluate(given, { github, steps: asked.length === 0 ? {} : { [kind.steps.at(-1).id]: { outputs: { run: said } } } }), steps: asked.length };
   };
+  // Every step but the checkout's second try, which only a first one that failed asks for.
+  const asking = kind.steps.filter(step => !/^steps\.\S+\.outcome == 'failure'$/.test(step.if ?? '')).length;
   assert.deepEqual(kindOf({ event_name: 'push' }), { run: 'push', steps: 0 }, 'a push waits for no checkout');
   assert.deepEqual(kindOf({ event_name: 'pull_request' }), { run: 'pull_request', steps: 0 });
   // By hand a person asks for one or the other, and for a night's shape by default.
@@ -143,12 +145,12 @@ test('the first job tells a push, a pull request, a night, one with nothing to a
   assert.deepEqual([ask.options, ask.default], [['night', 'everything'], 'night']);
   const byHand = { event_name: 'workflow_dispatch' };
   assert.deepEqual(kindOf(byHand, '', { ask: 'everything' }), { run: 'whole', steps: 0 });
-  for (const said of ['night', 'night-and-push']) assert.deepEqual(kindOf(byHand, said, { ask: 'night' }), { run: said, steps: kind.steps.length });
+  for (const said of ['night', 'night-and-push']) assert.deepEqual(kindOf(byHand, said, { ask: 'night' }), { run: said, steps: asking });
   // Each night of the week is one of the two: Sunday's is the whole matrix, the others ask GitHub.
   const nights = Object.fromEntries(workflow.on.schedule.map(({ cron }) => [cron.split(' ').at(-1), { event_name: 'schedule', event: { schedule: cron } }]));
   assert.deepEqual(Object.keys(nights).sort(), ['0', '1-6']);
   assert.deepEqual(kindOf(nights['0']), { run: 'whole', steps: 0 });
-  for (const said of ['night', 'night-and-push', NOTHING]) assert.deepEqual(kindOf(nights['1-6'], said), { run: said, steps: kind.steps.length });
+  for (const said of ['night', 'night-and-push', NOTHING]) assert.deepEqual(kindOf(nights['1-6'], said), { run: said, steps: asking });
   assert.deepEqual(['0', '1-6'].map(days => expand(workflow['run-name'], { github: nights[days] }).split(':')[0]), ['Weekly', 'Nightly']);
   assert.equal(new Set(ask.options.map(one => expand(workflow['run-name'], { github: byHand, inputs: { ask: one } }))).size, 2, 'the title says which');
 

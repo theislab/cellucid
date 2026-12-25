@@ -23,6 +23,8 @@ permissions:
 
 # A download from GitHub that stands still for a minute ends, and the checkout
 # step asks again (it tries three times), instead of waiting for its time limit.
+# Git has no limit for a connection that never comes about: there the step's own
+# limit ends the first try, and the step after it checks out once more.
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
@@ -34,6 +36,14 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out the exact source
+        id: source
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+
+      - name: Check out the exact source, once more
+        if: steps.source.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@v7
 
       - name: Install Node.js

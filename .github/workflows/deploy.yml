@@ -52,6 +52,8 @@ concurrency:
 
 # A download from GitHub that stands still for a minute ends, and the checkout
 # step asks again (it tries three times), instead of waiting for its time limit.
+# Git has no limit for a connection that never comes about: there the step's own
+# limit ends the first try, and the step after it checks out once more.
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
@@ -80,14 +82,23 @@ jobs:
       # but the scripts: git fetches the one document the decision reads of a
       # commit when it is asked for.
       - name: Check out the history of main and the scripts
+        id: history
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/checkout@v7
-        with:
+        with: &history-files
           ref: main
           fetch-depth: 0
           filter: tree:0
           sparse-checkout: |
             /scripts/
           sparse-checkout-cone-mode: false
+
+      - name: Check out the history of main and the scripts, once more
+        if: steps.history.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/checkout@v7
+        with: *history-files
 
       - name: Install Node.js
         uses: actions/setup-node@v7
@@ -107,11 +118,20 @@ jobs:
           node scripts/deploy-decision.mjs "${options[@]}"
 
       - name: Check out the commit
+        id: commit
         if: steps.decision.outputs.commit != ''
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/checkout@v7
-        with:
+        with: &commit-files
           ref: ${{ steps.decision.outputs.commit }}
           path: site
+
+      - name: Check out the commit, once more
+        if: steps.commit.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/checkout@v7
+        with: *commit-files
 
       # The one file that is not the commit's: it says which commit is served
       # (`scripts/deploy-decision.mjs`).

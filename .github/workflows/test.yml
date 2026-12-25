@@ -65,6 +65,8 @@ env:
   CELLUCID_SECOND_TRIES: "1"
   # A download from GitHub that stands still for a minute ends, and the checkout
   # step asks again (it tries three times), instead of waiting for its time limit.
+  # Git has no limit for a connection that never comes about: there the step's own
+  # limit ends the first try, and the step after it checks out once more.
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
 
@@ -88,10 +90,19 @@ jobs:
       run: ${{ steps.night.outputs.run || (github.event_name == 'push' || github.event_name == 'pull_request') && github.event_name || 'whole' }}
     steps:
       - name: Check out the scripts
+        id: scripts
         if: github.event.schedule == '17 3 * * 1-6' || inputs.ask == 'night'
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/checkout@v7
-        with:
+        with: &scripts-files
           sparse-checkout: scripts
+
+      - name: Check out the scripts, once more
+        if: steps.scripts.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/checkout@v7
+        with: *scripts-files
 
       - name: Read what of this commit was answered
         id: night
@@ -183,13 +194,25 @@ jobs:
 
     steps: &contracts-of-a-part
       - name: Check out the exact source
+        id: source
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/checkout@v7
-        with:
+        with: &source-files
           path: cellucid
 
-      - name: Check out the published dataset session presets, their reader and the datasets the validation tests read
+      - name: Check out the exact source, once more
+        if: steps.source.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@v7
-        with:
+        with: *source-files
+
+      - name: Check out the published dataset session presets, their reader and the datasets the validation tests read
+        id: cellucid-datasets
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with: &cellucid-datasets-files
           repository: theislab/cellucid-datasets
           ref: ${{ needs.siblings.outputs.cellucid-datasets }}
           path: cellucid-datasets
@@ -204,9 +227,18 @@ jobs:
             scripts/started.mjs
           sparse-checkout-cone-mode: false
 
-      - name: Check out the Python package's copies of the shared documents and golden history, and the documentation
+      - name: Check out the published dataset session presets, their reader and the datasets the validation tests read, once more
+        if: steps.cellucid-datasets.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@v7
-        with:
+        with: *cellucid-datasets-files
+
+      - name: Check out the Python package's copies of the shared documents and golden history, and the documentation
+        id: cellucid-python
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with: &cellucid-python-files
           repository: theislab/cellucid-python
           ref: ${{ needs.siblings.outputs.cellucid-python }}
           path: cellucid-python
@@ -269,9 +301,18 @@ jobs:
             tests/fixtures/viewer_protocol.json
           sparse-checkout-cone-mode: false
 
-      - name: Check out the R package's copies of the shared documents and golden history
+      - name: Check out the Python package's copies of the shared documents and golden history, and the documentation, once more
+        if: steps.cellucid-python.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@v7
-        with:
+        with: *cellucid-python-files
+
+      - name: Check out the R package's copies of the shared documents and golden history
+        id: cellucid-r
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with: &cellucid-r-files
           repository: theislab/cellucid-r
           ref: ${{ needs.siblings.outputs.cellucid-r }}
           path: cellucid-r
@@ -319,9 +360,18 @@ jobs:
             tests/testthat/fixtures/viewer_protocol.json
           sparse-checkout-cone-mode: false
 
-      - name: Check out the annotation repository's contract corpus
+      - name: Check out the R package's copies of the shared documents and golden history, once more
+        if: steps.cellucid-r.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@v7
-        with:
+        with: *cellucid-r-files
+
+      - name: Check out the annotation repository's contract corpus
+        id: cellucid-annotation
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with: &cellucid-annotation-files
           repository: theislab/cellucid-annotation
           ref: ${{ needs.siblings.outputs.cellucid-annotation }}
           path: cellucid-annotation
@@ -330,9 +380,18 @@ jobs:
             tests/fixtures/contract-corpus.json
           sparse-checkout-cone-mode: false
 
-      - name: Check out the reference library's entries and their catalog
+      - name: Check out the annotation repository's contract corpus, once more
+        if: steps.cellucid-annotation.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@v7
-        with:
+        with: *cellucid-annotation-files
+
+      - name: Check out the reference library's entries and their catalog
+        id: cellucid-library
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with: &cellucid-library-files
           repository: theislab/cellucid-library
           ref: ${{ needs.siblings.outputs.cellucid-library }}
           path: cellucid-library
@@ -341,6 +400,12 @@ jobs:
             library/
             sources/*.json
           sparse-checkout-cone-mode: false
+
+      - name: Check out the reference library's entries and their catalog, once more
+        if: steps.cellucid-library.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/checkout@v7
+        with: *cellucid-library-files
 
       - name: Install Node.js
         uses: actions/setup-node@v7
@@ -450,6 +515,14 @@ jobs:
     steps:
       - &check-out
         name: Check out the exact source
+        id: source-2
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+
+      - &check-out-again
+        name: Check out the exact source, once more
+        if: steps.source-2.outcome == 'failure'
         timeout-minutes: 5
         uses: actions/checkout@v7
 
@@ -724,6 +797,7 @@ jobs:
 
     steps:
       - *check-out
+      - *check-out-again
       - *install-node
       - *install-dependencies
       - *install-engine
@@ -785,6 +859,7 @@ jobs:
 
     steps: &specs-of-a-set
       - *check-out
+      - *check-out-again
       - *install-node
       - *install-dependencies
       - *widen-windows-ports
@@ -900,6 +975,7 @@ jobs:
 
     steps:
       - *check-out
+      - *check-out-again
       - *install-node
       - *install-dependencies
       - *widen-windows-ports
@@ -957,6 +1033,7 @@ jobs:
 
     steps:
       - *check-out
+      - *check-out-again
       - *install-node
       - *install-dependencies
       - *keep-apt-to-distribution
@@ -1079,6 +1156,7 @@ jobs:
 
     steps:
       - *check-out
+      - *check-out-again
       - *install-node
       - *install-dependencies
       - *keep-apt-to-distribution
@@ -1091,9 +1169,11 @@ jobs:
       # driver calls (`round_trip_dump.py`, which imports nothing else under
       # `tests/`): the package's own files, not its documentation.
       - name: Check out cellucid-python
-        timeout-minutes: 5
+        id: cellucid-python-2
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/checkout@v7
-        with:
+        with: &cellucid-python-2-files
           repository: theislab/cellucid-python
           ref: ${{ needs.siblings.outputs.cellucid-python }}
           path: siblings/cellucid-python
@@ -1108,13 +1188,27 @@ jobs:
             /tests/round_trip_dump.py
           sparse-checkout-cone-mode: false
 
-      - name: Check out cellucid-r
+      - name: Check out cellucid-python, once more
+        if: steps.cellucid-python-2.outcome == 'failure'
         timeout-minutes: 5
         uses: actions/checkout@v7
-        with:
+        with: *cellucid-python-2-files
+
+      - name: Check out cellucid-r
+        id: cellucid-r-2
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with: &cellucid-r-2-files
           repository: theislab/cellucid-r
           ref: ${{ needs.siblings.outputs.cellucid-r }}
           path: siblings/cellucid-r
+
+      - name: Check out cellucid-r, once more
+        if: steps.cellucid-r-2.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/checkout@v7
+        with: *cellucid-r-2-files
 
       # The datasets' catalog whole: every entry of `datasets.json` with its
       # preset. The specs open their samples (`SAMPLES`) from it as a person
@@ -1122,9 +1216,11 @@ jobs:
       # once it has read every entry it names (`anndata-catalog.js`
       # `describe`): an entry left out of the checkout empties the picker.
       - name: Check out the datasets' catalog
-        timeout-minutes: 10
+        id: cellucid-datasets-2
+        timeout-minutes: 5
+        continue-on-error: true
         uses: actions/checkout@v7
-        with:
+        with: &cellucid-datasets-2-files
           repository: theislab/cellucid-datasets
           ref: ${{ needs.siblings.outputs.cellucid-datasets }}
           path: siblings/cellucid-datasets
@@ -1132,6 +1228,12 @@ jobs:
           sparse-checkout: |
             anndata/
           sparse-checkout-cone-mode: false
+
+      - name: Check out the datasets' catalog, once more
+        if: steps.cellucid-datasets-2.outcome == 'failure'
+        timeout-minutes: 10
+        uses: actions/checkout@v7
+        with: *cellucid-datasets-2-files
 
       - name: Install Python
         timeout-minutes: 5
@@ -1304,6 +1406,7 @@ jobs:
 
     steps:
       - *check-out
+      - *check-out-again
       - *install-node
 
       - name: Fetch the parts' records
