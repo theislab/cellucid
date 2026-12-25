@@ -74,6 +74,7 @@ import { viewNameInValue } from '../../../actions/targets/views.js';
 import { cancelled, isCancellation } from '../../../../utils/abort.js';
 import { registerStepRevealer, revealTurn, subscribeTurns, undoAgentTurn } from '../../../agent/history-link.js';
 import { askHowToUndoTurn } from '../../../agent/undo-turn-question.js';
+import { dispatchChoice } from '../../../actions/control-dispatch.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 import { downloadBlob, fileNameEnding } from '../../../utils/download.js';
 import { HISTORY_WAITS_FOR_DATASET, openADatasetTo } from '../../../../words/no-dataset.js';
@@ -425,16 +426,15 @@ export function initStateSection({
     toastEdit(text, entry === null ? null : () => void act('history.journal.undo', { entry, history }, 'Undo'));
   }
 
+  /** Show a step, unless it is chosen already. */
+  const showStep = step => dispatchChoice('history.jump', { step }, () => view?.headId === step, () => move('history.jump', { step }, 'Showing the step'));
+
   const ops = {
     show(row) {
       switch (row.kind) {
         case 'fork': return ops.switchBranch(row.branch.id);
-        case 'step': if (row.step.id !== view?.headId) return move('history.jump', { step: row.step.id }, 'Showing the step'); return undefined;
-        case 'turn': case 'group': case 'run': {
-          const last = row.stepIds[row.stepIds.length - 1];
-          if (last !== view?.headId) return move('history.jump', { step: last }, 'Showing the step');
-          return undefined;
-        }
+        case 'step': return showStep(row.step.id);
+        case 'turn': case 'group': case 'run': return showStep(row.stepIds[row.stepIds.length - 1]);
         default: return undefined;
       }
     },

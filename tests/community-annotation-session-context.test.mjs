@@ -219,7 +219,7 @@ test('a pending debounced save is written when the page is hidden or unloaded', 
   }
 });
 
-test('an own suggestion taken in without markers is kept and read back without them, and the scope stays valid', () => {
+test('an own file taken in is kept and read back whole, a suggestion without markers and a vote on a suggestion not read here, and the scope stays valid', () => {
   // A person's file may hold a suggestion with no markers (they are
   // optional on the wire). Taken in from the file, kept, and read back when
   // the page opens again, it gained a `markers` key holding undefined, which
@@ -239,7 +239,7 @@ test('an own suggestion taken in without markers is kept and read back without t
     suggestions: {
       'cell_type:Alpha': [{ id: 'ghid_42_alpha-1', label: 'Alpha (mine)', proposedBy: 'ghid_42', proposedAt: '2026-07-30T01:02:03.456Z' }],
     },
-    votes: { 'ghid_42_alpha-1': 'up' },
+    votes: { 'ghid_42_alpha-1': 'up', 'ghid_7_alpha-2': 'down' },
   };
   const sessions = [];
   const open = () => {
@@ -265,7 +265,7 @@ test('an own suggestion taken in without markers is kept and read back without t
     assert.equal(kept.label, 'Alpha (mine)');
     assert.equal(Object.hasOwn(kept, 'markers') && kept.markers === undefined, false);
     // What it publishes next is a valid file.
-    assert.deepEqual(again.session.buildUserFileDocument({ githubUserId: 42 }).votes, { 'ghid_42_alpha-1': 'up' });
+    assert.deepEqual(again.session.buildUserFileDocument({ githubUserId: 42 }).votes, own.votes);
   } finally {
     for (const session of sessions) {
       if (session._saveTimer !== null) clearTimeout(session._saveTimer);

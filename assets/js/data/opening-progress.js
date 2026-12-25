@@ -139,7 +139,7 @@ export function openingCancelledError(title) {
  *   requests to a host this opening reads from are spaced at now (`host-link-memory.js` `hostPaceNow`), or null:
  *   shown with its own Forget, beside the step it slows (`short` where the host is named beside it, `line` with it)
  * @property {number|null} percent - 0–100 when known
- * @property {number} bytes - Bytes read for the opening: of a file read whole, those that arrived
+ * @property {number} bytes - Bytes read for the opening: of a file read whole, those of it that are here
  * @property {number} elapsedMs - How long the opening has taken, the time it waited on the person left out
  * @property {string|null} message - The outcome, once it ended
  * @property {number|null} listed - What ended opened no dataset: a catalog whose datasets, this many, are now listed;
@@ -187,6 +187,7 @@ class Opening {
     this.cancels = new Set();
     /** @type {Map<number, Object>} The opening's reads, latest report of each */
     this.reads = new Map();
+    /** When the first byte arrived, of the download under way where one started over. */
     this.firstByteAt = null;
     /** @type {string|null} Why a request is being made again */
     this.retrying = null;
@@ -198,7 +199,10 @@ class Opening {
      * cannot be read in parts: `whole-read-notice.js`)
      */
     this.note = null;
-    /** @type {{bytes: number, total: number|null}|null} A whole-file read under way (a host that serves no ranges) */
+    /**
+     * @type {{bytes: number, total: number|null, before: number}|null} A whole-file read under way (a host that serves
+     *   no ranges); `before`: the bytes here (a set's other files) when its download started over, not in the rate
+     */
     this.wholeFileRead = null;
     /** Transfers log keys that were active before the opening began. */
     this.knownTransfers = new Set();
@@ -635,7 +639,8 @@ export class OpeningProgress {
       ? 0
       : now - opening.firstByteAt - opening.personWaitMs
         - (opening.personWaiting ? personWaitSinceFirstByte(opening, now) : 0);
-    const rate = bytes > 0 && since >= 500 && !opening.personWaiting && !latest?.step ? bytes / since : null;
+    const timed = bytes - (opening.wholeFileRead?.before ?? 0);
+    const rate = timed > 0 && since >= 500 && !opening.personWaiting && !latest?.step ? timed / since : null;
     // How far the opening is, over everything it has planned to read: one
     // numerator and one denominator for all of its reads (each read's
     // planned bytes, once it has said them). A read joining the opening adds
@@ -773,12 +778,19 @@ export class OpeningProgress {
       const ours = entries.filter(entry => entry.status === 'active' && !opening.knownTransfers.has(entry.key));
       const retrying = ours.find(entry => entry.retrying !== null)?.retrying ?? null;
       const waiting = ours.find(entry => entry.waiting != null)?.waiting ?? null;
-      if (ours.some(entry => entry.bytes > 0)) opening.firstByteAt ??= performance.now();
       const whole = ours.find(entry => entry.mode === 'download') ?? null;
+      let before = opening.wholeFileRead?.before ?? 0;
+      if (whole !== null && whole.fileBytes < (opening.wholeFileRead?.bytes ?? 0)) {
+        // Its download started over: so do its count and the rate.
+        before = whole.fileBytes;
+        opening.firstByteAt = null;
+        opening.personWaitMs = 0;
+      }
+      if (ours.some(entry => entry.fileBytes > (entry === whole ? before : 0))) opening.firstByteAt ??= performance.now();
       const wholeChanged = whole === null
         ? opening.wholeFileRead !== null
-        : opening.wholeFileRead?.bytes !== whole.bytes;
-      opening.wholeFileRead = whole === null ? null : { bytes: whole.bytes, total: whole.total };
+        : opening.wholeFileRead?.bytes !== whole.fileBytes;
+      opening.wholeFileRead = whole === null ? null : { bytes: whole.fileBytes, total: whole.total, before };
       // Bytes still arriving for a request under way are progress too.
       const transferMark = ours.map(entry => `${entry.key}:${entry.bytes}:${entry.lastArrivalAt}`).join(',');
       const arrived = transferMark !== opening.transferMark;

@@ -582,6 +582,56 @@ test('highlight pages expose roving tabs and complete keyboard operations with f
   });
 });
 
+test('a page on its way is shown once, however often its tab is pressed, and the last tab pressed is the page shown', { concurrency: false }, async () => {
+  await withFakeDOM(async document => {
+    const tabs = document.createElement('div');
+    const addButton = document.createElement('button');
+    document.body.appendChild(tabs);
+    document.body.appendChild(addButton);
+    const { operations, state } = createState();
+    const removeActions = provideHighlightActions({ state });
+    const pagesUi = initHighlightPagesUI({ state, dom: { addPageBtn: addButton, pagesTabsEl: tabs } });
+    state.onChange = pagesUi.renderHighlightPages;
+    const press = index => tabs.querySelectorAll('.highlight-page-tab-activate')[index].dispatch('click');
+
+    // A double-click: two presses, then the name's own event, before the page is shown.
+    press(1);
+    press(1);
+    tabs.querySelectorAll('.highlight-page-tab-name')[1].dispatch('dblclick');
+    assert.equal(state.activePageId, 'page_1', 'not shown yet');
+    await settleActions();
+    assert.deepEqual(operations, [['switch', 'page_2']]);
+    assert.notEqual(tabs.querySelector('.highlight-page-tab-input'), null, 'then renamed');
+    pagesUi.renderHighlightPages();
+
+    // Another page and back, before the other one is shown.
+    press(0);
+    press(1);
+    await settleActions();
+    assert.equal(state.activePageId, 'page_2');
+
+    // The page on its way, a page made meanwhile, and the first one again: the last press is what is shown.
+    press(0);
+    addButton.dispatch('click');
+    press(0);
+    await settleActions();
+    assert.equal(state.activePageId, 'page_1');
+    press(1);
+    await settleActions();
+
+    // Shown, it is not shown again; left, it is.
+    operations.length = 0;
+    press(1);
+    await settleActions();
+    assert.deepEqual(operations, []);
+    press(0);
+    await settleActions();
+    assert.deepEqual(operations, [['switch', 'page_1']]);
+    pagesUi.destroy?.();
+    removeActions();
+  });
+});
+
 test('a page color drag publishes once per frame, and its final color on change', { concurrency: false }, async () => {
   const frames = [];
   const previous = {

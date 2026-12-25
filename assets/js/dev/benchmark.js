@@ -538,6 +538,10 @@ export class MeshSurfaceSampler {
 
 /**
  * Generate synthetic point cloud data
+ *
+ * The alpha byte of every generated color is 255: it says in which layer a
+ * cell is drawn, not how transparent it is (`rendering/alpha-visibility.js`),
+ * and generated cells are all drawn as usual.
  */
 export class SyntheticDataGenerator {
   /**
@@ -616,7 +620,7 @@ export class SyntheticDataGenerator {
         colors[cidx] = Math.round(Math.max(0, Math.min(1, bodyColor[0] + (syntheticUnitRandom() - 0.5) * 0.12)) * 255);
         colors[cidx + 1] = Math.round(Math.max(0, Math.min(1, bodyColor[1] + (syntheticUnitRandom() - 0.5) * 0.12)) * 255);
         colors[cidx + 2] = Math.round(Math.max(0, Math.min(1, bodyColor[2] + (syntheticUnitRandom() - 0.5) * 0.12)) * 255);
-        colors[cidx + 3] = 255; // full alpha
+        colors[cidx + 3] = 255;
       } else {
         // Tentacle point
         const tentacleIdx = Math.floor((r - bodyFreq) / tentacleFreq);
@@ -661,7 +665,7 @@ export class SyntheticDataGenerator {
         colors[cidx] = Math.round(Math.max(0, Math.min(1, tentColor[0] + (syntheticUnitRandom() - 0.5) * 0.08)) * 255);
         colors[cidx + 1] = Math.round(Math.max(0, Math.min(1, tentColor[1] + (syntheticUnitRandom() - 0.5) * 0.08)) * 255);
         colors[cidx + 2] = Math.round(Math.max(0, Math.min(1, tentColor[2] + (syntheticUnitRandom() - 0.5) * 0.08)) * 255);
-        colors[cidx + 3] = 255; // full alpha
+        colors[cidx + 3] = 255;
       }
     }
 
@@ -767,7 +771,7 @@ export class SyntheticDataGenerator {
       colors[cidx] = Math.round(Math.max(0, Math.min(1, color[0] + (syntheticUnitRandom() - 0.5) * 0.08)) * 255);
       colors[cidx + 1] = Math.round(Math.max(0, Math.min(1, color[1] + (syntheticUnitRandom() - 0.5) * 0.08)) * 255);
       colors[cidx + 2] = Math.round(Math.max(0, Math.min(1, color[2] + (syntheticUnitRandom() - 0.5) * 0.08)) * 255);
-      colors[cidx + 3] = 255; // full alpha
+      colors[cidx + 3] = 255;
     }
 
     const elapsed = performance.now() - startTime;
@@ -884,7 +888,7 @@ export class SyntheticDataGenerator {
       colors[cidx] = Math.round(Math.max(0, Math.min(1, cluster.color[0] + (syntheticUnitRandom() - 0.5) * 0.06)) * 255);
       colors[cidx + 1] = Math.round(Math.max(0, Math.min(1, cluster.color[1] + (syntheticUnitRandom() - 0.5) * 0.06)) * 255);
       colors[cidx + 2] = Math.round(Math.max(0, Math.min(1, cluster.color[2] + (syntheticUnitRandom() - 0.5) * 0.06)) * 255);
-      colors[cidx + 3] = 255; // full alpha
+      colors[cidx + 3] = 255;
     }
 
     const elapsed = performance.now() - startTime;
@@ -1098,7 +1102,7 @@ export class SyntheticDataGenerator {
         colors[cidx] = Math.round(clamp01(base[0]) * 255);
         colors[cidx + 1] = Math.round(clamp01(base[1]) * 255);
         colors[cidx + 2] = Math.round(clamp01(base[2]) * 255);
-        colors[cidx + 3] = 255; // the layer of a cell drawn as usual (`rendering/alpha-visibility.js`)
+        colors[cidx + 3] = 255;
       }
     }
 
@@ -1192,7 +1196,7 @@ export class SyntheticDataGenerator {
       colors[cidx] = Math.round(Math.max(0, Math.min(1, cluster.color[0] + (syntheticUnitRandom() - 0.5) * 0.1)) * 255);
       colors[cidx + 1] = Math.round(Math.max(0, Math.min(1, cluster.color[1] + (syntheticUnitRandom() - 0.5) * 0.1)) * 255);
       colors[cidx + 2] = Math.round(Math.max(0, Math.min(1, cluster.color[2] + (syntheticUnitRandom() - 0.5) * 0.1)) * 255);
-      colors[cidx + 3] = 255; // full alpha
+      colors[cidx + 3] = 255;
     }
 
     const elapsed = performance.now() - startTime;
@@ -1224,7 +1228,7 @@ export class SyntheticDataGenerator {
       colors[cidx] = Math.floor(syntheticUnitRandom() * 256);
       colors[cidx + 1] = Math.floor(syntheticUnitRandom() * 256);
       colors[cidx + 2] = Math.floor(syntheticUnitRandom() * 256);
-      colors[cidx + 3] = 255; // full alpha
+      colors[cidx + 3] = 255;
     }
 
     const elapsed = performance.now() - startTime;
@@ -1328,7 +1332,7 @@ export class SyntheticDataGenerator {
       colors[cidx + 2] = normalizedByte(
         blue + (syntheticUnitRandom() - 0.5) * 0.05
       );
-      colors[cidx + 3] = 255; // full alpha
+      colors[cidx + 3] = 255;
     }
 
     const elapsed = performance.now() - startTime;

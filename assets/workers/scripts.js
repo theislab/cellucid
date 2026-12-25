@@ -5,9 +5,9 @@
 import { workerScript } from '../js/workers/worker-script.js';
 
 /** @returns {URL} assets/js/data/anndata-reader-worker.js */
-export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.504088b43a16.js');
+export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.fb9b99784254.js');
 /** @returns {URL} assets/js/app/ui/modules/benchmark/generation-worker.js */
-export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.50d59fc32458.js');
+export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.4e47531a82bf.js');
 /** @returns {URL} assets/js/data/byte-range-cache-worker.js */
 export const byteRangeCacheWorkerScript = () => workerScript(import.meta.url, '../js/data/byte-range-cache-worker.js', './byte-range-cache-worker.695658767eb8.js');
 /** @returns {URL} assets/js/app/worker-pool/pool-worker.js */

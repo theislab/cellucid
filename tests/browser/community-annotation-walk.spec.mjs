@@ -29,9 +29,11 @@
  *   GitHub grants or refuses it, and Back is the page as it was;
  * - a sign-in on the page, and a page opened signed in, take in the person's
  *   own file as GitHub holds it before any Pull: its votes are theirs here,
- *   beside everybody's as last pulled, and nothing is unpublished;
+ *   beside everybody's as last pulled, a Publish before the first Pull keeps
+ *   those on suggestions not read here yet, and nothing is unpublished;
  * - two authors merge and undo merges: each keeps what they have not
- *   published and takes what the other published;
+ *   published and takes what the other published, and an author's Publish
+ *   before the first Pull leaves the repository's settings and merges;
  * - a dropped connection while publishing, and a sign-in GitHub refuses
  *   (expired): signed out, the repository and the unpublished vote kept.
  */
@@ -844,14 +846,17 @@ test.describe('community annotation walk', () => {
     expect(said[0]).toContain('The user has denied your application access.');
   });
 
-  test('signing in on the page, and opening it signed in, take in your own file as GitHub holds it before any Pull: its votes are yours, and nothing is unpublished', async ({ page }) => {
+  test('signing in on the page of another computer, and opening it signed in, take in your own file as GitHub holds it before any Pull: its votes are yours, a Publish keeps every one, and nothing is unpublished', async ({ page }) => {
     const errors = observeProductErrors(page);
     await signedOut(page);
-    // Published from another device: a suggestion of your own, voted up.
+    // Published from another device: a suggestion of your own, voted up, and a vote and a comment on somebody else's.
     const own = userDocument(AUTH_USER.id, AUTH_USER.login, DATASET, {
       'cell_type:alpha': [suggestion(`${AUTH_USER_KEY}_alpha-1`, 'Alpha (mine)', AUTH_USER.id)],
-    }, { [`${AUTH_USER_KEY}_alpha-1`]: 'up' });
-    const repository = await installAnnotationRepository(page, { config: config(), users: { ...communityUsers(), [AUTH_USER_KEY]: own } });
+    }, { [`${AUTH_USER_KEY}_alpha-1`]: 'up', 'ghid_51_beta-1': 'down' });
+    own.datasets[DATASET].comments = {
+      'ghid_51_beta-1': [{ id: 'reason-1', text: 'Ins is absent here.', authorUsername: AUTH_USER_KEY, createdAt: AT, editedAt: null }],
+    };
+    const repository = await installAnnotationRepository(page, { author: false, config: config(), users: { ...communityUsers(), [AUTH_USER_KEY]: own } });
     await page.goto(deepLink(), { waitUntil: 'domcontentloaded' });
     await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
@@ -884,9 +889,29 @@ test.describe('community annotation walk', () => {
     expect(await myVote()).toBe('up');
     await expect(root.locator('.community-annotation-pending')).toHaveCount(0);
 
-    // Pulled once here, the field is voted on; then the person suggests another name on another device, votes it up
-    // and publishes there.
+    // Published from here before the first Pull, the file on GitHub still holds what it says of a suggestion not read here yet.
+    const published = () => {
+      const { votes, comments } = remoteUserFile(repository).datasets[DATASET];
+      return { votes, comments };
+    };
+    const { votes, comments } = own.datasets[DATASET];
+    const sync = await syncModal(page);
+    await sync.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(sync).toContainText(/Published\.|Nothing new to publish/);
+    expect(published()).toEqual({ votes, comments });
+    await sync.getByRole('button', { name: 'Close' }).first().click();
+    await expect(sync).toBeHidden();
+
+    // The first Pull reads that suggestion, and the vote and the comment stand on it.
     await pull(page);
+    await colorBy(page, 'cell_type');
+    await page.locator('[aria-label="Vote on category beta"]').click();
+    await expect(voteButton(page, 'Beta cell', 'down')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(root.locator('.community-annotation-pending')).toHaveCount(0);
+
+    // The field voted on here, the person suggests another name on another device, votes it up
+    // and publishes there.
     const there = remoteUserFile(repository);
     there.datasets[DATASET].suggestions['cell_type:alpha'].push(suggestion(`${AUTH_USER_KEY}_alpha-2`, 'Alpha (second look)', AUTH_USER.id));
     there.datasets[DATASET].votes[`${AUTH_USER_KEY}_alpha-2`] = 'up';
@@ -951,8 +976,16 @@ test.describe('community annotation walk', () => {
     const mergesFile = (...ids) => ({ version: 3, updatedAt: AT, merges: ids.map(byOther) });
     const repository = await installAnnotationRepository(page, { config: config(), users, mergesDoc: mergesFile('ghid_77_alpha-2') });
     let root = await openConnected(page);
-    await pull(page);
     await fillProfile(page);
+    // Published before the first Pull: the repository's settings and merges are read before anything is written, and stay.
+    const settings = () => ['annotations/config.json', 'annotations/moderation/merges.json'].map(path => repository.files.get(path).text);
+    const before = settings();
+    const sync = await syncModal(page);
+    await sync.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(sync).toContainText('Published.');
+    expect(settings()).toEqual(before);
+    await sync.getByRole('button', { name: 'Close' }).first().click();
+    await expect(sync).toBeHidden();
     /** The labels of the category alpha as its voting dialog lists them. */
     const expectLabels = async labels => {
       if (await page.locator('[aria-label^="Vote on category"]').count() === 0) await colorBy(page, 'cell_type');

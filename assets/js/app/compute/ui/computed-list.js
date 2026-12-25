@@ -75,7 +75,7 @@
  * @module app/compute/ui/computed-list
  */
 
-import { dispatchFromControl, reportActionFailure } from '../../actions/control-dispatch.js';
+import { dispatchChoice, dispatchFromControl, reportActionFailure } from '../../actions/control-dispatch.js';
 import { requireNewName, resolveField } from '../../actions/targets/fields.js';
 import { plainSentence } from '../../actions/targets/names.js';
 import { createResultLine } from '../../analysis/ui/components/result-line.js';
@@ -502,8 +502,9 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           ariaLabel: label,
           id: createDomId('compute-color-by'),
           onChange: key => {
-            const now = tables().find(each => each.name === shows.name)?.shown ?? null;
-            if ((key === '' ? null : key) !== now) act('color.by', { field: key === '' ? null : { source: 'obs', key } });
+            const field = key === '' ? null : { source: 'obs', key };
+            const shown = () => (tables().find(each => each.name === shows.name)?.shown ?? null) === (field?.key ?? null);
+            void dispatchChoice('color.by', { field }, shown, () => dispatchFromControl('color.by', { field }, { category: 'analysis' }));
           },
           nothingListed: `${shows.name} holds no column.`,
           nothingMatches: typed => `${typed} is not in ${shows.name}.`,

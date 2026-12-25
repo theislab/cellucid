@@ -778,6 +778,9 @@ function defaultState() {
     suggestions: {}, // { [fieldKey:categoryLabel]: Suggestion[] }
     deletedSuggestions: {}, // { [fieldKey:categoryLabel]: string[] } (only the proposer can delete)
     myVotes: {}, // { [fieldKey:categoryLabel:suggestionId]: 'up'|'down' }
+    // The person's votes from their file on GitHub on suggestions this browser has not read yet: that file names no
+    // category, which a key of `myVotes` holds. Kept, exported and, once the suggestion is read, placed in `myVotes`.
+    unplacedVotes: createExactRecord(), // { [suggestionId]: 'up'|'down' }
     myComments: createExactRecord(), // { [suggestionId]: Comment[] }
     moderationMerges: [], // { bucket, fromSuggestionId, intoSuggestionId, by, at, note }[]
     // Used to enable incremental GitHub pulls (only fetch files whose sha changed).
@@ -806,6 +809,10 @@ function restoreExactIdentityRecords(state) {
     state.myComments,
     'local comments state'
   );
+  state.unplacedVotes = cloneExactRecord(
+    state.unplacedVotes ?? {},
+    'unplaced votes state'
+  );
   return state;
 }
 
@@ -831,6 +838,9 @@ const LOCAL_STATE_FIELDS = Object.freeze([
   'suggestions',
   'deletedSuggestions',
 ]);
+
+/** Written only while there are such votes: a state without it holds none. */
+const UNPLACED_VOTES_FIELD = 'unplacedVotes';
 
 function assertLocalRecord(value, path) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -940,7 +950,8 @@ function assertLocalProfile(value, scopeUserId) {
 }
 
 function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
-  const document = assertExactLocalFields(value, '$ local state', LOCAL_STATE_FIELDS);
+  const held = Object.hasOwn(assertLocalRecord(value, '$ local state'), UNPLACED_VOTES_FIELD);
+  const document = assertExactLocalFields(value, '$ local state', held ? [...LOCAL_STATE_FIELDS, UNPLACED_VOTES_FIELD] : LOCAL_STATE_FIELDS);
   if (document.version !== STORAGE_VERSION) {
     throw Object.assign(new Error(`$ local state.version: must equal ${STORAGE_VERSION}`), { code: 'annotation-local-version' });
   }
@@ -1083,6 +1094,16 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
       ), { code: 'annotation-vote-conflict' });
     }
     wireVotes[parsed.suggestionId] = direction;
+  }
+  if (held) {
+    for (const [suggestionId, direction] of Object.entries(assertLocalRecord(document.unplacedVotes, '$ local state.unplacedVotes'))) {
+      if (Object.hasOwn(wireVotes, suggestionId)) {
+        throw Object.assign(new Error(
+          `$ local state.unplacedVotes: ${JSON.stringify(suggestionId)} is voted in myVotes too`
+        ), { code: 'annotation-vote-conflict' });
+      }
+      wireVotes[suggestionId] = direction;
+    }
   }
 
   const myComments = assertLocalRecord(document.myComments, '$ local state.myComments');
@@ -1326,9 +1347,10 @@ export class CommunityAnnotationSession extends EventEmitter {
    *
    * The own file is a source of new local state only when it is not the
    * version this session last published or pulled (for example, after a
-   * Publish from another device). A file at the recorded SHA is already
-   * reflected locally, so anything missing from local state was retracted here
-   * (a vote cleared, a comment deleted) and must not be filled back in.
+   * Publish from another device). A file at the recorded SHA is held here
+   * whole, what it says of suggestions not read yet too (`unplacedVotes`), so
+   * anything missing from local state was retracted here (a vote cleared, a
+   * comment deleted) and must not be filled back in.
    *
    * @param {Record<string, string>} remoteFileShas - SHAs of the files being merged.
    * @returns {boolean}
@@ -3014,8 +3036,9 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   /**
    * Export the current user's GitHub user file doc (schema v1).
-   * Suggestions are filtered to those proposed by the current user; votes are the
-   * current user's votes across all suggestions.
+   * Suggestions are filtered to those proposed by the current user; votes and comments
+   * are the current user's across all suggestions, those not read here yet too: the
+   * file replaces the one on GitHub.
    *
    * @returns {object}
    */
@@ -3123,6 +3146,9 @@ export class CommunityAnnotationSession extends EventEmitter {
         ), { code: 'annotation-vote-conflict' });
       }
       votesOut[parsed.suggestionId] = direction;
+    }
+    for (const [suggestionId, direction] of Object.entries(this._state.unplacedVotes)) {
+      if (!Object.hasOwn(votesOut, suggestionId)) votesOut[suggestionId] = direction;
     }
 
     const commentsOut = createExactRecord();
@@ -3313,7 +3339,9 @@ export class CommunityAnnotationSession extends EventEmitter {
    * Raw-file caching is owned by the caller and may already be committed; this
    * boundary covers only the synchronous session application. Local suggestions,
    * votes and comments remain authoritative, and so do the settings and merges
-   * an author changed here and has not published (`author-changes.js`).
+   * an author changed here and has not published (`author-changes.js`). An own
+   * file the Pull left out is not recorded as taken in: a Publish then stops
+   * before it (`github-sync.js`), never writes over what was not read.
    *
    * @param {object} options
    * @param {RemoteUserFiles} options.remoteUserFiles - from createRemoteUserFiles()
@@ -3411,11 +3439,25 @@ export class CommunityAnnotationSession extends EventEmitter {
         datasetId,
         fieldsToAnnotate: this.getAnnotatedFields(),
       });
-      this.setRemoteFileShas(remoteFileShas);
+      const takenIn = { ...remoteFileShas };
+      const ownPath = ownUserFilePath(this._getEffectiveUserKey());
+      if (ownPath !== null && remoteUserFiles.ownDoc === null) delete takenIn[ownPath];
+      this.setRemoteFileShas(takenIn);
       this._state.lastSyncAt = nowIso();
       throwIfAborted(signal);
       return true;
     });
+  }
+
+  /**
+   * The person's own file as GitHub holds it now (`pullUserFile`), read alone: taken in whole and recorded as such,
+   * also where nobody else's file was read here yet.
+   *
+   * @param {{doc: object, path: string, sha: string}} file
+   */
+  takeInOwnFile({ doc, path, sha }) {
+    this.mergeFromUserFiles([doc], { preferLocalVotes: true, hydrateFromOwnFile: true });
+    this.setRemoteFileSha(path, sha);
   }
 
   /**
@@ -3538,6 +3580,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     // Only the proposer may delete: a deletion marker from username U only applies
     // to suggestions where `proposedBy` normalizes to U.
     const deletedByBucketById = new Map(); // bucket -> Map(suggestionId -> Set(usernameLower))
+    // The ids their own proposer deleted (an id names its proposer). A suggestion in no file read here is deleted only
+    // when it is one of these; else it is not known: not pulled yet, or in a file a Pull left out.
+    const deletedByProposer = new Set();
     const addDeleted = (bucket, suggestionId, username) => {
       const b = this._canonicalizeBucketKey(bucket);
       if (!b) throw Object.assign(new Error(`Invalid deleted-suggestion bucket ${JSON.stringify(bucket)}`), { code: 'annotation-bucket-form' });
@@ -3551,6 +3596,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       const m = deletedByBucketById.get(b);
       if (!m.has(sid)) m.set(sid, new Set());
       m.get(sid).add(u);
+      if (annotationSuggestionIdOwner(sid) === u) deletedByProposer.add(sid);
     };
 
     // local deletions (current user)
@@ -3623,8 +3669,10 @@ export class CommunityAnnotationSession extends EventEmitter {
       }
     }
 
-    // Prune local vote/comment attachments for suggestion ids that no longer exist after deletions.
-    // This avoids UI states like "I voted" when the aggregated vote arrays exclude the orphaned vote.
+    const isDeleted = suggestionId => !idToBucket.has(suggestionId) && deletedByProposer.has(suggestionId);
+
+    // Drop the person's votes and comments on suggestions their proposer deleted. Those on a suggestion not known here
+    // stay: they are the person's work, and a Publish without them would take them off GitHub.
     if (
       !this._state.myVotes ||
       typeof this._state.myVotes !== 'object' ||
@@ -3645,7 +3693,7 @@ export class CommunityAnnotationSession extends EventEmitter {
           'suggestion in the exact bucket'
         ), { code: 'annotation-vote-bucket' });
       }
-      if (!idToBucket.has(parsed.suggestionId)) delete this._state.myVotes[k];
+      if (isDeleted(parsed.suggestionId)) delete this._state.myVotes[k];
     }
     if (
       !this._state.myComments ||
@@ -3655,7 +3703,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       throw Object.assign(new Error('[CommunityAnnotationSession] local comments must be an object'), { code: 'annotation-object' });
     }
     for (const sid of Object.keys(this._state.myComments)) {
-      if (!idToBucket.has(sid)) delete this._state.myComments[sid];
+      if (isDeleted(sid)) delete this._state.myComments[sid];
     }
 
     // Hydrate persisted local state from the user's own remote user file (multi-device Pull/Publish).
@@ -3682,52 +3730,7 @@ export class CommunityAnnotationSession extends EventEmitter {
           }
         }
 
-        // 2) Votes (schema stores only by suggestionId)
-        const remoteVotes = myRemoteDoc.votes && typeof myRemoteDoc.votes === 'object' ? myRemoteDoc.votes : null;
-        if (remoteVotes) {
-          const resolveTargetForBucket = (bucket, suggestionId) => {
-            const map = this._mergeMapFor(bucket);
-            return map.size ? (resolveMergeTarget(suggestionId, map) || suggestionId) : suggestionId;
-          };
-
-          const localTargetsByBucket = new Map(); // bucket -> Set(targetId)
-          for (const [voteKey, v] of Object.entries(this._state.myVotes || {})) {
-            const parsed = parseVoteKey(voteKey);
-            if (!parsed) throw Object.assign(new Error(`Invalid local vote key ${JSON.stringify(voteKey)}`), { code: 'annotation-vote-key' });
-            if (v !== 'up' && v !== 'down') {
-              throw Object.assign(new Error(`Invalid local vote direction for ${JSON.stringify(voteKey)}`), { code: 'annotation-vote' });
-            }
-            const bucket = idToBucket.get(parsed.suggestionId);
-            if (!bucket) continue;
-            const target = resolveTargetForBucket(bucket, parsed.suggestionId);
-            if (!target) throw Object.assign(new Error('Moderation merge target resolution failed'), { code: 'annotation-merge-target' });
-            if (!localTargetsByBucket.has(bucket)) localTargetsByBucket.set(bucket, new Set());
-            localTargetsByBucket.get(bucket).add(target);
-          }
-
-          const parseBucketToParts = (bucket) => {
-            return parseBucketKey(bucket);
-          };
-
-          for (const [sidRaw, dir] of Object.entries(remoteVotes)) {
-            const sid = sidRaw;
-            const d = dir;
-            if (!idToBucket.has(sid)) continue; // skip deleted/orphaned ids
-            const bucket = idToBucket.get(sid);
-            const target = resolveTargetForBucket(bucket, sid);
-            const localTargets = localTargetsByBucket.get(bucket) || null;
-            if (target && localTargets && localTargets.has(target)) continue;
-            const parts = parseBucketToParts(bucket);
-            if (!parts) throw Object.assign(new Error(`Invalid exact bucket ${JSON.stringify(bucket)}`), { code: 'annotation-bucket-form' });
-            const k = suggestionKey(parts.fieldKey, parts.catKey, sid);
-            if (!this._state.myVotes) this._state.myVotes = {};
-            if (this._state.myVotes[k] !== 'up' && this._state.myVotes[k] !== 'down') {
-              this._state.myVotes[k] = d;
-            }
-          }
-        }
-
-        // 3) Comments
+        // 2) Comments
         const remoteComments = myRemoteDoc.comments && typeof myRemoteDoc.comments === 'object' ? myRemoteDoc.comments : null;
         if (remoteComments) {
           if (
@@ -3739,7 +3742,7 @@ export class CommunityAnnotationSession extends EventEmitter {
           }
           for (const [sidRaw, commentList] of Object.entries(remoteComments)) {
             const sid = sidRaw;
-            if (!idToBucket.has(sid)) continue; // skip deleted/orphaned ids
+            if (isDeleted(sid)) continue;
 
             const currentComments =
               Object.hasOwn(this._state.myComments, sid)
@@ -3765,6 +3768,37 @@ export class CommunityAnnotationSession extends EventEmitter {
           }
         }
     }
+
+    // The votes the person's file holds, by suggestion id alone: a file taken in now says them all anew, else those an
+    // earlier one left without a place. Each takes its place in `myVotes` once its suggestion is known, unless a vote
+    // given here stands on it or on a suggestion merged with it; until then it stays among the unplaced.
+    const mergeTargetOf = (bucket, suggestionId) => {
+      const map = this._mergeMapFor(bucket);
+      return map.size ? (resolveMergeTarget(suggestionId, map) || suggestionId) : suggestionId;
+    };
+    const votedHere = new Set();
+    for (const [voteKey, direction] of Object.entries(this._state.myVotes)) {
+      if (direction !== 'up' && direction !== 'down') {
+        throw Object.assign(new Error(`Invalid local vote direction for ${JSON.stringify(voteKey)}`), { code: 'annotation-vote' });
+      }
+      const { suggestionId } = parseVoteKey(voteKey);
+      votedHere.add(suggestionId);
+      const bucket = idToBucket.get(suggestionId);
+      if (bucket !== undefined) votedHere.add(mergeTargetOf(bucket, suggestionId));
+    }
+    const fileVotes = hydrateFromOwnFile && myRemoteDoc !== null ? myRemoteDoc.votes : this._state.unplacedVotes;
+    const unplaced = createExactRecord();
+    for (const [suggestionId, direction] of Object.entries(fileVotes)) {
+      if (isDeleted(suggestionId) || votedHere.has(suggestionId)) continue;
+      const bucket = idToBucket.get(suggestionId);
+      if (bucket === undefined) {
+        unplaced[suggestionId] = direction;
+      } else if (!votedHere.has(mergeTargetOf(bucket, suggestionId))) {
+        const { fieldKey, catKey } = parseBucketKey(bucket);
+        this._state.myVotes[suggestionKey(fieldKey, catKey, suggestionId)] = direction;
+      }
+    }
+    this._state.unplacedVotes = unplaced;
 
     // 2) Aggregate votes (remote + local for current user).
     const upvotesById = new Map(); // id -> Set(username)
@@ -4074,6 +4108,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       lastSyncAt: this._state.lastSyncAt,
       suggestions: localSuggestions,
       deletedSuggestions: this._state.deletedSuggestions,
+      ...(Object.keys(this._state.unplacedVotes).length > 0 ? { [UNPLACED_VOTES_FIELD]: this._state.unplacedVotes } : {}),
     };
     try {
       assertLocalPersistenceDocument(persisted, {

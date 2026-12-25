@@ -192,11 +192,13 @@ test('a first visit opens nothing by itself; a sample opens with one click, and 
   expect(errors).toEqual([]);
 });
 
+/** The page's file inputs in every engine: Playwright sees their dialog, and not Chromium's own picker. */
+const askByFileInput = page => page.addInitScript(() => { window.showOpenFilePicker = undefined; });
+
 test('the samples come into the room held for them: Open a file… pressed meanwhile asks for the file, at a desk and on a phone', async ({ page }) => {
   const errors = await observePage(page);
   await publishSite(page, { listed: 12, longName: false });
-  // The page's file inputs in every engine: Playwright sees their dialog, and not Chromium's own picker.
-  await page.addInitScript(() => { window.showOpenFilePicker = undefined; });
+  await askByFileInput(page);
   for (const size of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
     await resizeWindow(page, size);
     const samples = await holdRequests(page, /\/catalog\/datasets\.json/);
@@ -212,19 +214,25 @@ test('the samples come into the room held for them: Open a file… pressed meanw
     await asked;
     expect(await file.boundingBox()).toEqual(before);
   }
+  expect(errors).toEqual([]);
+});
 
-  // The browser opens that dialog only shortly after a press, so it is asked while the page still starts. The chat's
-  // button comes later, and its side panel where the chat was left open: what was pressed stands where it will stand.
-  const leaveChat = open => page.evaluate(left => { localStorage.setItem('cellucid:agent-chat', JSON.stringify({ open: left })); }, open);
+// The browser opens a file's dialog only shortly after a press, so it is asked while the page still starts. The chat's
+// button comes later, and its side panel where the chat was left open: what was pressed stands where it will stand.
+test('Open a file… pressed while the page still starts asks for the file, and stays in its place as the chat comes', async ({ page }) => {
+  const errors = await observePage(page);
+  await publishSite(page, { listed: 12, longName: false });
+  await askByFileInput(page);
   for (const { chat, ...size } of [
     { chat: true, width: 1280, height: 720 },
     { chat: false, width: 1280, height: 720 },
     { chat: false, width: 390, height: 844 },
   ]) {
     await resizeWindow(page, size);
-    await leaveChat(chat);
+    const left = await page.addInitScript(open => { localStorage.setItem('cellucid:agent-chat', JSON.stringify({ open })); }, chat);
     const start = await holdStart(page);
     await visitSite(page);
+    await left.dispose();
     const early = page.waitForEvent('filechooser');
     const file = part(page, '.start-open-file');
     await file.click();
@@ -236,8 +244,12 @@ test('the samples come into the room held for them: Open a file… pressed meanw
     await expect(page.locator('#agent-chat-panel')).toBeVisible({ visible: chat });
     expect(await file.boundingBox(), `at ${size.width} px, the chat left ${chat ? 'open' : 'closed'}`).toEqual(before);
   }
+  expect(errors).toEqual([]);
+});
 
-  // A file that is gone, chosen while the page still starts: nobody's where another press took its place, else said.
+test('a file that is gone, chosen while the page still starts, is said, and is nobody\'s once another press took its place', async ({ page }) => {
+  const errors = await observePage(page);
+  await publishSite(page);
   const chooseGone = async () => {
     const held = await holdStart(page);
     await visitSite(page);

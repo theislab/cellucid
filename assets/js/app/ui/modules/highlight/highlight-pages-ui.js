@@ -20,7 +20,7 @@ import {
 } from './exact-contract.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { countNoun, formatCompactCount } from '../../../../utils/format-units.js';
-import { dispatchFromControl } from '../../../actions/control-dispatch.js';
+import { dispatchChoice, dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 import { createShape } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
@@ -71,12 +71,12 @@ export function initHighlightPagesUI(options) {
     return page === undefined ? null : page.name;
   }
 
-  /** Show a page by name, unless it is shown already. */
-  function showPage(pageId) {
+  /** Show a page by name, unless it is chosen already. */
+  async function showPage(pageId) {
     const name = currentPageName(pageId);
-    if (name === null) return Promise.resolve(null);
-    if (state.getActivePageId() === pageId) return Promise.resolve(true);
-    return act('highlight.page.switch', { page: name }, 'Showing the highlight page failed');
+    if (name === null) return null;
+    return dispatchChoice('highlight.page.switch', { page: name }, () => state.getActivePageId() === pageId,
+      () => act('highlight.page.switch', { page: name }, 'Showing the highlight page failed'));
   }
 
   /** Delete a page (one history step; the history undoes it). */

@@ -42,8 +42,8 @@ signal of the work that asks it),
 one phrase an action of a type would take, from what the page measured: `analysis.run`,
 `cells.read-genes`, `cells.open`; and `requires`, the actions its run applies first, whose own
 estimates the dispatcher adds)); `createDomainRegistry` (`provide`, `owner`, `settle`);
-`dispatchFromControl`, `createLatestDispatch`, `reportActionFailure` (`control-dispatch.js`: a control's dispatch, its refusal said in a
-notification); `installWaitCards` (`wait-cards.js`: the card of an action waiting for the changes before it, with Cancel).
+`dispatchFromControl`, `createLatestDispatch`, `dispatchChoice`, `askedValues`, `reportActionFailure` (`control-dispatch.js`: a control's
+dispatch, a choice that goes by what was asked for last, a refusal said in a notification); `installWaitCards` (`wait-cards.js`: the card of an action waiting for the changes before it, with Cancel).
 
 **Meta** of a dispatch: `origin`, `agent`, `connection`, `host`, `turn`, and for a turn the
 history's turn record keeps: `model` (an agent's), `conversation`, `message` and `turnLabel`

@@ -23,6 +23,9 @@
  * - An action stopped hands over no file, though its implementation goes on
  *   to its end: neither the browser's download nor the host's file comes
  *   after the Stop.
+ * - What was asked for last (`askedLast`), which a control goes by while it is
+ *   under way, is the newest of the actions that change the same: stopped, it
+ *   is the one before it.
  *
  * No timers: each handler is held open by a promise the test releases.
  */
@@ -58,6 +61,10 @@ const SLOW_WORK = defineAction({
   type: 'slow.work', title: 'Slow work', summary: 'Sets a after long work.', group: 'T', params: NUMBER,
   touches: ['filters'], reads: ['colors'], effect: 'state', prepares: true, describe: p => `a = ${p.v}`, code: p => `work(${p.v})`,
 });
+const SLOW_JUMP = defineAction({
+  type: 'slow.jump', title: 'Slow jump', summary: 'A move of the history that waits.', group: 'T', params: NONE,
+  touches: [], reads: [], effect: 'history', describe: () => 'jump', code: () => 'jump()',
+});
 const SLOW_READ = defineAction({
   type: 'slow.read', title: 'Slow read', summary: 'Reads a, slowly.', group: 'T', params: NONE,
   reads: [], effect: 'read', describe: () => 'a', code: () => 'read()',
@@ -68,7 +75,7 @@ async function pageWithSlowActions() {
   const hold = deferred();
   const entered = [];
   const made = await makePage({
-    extra: [SLOW_SET, SLOW_PICK, SLOW_FILM, SLOW_LOOP, SLOW_WORK, SLOW_READ],
+    extra: [SLOW_SET, SLOW_PICK, SLOW_FILM, SLOW_LOOP, SLOW_WORK, SLOW_JUMP, SLOW_READ],
     provide: (dispatcher, page) => {
       const slowly = async v => {
         page.state.a = v;
@@ -93,6 +100,7 @@ async function pageWithSlowActions() {
           await hold.promise;
         },
       });
+      dispatcher.provide('slow.jump', () => hold.promise);
       dispatcher.provide('slow.read', async () => {
         entered.shift()?.resolve();
         await hold.promise;
@@ -223,6 +231,30 @@ test('a change stopped while it waits its turn behind another action on its doma
   await dispatcher.idle();
   assert.equal(page.state.a, 4, 'neither stopped one ran');
   assert.deepEqual([...history.active.steps.values()].slice(steps).map(step => step.label), ['a = 4']);
+});
+
+test('what was asked for last of what an action changes is known while it is under way: a move of the history counts for every change, a change for no move', async () => {
+  const { dispatcher, hold } = await pageWithSlowActions();
+  const asked = type => { const last = dispatcher.askedLast(type); return last === null ? null : [last.type, last.params]; };
+  assert.equal(asked('slow.set'), null);
+  const running = [dispatcher.dispatch('slow.set', { v: 1 }), dispatcher.dispatch('slow.read', {}), dispatcher.dispatch('slow.set', { v: 2 }, AGENT).catch(error => error)];
+  assert.deepEqual(asked('slow.set'), ['slow.set', { v: 2 }], 'the one waiting behind the first, as soon as it is asked');
+  assert.deepEqual(asked('slow.pick'), ['slow.set', { v: 2 }], 'another action that changes the same');
+  assert.equal(asked('slow.jump'), null);
+  dispatcher.stop({ turn: AGENT.turn }, cancelled('user', 'The person stopped Claude.'));
+  await settle();
+  assert.deepEqual(asked('slow.set'), ['slow.set', { v: 1 }]);
+  running.push(dispatcher.dispatch('slow.jump', {}));
+  assert.deepEqual([asked('slow.set'), asked('slow.jump')], [['slow.jump', {}], ['slow.jump', {}]]);
+  const { ended } = dispatcher.askedLast('slow.set');
+  const order = [];
+  const both = Promise.all([running.at(-1).then(() => order.push('moved')), ended().then(() => order.push('ended'))]);
+  hold.resolve();
+  await both;
+  assert.deepEqual(order.toSorted(), ['ended', 'moved']);
+  await Promise.all(running);
+  await dispatcher.idle();
+  assert.equal(asked('slow.set'), null);
 });
 
 test('an action not stopped is untouched: its change and its step stay', async () => {

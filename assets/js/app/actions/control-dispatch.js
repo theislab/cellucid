@@ -10,6 +10,9 @@
  * dispatched next (`createLatestDispatch`), so a fast drag never queues one
  * step per frame; the action's `coalesce` makes the drag one step.
  *
+ * A press goes by what was asked for last, not by what is still shown while
+ * that is under way (`dispatchChoice`, `askedValues`).
+ *
  * @module app/actions/control-dispatch
  */
 
@@ -20,6 +23,7 @@ import { getOpeningProgress } from '../../data/opening-progress.js';
 import { isCancellation } from '../../utils/abort.js';
 import { failureDetails, failureSentence, isReported, sayFailure } from '../../utils/errors.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { sameJson } from '../utils/same-json.js';
 
 /**
  * A failure nobody needs to hear of (again): superseded by a newer choice,
@@ -81,6 +85,43 @@ export async function dispatchFromControl(type, params, { failure = null, catego
     reportActionFailure(error, { failure, category, onFailure });
     return null;
   }
+}
+
+/**
+ * Choose among what the page shows (a page, a step, a coloring) from a
+ * control: dispatched with `dispatch`, unless it is chosen already. A choice
+ * is shown only once the actions before it are done, so a press until then
+ * goes by what was asked for last, not by what is still shown: a double-click
+ * asks once, and a press back to what is shown is a choice too.
+ *
+ * @template T
+ * @param {string} type
+ * @param {object} params
+ * @param {() => boolean} shown - Whether the page shows it now
+ * @param {() => T|Promise<T>} dispatch
+ * @returns {Promise<T|true|null>} what `dispatch` answers; for a choice made
+ *   already true once it is shown, or null when it came to nothing
+ */
+export async function dispatchChoice(type, params, shown, dispatch) {
+  const last = getActions().askedLast(type);
+  if (last === null ? !shown() : last.type !== type || !sameJson(last.params, params)) return dispatch();
+  await last?.ended();
+  return shown() ? true : null;
+}
+
+/**
+ * The parameters an action of `type` was last asked with, for the subject `of`
+ * names (its parameters, say `{view}`), while it is under way, or null: what
+ * a control that turns to the next value goes on from.
+ *
+ * @param {string} type
+ * @param {object} [of]
+ * @returns {object|null}
+ */
+export function askedValues(type, of = {}) {
+  const last = getActions().askedLast(type);
+  if (last === null || last.type !== type) return null;
+  return Object.keys(of).every(key => sameJson(last.params[key], of[key])) ? last.params : null;
 }
 
 /**

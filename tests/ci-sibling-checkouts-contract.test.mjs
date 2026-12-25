@@ -10,7 +10,7 @@
  * (`absentSibling()`), so a path left out here is a red job, not a skip.
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -156,4 +156,18 @@ test('a run tests one state of each sibling: every checkout takes the commit the
   assert.deepEqual(Object.entries(siblings.outputs).sort(), read.map(repository => [repository, `\${{ steps.commits.outputs.${repository} }}`]));
   const command = siblings.steps.find(step => step.id === 'commits').run;
   assert.deepEqual(/for repository in ([^;]+);/.exec(command)[1].trim().split(/\s+/).sort(), read);
+});
+
+test('every workflow that checks out code ends a download that stands still, so that the checkout asks again', () => {
+  // `actions/checkout` tries a fetch three times, but only one that ends: git waits on a silent line for ever by itself.
+  const names = readdirSync(new URL('../.github/workflows/', import.meta.url)).filter(name => /\.ya?ml$/.test(name));
+  const checkingOut = names.filter(name => Object.values(readWorkflow(name).jobs)
+    .some(job => job.steps?.some(step => String(step.uses ?? '').startsWith('actions/checkout@'))));
+  assert.ok(checkingOut.includes('test.yml') && checkingOut.includes('deploy.yml'));
+  for (const name of checkingOut) {
+    const { GIT_HTTP_LOW_SPEED_LIMIT: bytes, GIT_HTTP_LOW_SPEED_TIME: seconds } = readWorkflow(name).env ?? {};
+    assert.ok(Number(bytes) > 0 && Number(seconds) > 0, `${name}: env names git's lowest speed and for how long`);
+    // Three tries and the two waits of up to 20 s between them fit into the five minutes a checkout has.
+    assert.ok(3 * Number(seconds) + 40 < 300, `${name}: three tries end before the step's own limit`);
+  }
 });

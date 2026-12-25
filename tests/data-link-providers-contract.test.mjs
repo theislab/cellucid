@@ -962,7 +962,7 @@ test('a whole download rides out a busy host, and a body cut short by a host tha
   assert.equal(asked, 4, 'a busy answer, a body cut short, its rest asked for (answered whole: not resumable), then the whole file');
   assert.deepEqual(ranges, [null, null, 'bytes=2048-', null]);
   assert.deepEqual(retried, [['unavailable', 1], ['network', 1]], 'each failure asked again is said, with how often it was asked: the busy answer, then the cut body');
-  assert.equal(received.at(-1), 2048 + 4096, 'every byte that arrived is counted, the cut attempt included');
+  assert.deepEqual(received, [2048, 0, 4096], 'how much of the file is here: none of it again once its download starts over');
 });
 
 test('a whole download cut short goes on from the byte it stopped at where the host serves ranges, under the version it started with', async t => {

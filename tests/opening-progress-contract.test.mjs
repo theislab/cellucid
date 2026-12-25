@@ -236,7 +236,9 @@ test('what is gone over again after it is read is part of the opening: its step,
   handle.end();
 });
 
-test('a request made again shows as Retrying with why; a whole-file read shows its share', () => {
+test('a request made again shows as Retrying with why; a whole-file read shows its share, its speed and the time left, of the download under way', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   const { log, transfers, progress, seen } = harness();
   progress.begin({ title: 'a.h5ad' });
   const entry = transfers.begin({ key: 'https://example.org/a.h5ad', label: 'a', why: 'test', mode: 'download', total: 1000 });
@@ -248,8 +250,29 @@ test('a request made again shows as Retrying with why; a whole-file read shows i
   assert.equal(seen.at(-1).retrying, false, 'bytes arriving again end the retry');
   assert.equal(seen.at(-1).percent, 25);
   assert.match(seen.at(-1).detail, /250 B of 1000 B/);
+  // Its host cut it short and serves no parts: it is downloaded again from its start, and so is it counted.
+  transfers.retrying(entry.key, 'https://example.org/a.h5ad: the connection was lost.');
+  now = 10_000;
+  transfers.startOver(entry.key, 250);
+  assert.equal(seen.at(-1).percent, 0);
+  assert.equal(seen.at(-1).retrying, true, 'why it is made again stands until bytes arrive again');
+  now = 12_000;
+  transfers.record(entry.key, { bytes: 50 });
+  assert.equal(seen.at(-1).retrying, false);
+  now = 13_000;
+  transfers.record(entry.key, { bytes: 50 });
+  assert.deepEqual([seen.at(-1).percent, seen.at(-1).rate, seen.at(-1).remainingMs], [10, 100, 9000], 'as if this download were the first');
+  assert.match(seen.at(-1).detail, /100 B of 1000 B/);
+  assert.equal(transfers.entries()[0].bytes, 350, 'what the network brought, the download that was cut included');
+  // One file of a set started over: the others' bytes are here, and in no speed.
+  transfers.startOver(entry.key, 60);
+  now = 20_000;
+  transfers.record(entry.key, { bytes: 10 });
+  now = 21_000;
+  transfers.record(entry.key, { bytes: 10 });
+  assert.deepEqual([seen.at(-1).percent, seen.at(-1).rate], [6, 20]);
   // Read out of what arrived, those bytes are not fetched twice.
-  transfers.record(entry.key, { bytes: 750 });
+  transfers.record(entry.key, { bytes: 940 });
   log.record({ id: 1, kind: 'open', label: 'the structure of a.h5ad', status: 'done', bytesFetched: 400, bytesTotal: 400 });
   assert.equal(seen.at(-1).bytes, 1000);
 });

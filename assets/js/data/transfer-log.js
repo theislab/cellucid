@@ -28,7 +28,9 @@ import { createListenerSet } from '../utils/listener-set.js';
  * @property {string} from - Host and path, without a query string
  * @property {string} why - Why the bytes are read, in plain words
  * @property {'in-place'|'download'} mode
- * @property {number} bytes - Bytes received so far
+ * @property {number} bytes - Bytes received so far, a download's that started over included
+ * @property {number} fileBytes - Those of them that are here now: how far a file read whole is
+ *   (`startOver`)
  * @property {number} requests - Requests made so far
  * @property {number|null} total - Size of the file, when known
  * @property {'active'|'closed'|'failed'} status
@@ -94,6 +96,7 @@ export class TransferLog {
       why,
       mode,
       bytes: 0,
+      fileBytes: 0,
       requests: 0,
       total,
       status: 'active',
@@ -147,14 +150,31 @@ export class TransferLog {
     if (entry === null || !Number.isFinite(bytes) || bytes < 0) return;
     if (absolute) {
       entry.bytes = bytes;
+      entry.fileBytes = bytes;
       entry.requests = requests;
     } else {
       entry.bytes += bytes;
+      entry.fileBytes += bytes;
       entry.requests += requests;
     }
     entry.lastArrivalAt = performance.now();
     entry.retrying = null;
     entry.waiting = null;
+    this._publish();
+  }
+
+  /**
+   * A file's download starts over: the `bytes` it had brought were received
+   * and are thrown away. Nothing arrives by it, so why it is made again
+   * (`retrying`) stands.
+   *
+   * @param {string} url
+   * @param {number} bytes
+   */
+  startOver(url, bytes) {
+    const entry = this.entryFor(url);
+    if (entry === null) return;
+    entry.fileBytes -= bytes;
     this._publish();
   }
 

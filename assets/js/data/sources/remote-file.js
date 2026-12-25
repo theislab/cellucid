@@ -536,8 +536,9 @@ export function chooseOpenableFile(names, requested, where, locatorFor) {
  * reader then reads: written to this browser's storage as it arrives and
  * kept there (`keepDownload`: for later visits when the file's identity
  * names its version), or, without storage, joined into one Blob a batch at
- * a time; never gathered in memory. `onBytes(received)` hears each piece as
- * it arrives. When the browser refuses it for its quota part way and the
+ * a time; never gathered in memory. `onBytes(received)` hears how much of
+ * the file is here, as each piece arrives, and 0 when the download starts
+ * over from the file's start. When the browser refuses it for its quota part way and the
  * files kept from earlier openings that no tab holds made room
  * (`keepDownload`), it is downloaded once more. A content-coded file arrives decoded, so its length is not the
  * size the host stated. With it come its page checksums when it is kept
@@ -568,18 +569,20 @@ export function chooseOpenableFile(names, requested, where, locatorFor) {
  * @returns {Promise<{file: File, checks: {pageBytes: number, sums: Uint32Array, directory: string}|null}>}
  */
 export async function downloadRemoteFile(resource, { signal = null, onBytes = () => {}, environment = globalThis, onRetry = null, title = null } = {}) {
-  // `onBytes` hears every byte that arrived, a second download's included.
-  let before = 0;
-  let arrived = 0;
+  let here = 0;
+  /** Whether the host delivered bytes of it in any of its downloads. */
+  let delivered = false;
   const heard = received => {
-    arrived = before + received;
-    onBytes(arrived);
+    here = received;
+    delivered ||= received > 0;
+    onBytes(received);
   };
   const clock = new ResponseClock();
   clock.onRetry = onRetry;
   const once = () => {
-    before = arrived;
-    return downloadOnce(resource, { signal, onBytes: heard, environment, title, clock, delivered: arrived > 0 });
+    // What an earlier one brought is thrown away.
+    if (here > 0) heard(0);
+    return downloadOnce(resource, { signal, onBytes: heard, environment, title, clock, delivered });
   };
   // A body cut short: downloaded again from its start, as a request is asked again.
   const whole = () => withRetries(once, {

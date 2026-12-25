@@ -1936,6 +1936,25 @@ export function createActionDispatcher({ catalog, download = downloadBlob }) {
      * for …"); never one while it loads first (`load`), which holds no domain.
      */
     running: () => [...inFlight].map(entry => ({ type: entry.definition.type, title: entry.definition.title, applying: entry.applying })),
+    /**
+     * What was asked for last of what an action of `type` changes, while it is
+     * under way, or null: what the page comes to, where it still shows what
+     * was before. A move of the history changes everything, and is changed by
+     * another move alone. `ended` resolves once it has, however it does.
+     * @param {string} type
+     * @returns {{type: string, params: object, ended: () => Promise<void>}|null}
+     */
+    askedLast(type) {
+      const { touches, effect } = catalog.get(type);
+      const work = [...running].findLast(({ definition, within }) => within === null && (
+        definition.effect === 'history' || (effect !== 'history' && definition.touches.some(domain => touches.includes(domain)))));
+      if (work === undefined) return null;
+      return {
+        type: work.definition.type,
+        params: work.params,
+        ended: async () => { while (running.has(work)) await new Promise(resolve => idleWaiters.add(resolve)); },
+      };
+    },
     /** Whether any dispatch is under way, one that waits (for its data, its turn, the person) included. */
     atWork: () => running.size > 0 || inFlight.size > 0,
     /** The actions whose long work runs now, holding no state (their `prepare`), oldest first. */

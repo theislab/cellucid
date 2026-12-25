@@ -363,10 +363,11 @@ export function initCommunityAnnotationControls({
   let lastAutoPullPreferenceError = null;
   /**
    * The Pull this session last applied: its cache scope, `annotations` tree
-   * and SHAs (`key`), the context it ran in, and the files it left out. A
-   * Pull that finds the same tree, while the session still holds those SHAs,
-   * has nothing to fold again. Null once the session moves to another scope,
-   * which loads the person's own work alone.
+   * and SHAs (`key`), the context it ran in, the files it left out and the
+   * SHAs the session recorded of it (`recorded`). A Pull that finds the same
+   * tree, while the session still holds those, has nothing to fold again. Null
+   * once the session moves to another scope, which loads the person's own work
+   * alone.
    */
   let lastAppliedPull = null;
   /** Whether the session's view holds everybody's files: a Pull's, or the last Pull's from the file cache (`showLastPull`). */
@@ -1291,6 +1292,8 @@ export function initCommunityAnnotationControls({
    * branch and the person's role, and said any failure). Only the own file
    * is read: what it holds that this device has not seen fills the gaps of
    * the local state (`ownUserFileNeedsHydration`), and local intent wins.
+   * Votes and comments on others' suggestions not read here yet are taken in
+   * with the rest and show once a Pull reads those (`unplacedVotes`).
    *
    * @param {object} owner
    * @param {object|null} [opened] - The repository as the role's resolution read it (its snapshot), else null
@@ -1313,10 +1316,9 @@ export function initCommunityAnnotationControls({
         everybody = await readLastPull(owner);
       }
       if (!isContextOwnerCurrent(owner)) return false;
-      session.mergeFromUserFiles([mine.doc], { preferLocalVotes: true, hydrateFromOwnFile: true });
+      session.takeInOwnFile(mine);
       // One file merged alone leaves its suggestions with that person's votes only.
       if (everybody !== null) session.showLastPull(everybody);
-      session.setRemoteFileSha(mine.path, mine.sha);
       return true;
     } catch (error) {
       if (!isContextOwnerCurrent(owner)) return false;
@@ -2264,7 +2266,7 @@ export function initCommunityAnnotationControls({
             lastAppliedPull !== null &&
             lastAppliedPull.key === appliedKey &&
             lastAppliedPull.identity === entryOwner.identity &&
-            JSON.stringify(session.getRemoteFileShas()) === JSON.stringify(pulledFileShas)
+            JSON.stringify(session.getRemoteFileShas()) === lastAppliedPull.recorded
           ) {
             // Nothing under annotations/ changed since the Pull this session
             // already shows: nothing to fold again.
@@ -2308,7 +2310,9 @@ export function initCommunityAnnotationControls({
             config: { sha: configSha, document: config },
             merges: mergesRead ? { sha: filesResult.mergesSha ?? null, list: moderationDocument?.merges ?? [] } : null,
           });
-          lastAppliedPull = { key: appliedKey, identity: entryOwner.identity, excluded };
+          lastAppliedPull = {
+            key: appliedKey, identity: entryOwner.identity, excluded, recorded: JSON.stringify(session.getRemoteFileShas()),
+          };
           everybodyShown = true;
           // What the person has published, as GitHub holds it now: what
           // "not published" compares with, and what a single vote is added
@@ -2542,7 +2546,8 @@ export function initCommunityAnnotationControls({
    * A person's file changed on GitHub since the last Pull (another device or
    * tab published) is pulled (merged with what is here) and published again,
    * once; for the person's own Publish only while no author settings or
-   * merges are staged (`publishExclusive`).
+   * merges are staged (`publishExclusive`). So is what an author publishes
+   * before the first Pull here, which reads the repository's settings.
    *
    * @param {{signal?: AbortSignal|null, only?: {what: string, compose: (published: object|null, who: {githubUserId: number, login: string}) => object}|null, interactive?: boolean}} [options]
    * @returns {Promise<SyncOutcome & {mode?: string, prUrl?: string|null, changed?: boolean, pulled?: SyncOutcome}>}
@@ -2550,8 +2555,9 @@ export function initCommunityAnnotationControls({
   async function pushToGitHub({ signal = null, only = null, interactive = true } = {}) {
     let outcome = await runExclusiveSync(signal, (scope) => publishExclusive(scope, { only, interactive }));
     if (outcome.status === 'failed' && outcome.conflict === true) {
-      // The person's file changed on GitHub since the last Pull: Pull (it
-      // merges that file with what is here), then publish again, once.
+      // The person's file changed on GitHub since the last Pull, or an
+      // author's settings were not read here yet: Pull (it merges that file
+      // with what is here), then publish again, once.
       await whenSyncIdle(signal);
       const pulled = await pullFromGitHub({ signal, quiet: !interactive });
       if (pulled.status === 'cancelled') return pulled;
@@ -2784,6 +2790,12 @@ export function initCommunityAnnotationControls({
       let authorPayload = null;
       if (only === null && access.isAuthor()) {
         const fieldsToAnnotate = session.getAnnotatedFields();
+        if (fieldsToAnnotate.length === 0 && !Object.hasOwn(remoteShas, 'annotations/config.json')) {
+          // No Pull here yet and no column chosen: there are no settings to publish until one reads the repository's.
+          notifications.dismiss(trackerId);
+          syncError = 'The repository\'s settings are not read here yet: Pull, then Publish again.';
+          return { status: 'failed', error: syncError, conflict: true };
+        }
         const annotatableSettings = session.getAnnotatableConsensusSettingsMap();
         const closedFields = session.getClosedAnnotatableFields();
         const datasetName = dataSourceManager?.getCurrentMetadata?.()?.name;

@@ -154,13 +154,14 @@ export async function wholeFileOf(resource, { format = null, title = null, signa
   notice(resource.compression !== undefined
     ? compressedCopyNote({ name: resource.name, bytes: size, ...where })
     : wholeDownloadNote({ host, why: downloadReason(resource, 'its host'), bytes: size, ...where }));
-  let counted = 0;
+  let here = 0;
   const { file, checks } = await downloadRemoteFile(resource, {
     title,
     signal,
     onBytes: received => {
-      getTransferLog().record(transferKey, { bytes: Math.max(0, received - counted), requests: counted === 0 ? 1 : 0 });
-      counted = received;
+      if (received < here) getTransferLog().startOver(transferKey, here);
+      else getTransferLog().record(transferKey, { bytes: received - here, requests: here === 0 ? 1 : 0 });
+      here = received;
     },
     // A failure asked again (a busy host, a stall, a body cut short): said, not hidden.
     onRetry: (error, attempts) => getTransferLog().retrying(transferKey, `${error.message} Asked ${formatCountOf(attempts, 'time')} so far.`),

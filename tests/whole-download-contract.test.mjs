@@ -214,6 +214,7 @@ test('a download the browser refuses for its quota makes room from what nobody h
   // An earlier download, kept and held by nobody.
   await wholeFileOf(resource('old.h5ad'), { format: 'h5ad' });
   disk.environment.navigator.locks = createLocks();
+  const page = entryUnder(t, resource('new.h5ad').url);
   // Room for the new file only once the old one is gone.
   const writable = disk.environment.navigator.storage.getDirectory;
   let refused = 0;
@@ -249,6 +250,7 @@ test('a download the browser refuses for its quota makes room from what nobody h
   const file = await wholeFileOf(resource('new.h5ad'), { format: 'h5ad' });
   assert.equal(refused, 1);
   assert.equal(served.requests, 3, 'the old one, then the new one twice');
+  assert.deepEqual([page().bytes, page().requests, page().fileBytes], [2 * RDS.length, 2, RDS.length], 'both downloads arrived; the file is here once');
   assert.deepEqual(new Uint8Array(await file.downloaded.arrayBuffer()), RDS);
   assert.equal(directories(disk.root).length, 1, 'the old download made room');
 });

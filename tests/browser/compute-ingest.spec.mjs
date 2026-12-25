@@ -55,6 +55,7 @@ import { zipEntryData } from './helpers/anndata-zarr-zip.mjs';
 import { writeServedFixture } from './helpers/served-fixture.mjs';
 import { sampleUrl } from './helpers/origins.mjs';
 import { expectStarted } from './helpers/start.mjs';
+import { PERMISSIONS_STORAGE_KEY } from '../../assets/js/app/agent/presence/permissions.js';
 import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { listenForBrowsers } from './helpers/free-port.mjs';
@@ -183,6 +184,8 @@ test.describe('Pancreas split in two', () => {
     test.setTimeout(240_000);
     const host = await referenceHost(halves.reference.file);
     try {
+      // How long a mapping takes is the computer's: on a slow one it is asked about as heavy work too, before its link.
+      await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({ kinds: { heavy: 'allow' } })), PERMISSIONS_STORAGE_KEY);
       await openLink(page, halves.query.url, halves.query.cells);
       const card = page.locator('#agent-presence .agent-confirm');
       const declining = asAgent(page, 'compute.ingest', { reference: host.url, ...CARRY });

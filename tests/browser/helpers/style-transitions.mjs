@@ -13,11 +13,13 @@
  * than in flight.
  *
  * `getAnimations()` flushes pending style first, which is what starts a
- * transition for a style change made just before this call. The check repeats
- * on every animation frame rather than awaiting `finished`: a transition that
- * is canceled or superseded mid-flight is no longer running, but engines do
- * not reliably settle its `finished` promise. Elements that are not rendered
- * are skipped, because Firefox leaves their transitions pending (running,
+ * transition for a style change made just before this call. Each check comes
+ * after a frame: in WebKit a transition whose time is up between two frames is
+ * no longer running, while its element keeps the last frame's value until the
+ * next one. The check repeats on every frame rather than awaiting `finished`:
+ * a transition that is canceled or superseded mid-flight is no longer running,
+ * but engines do not reliably settle its `finished` promise. Elements that are
+ * not rendered are skipped, because Firefox leaves their transitions pending (running,
  * with no start time) until they are shown: those inside a closed accordion,
  * and those whose content an ancestor's `content-visibility: auto` skips (a
  * long legend's rows scrolled out of view), which plain `checkVisibility()`
@@ -32,8 +34,8 @@ export async function settleStyleTransitions(page) {
       Number.isFinite(animation.effect?.getComputedTiming().endTime) &&
       animation.effect?.target?.checkVisibility({ contentVisibilityAuto: true }) === true
     ));
-    while (inFlight()) {
+    do {
       await new Promise(resolve => requestAnimationFrame(resolve));
-    }
+    } while (inFlight());
   });
 }

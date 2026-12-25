@@ -35,7 +35,7 @@ import { PER_VIEW_DOMAINS } from '../../actions/domains.js';
 import { getCurrentHistory } from '../../history/current.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
-import { dispatchFromControl } from '../../actions/control-dispatch.js';
+import { askedValues, dispatchFromControl } from '../../actions/control-dispatch.js';
 import {
   checkViewLabel,
   ofView,
@@ -600,8 +600,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
         event.currentTarget.dataset.viewId,
         'Navigation badge view id'
       );
+      // On from the mode a press before this one asked for, while that is still to come.
       const freshCurrentMode = requireNavigationMode(
-        viewer.getViewNavigationMode(targetViewId)
+        askedValues('camera.navigation.set', { view: viewNameOf(viewer, targetViewId) })?.mode
+          ?? viewer.getViewNavigationMode(targetViewId)
       );
       const nextMode = NAV_MODE_CYCLE[
         (NAV_MODE_CYCLE.indexOf(freshCurrentMode) + 1) % NAV_MODE_CYCLE.length
@@ -1594,9 +1596,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   };
   const handleCameraLockClick = () => {
     if (destroyed) return;
+    const linked = askedValues('view.cameras.link')?.linked ?? viewer.getCamerasLocked();
     void dispatchFromControl(
       'view.cameras.link',
-      { linked: !requireBoolean(viewer.getCamerasLocked(), 'Viewer camera lock') },
+      { linked: !requireBoolean(linked, 'Viewer camera lock') },
       { failure: 'Camera lock change failed', category: 'render' }
     );
   };

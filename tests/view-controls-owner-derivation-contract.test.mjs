@@ -722,6 +722,35 @@ test('a cleared inventory leaves no hidden live view in the badge renderer', asy
   );
 });
 
+test('a second press before the first is done goes on from it: the cameras are as they were, the navigation two modes on', async t => {
+  const owners = createOwners();
+  const { dom } = mountViewControls(t, owners);
+  await keepView(dom);
+  const asked = [];
+  t.after(getActions().subscribe(({ kind, type, params }) => {
+    if (kind === 'start' && ['camera.navigation.set', 'view.cameras.link'].includes(type)) asked.push([type, params]);
+  }));
+  // The camera's own actions are of a module not mounted here.
+  t.after(getActions().provide('camera.navigation.set', ({ view, mode }) => ({ view, label: view, mode })));
+  const linked = owners.viewer.getCamerasLocked();
+  dom.cameraLockBtn.fire('click');
+  dom.cameraLockBtn.fire('click');
+  await settle();
+  await getActions().idle();
+  assert.deepEqual(asked, [['view.cameras.link', { linked: !linked }], ['view.cameras.link', { linked }]]);
+  assert.equal(owners.viewer.getCamerasLocked(), linked);
+
+  asked.length = 0;
+  const within = (element, name) => [...element.children].flatMap(child => (child.className === name ? [child] : within(child, name)));
+  const [first, second] = within(dom.badgesList, 'split-badge-nav');
+  first.fire('click');
+  first.fire('click');
+  second.fire('click');
+  await settle();
+  await getActions().idle();
+  assert.deepEqual(asked.map(([, { view, mode }]) => [view, mode]), [['View 1', 'planar'], ['View 1', 'free'], ['View 2', 'planar']]);
+});
+
 test('the view list waits for a restore visiting the views, and draws the person\'s focus once it ends', async t => {
   const owners = createOwners();
   const { controls, dom, frameErrors } = mountViewControls(t, owners);
