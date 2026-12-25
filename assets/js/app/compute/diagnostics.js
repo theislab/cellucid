@@ -12,6 +12,10 @@
  * any field (`compute.result`'s `by`, `tableBy`) is a table by the same
  * rules as the by-group diagnostic's.
  *
+ * Loaded once the first view stands, with Compute's rows and the analyses'
+ * operations it computes by, or sooner by whatever reads a diagnostic
+ * (`actions.js`); what is known of one before that is in `diagnostic-marks.js`.
+ *
  * - **Nothing is computed.** A result whose values are not in this
  *   browser answers null and reads nothing; a remade result answers the
  *   same, since everything drawn is read from its elements and record.
@@ -55,6 +59,7 @@ import { foldOfLog2 } from '../analysis/shared/number-utils.js';
 import { OperationType } from '../analysis/operations/operations.js';
 import { flavorRow } from '../../numerics/programs/hvg-flavors.js';
 import { dendrogramNodes, mergesOf } from '../../numerics/hierarchy.js';
+import { DIAGNOSTIC_MARKS } from './diagnostic-marks.js';
 import { finiteOf, medianOf, quantilesOf } from './order-statistics.js';
 import { fieldCategoryCss } from '../utils/category-state.js';
 import { formatCount, formatCountOf, formatPValue, formatSignificant } from '../../utils/format-units.js';
@@ -120,7 +125,7 @@ const EVERY_CELL = 'every cell';
  * @property {Array<{key: string, label: string, options: Array<{value: string, label: string}>, value: string, search?: boolean}>} picks -
  *   `search`: one of a long list, found by typing its name
  * @property {string[]} notes
- * @property {'cells'|'groups'} marks - What one mark of its plot stands for (`DIAGNOSTIC_BUILDERS`)
+ * @property {'cells'|'groups'} marks - What one mark of its plot stands for (`DIAGNOSTIC_MARKS`)
  * @property {string|null} by - The field of the page it is drawn by (`reads.grouping`): its numbers are of that field's
  *   groups too; null for one drawn from the result alone
  */
@@ -157,17 +162,6 @@ const EVERY_CELL = 'every cell';
  * @property {Object} method
  * @property {AbortSignal|null} signal
  */
-
-/**
- * The diagnostics a result of `method` with these params draws (those whose `when` holds).
- *
- * @param {{diagnostics: ReadonlyArray<DiagnosticEntry>}} method
- * @param {Object} params - The recipe's
- * @returns {DiagnosticEntry[]}
- */
-export function diagnosticsOf(method, params) {
-  return method.diagnostics.filter(diagnostic => diagnostic.when === null || diagnostic.when(params) === true);
-}
 
 /** A record with each array in place of what names it. */
 function revive(value) {
@@ -2237,56 +2231,49 @@ export async function frameBy(frame, by, signal = null) {
 }
 
 /**
- * Each diagnostic's builder by its id (a diagnostic a method declares that is
- * not here fails the drift test), with what one mark of its plot stands for
- * (`marks`, as a plot type says it, `analysis/plots/plot-picture.js`):
- * `'cells'` when the plot holds a value of each cell (a point a cell, a
- * histogram or a box of the cells' values) or a count of the cells in bins
- * of their values small enough to hold one cell (a bin of the cells' places,
- * whose edges are their extremes), `'groups'` when every mark is a summary
- * (a gene, a component, a group, an iteration, a neighbourhood). `rows:
- * 'cells'` where its table is a row a mark of such a plot (a bin of the
- * cells' places), not a summary of groups. The agents' data guard reads
- * both; the drift test holds `marks` to what the builder draws.
+ * What draws each diagnostic, by its id: its plot and its table
+ * (`diagnosticOf`). What one mark of the plot stands for is said beside it, in
+ * `diagnostic-marks.js`; a diagnostic a method declares that either lacks fails
+ * the drift test.
  */
 export const DIAGNOSTIC_BUILDERS = Object.freeze({
-  distributions: { draw: distributions, marks: 'cells' },
-  'counts-genes': { draw: countsAgainstGenes, marks: 'cells' },
-  'counts-genes-mt': { draw: countsAgainstGenes, marks: 'cells' },
-  thresholds: { draw: thresholds, marks: 'cells' },
-  dispersions: { draw: genePlot, marks: 'groups' },
-  variances: { draw: genePlot, marks: 'groups' },
-  residuals: { draw: genePlot, marks: 'groups' },
-  deviance: { draw: genePlot, marks: 'groups' },
-  variance: { draw: variance, marks: 'groups' },
-  eigenvalues: { draw: eigenvalues, marks: 'groups' },
-  'by-iteration': { draw: byIteration, marks: 'groups' },
-  'by-group': { draw: byGroup, marks: 'cells' },
-  'before-after': { draw: beforeAfter, marks: 'cells' },
-  'moved-by-batch': { draw: movedByBatch, marks: 'groups' },
-  'cells-by-hashtag': { draw: cellsByHashtag, marks: 'groups' },
-  connectivity: { draw: connectivity, marks: 'groups' },
-  fates: { draw: fatesByGroup, marks: 'groups' },
-  trends: { draw: trends, marks: 'groups' },
-  'phase-portrait': { draw: phasePortrait, marks: 'cells' },
-  ladder: { draw: ladder, marks: 'groups' },
-  programs: { draw: programsByGroup, marks: 'groups' },
-  dendrogram: { draw: dendrogram, marks: 'groups' },
-  'type-pairs': { draw: typePairs, marks: 'groups' },
-  'type-changes': { draw: typeChanges, marks: 'groups' },
-  'type-curves': { draw: typeCurves, marks: 'groups' },
-  'gene-ranking': { draw: geneRanking, marks: 'groups' },
-  'niche-composition': { draw: nicheComposition, marks: 'groups' },
-  'score-distribution': { draw: scoreDistribution, marks: 'cells' },
-  neighborhoods: { draw: neighborhoods, marks: 'groups' },
-  confidence: { draw: confidenceByLabel, marks: 'cells' },
-  'voted-confidence': { draw: confidenceByLabel, marks: 'cells' },
-  clusters: { draw: clusterVotes, marks: 'groups' },
-  reasons: { draw: clusterReasons, marks: 'groups' },
-  'ambient-genes': { draw: ambientGenes, marks: 'groups' },
-  'perturbation-strength': { draw: perturbationStrength, marks: 'groups' },
-  'perturbed-cells': { draw: perturbedCells, marks: 'groups' },
-  placement: { draw: placementDensity, marks: 'cells', rows: 'cells' },
+  distributions,
+  'counts-genes': countsAgainstGenes,
+  'counts-genes-mt': countsAgainstGenes,
+  thresholds,
+  dispersions: genePlot,
+  variances: genePlot,
+  residuals: genePlot,
+  deviance: genePlot,
+  variance,
+  eigenvalues,
+  'by-iteration': byIteration,
+  'by-group': byGroup,
+  'before-after': beforeAfter,
+  'moved-by-batch': movedByBatch,
+  'cells-by-hashtag': cellsByHashtag,
+  connectivity,
+  fates: fatesByGroup,
+  trends,
+  'phase-portrait': phasePortrait,
+  ladder,
+  programs: programsByGroup,
+  dendrogram,
+  'type-pairs': typePairs,
+  'type-changes': typeChanges,
+  'type-curves': typeCurves,
+  'gene-ranking': geneRanking,
+  'niche-composition': nicheComposition,
+  'score-distribution': scoreDistribution,
+  neighborhoods,
+  confidence: confidenceByLabel,
+  'voted-confidence': confidenceByLabel,
+  clusters: clusterVotes,
+  reasons: clusterReasons,
+  'ambient-genes': ambientGenes,
+  'perturbation-strength': perturbationStrength,
+  'perturbed-cells': perturbedCells,
+  placement: placementDensity,
 });
 
 function builderOf(diagnostic) {
@@ -2368,18 +2355,9 @@ function declaredReads(result, diagnostic, { read, readInput, readNames, readKey
  */
 export async function diagnosticOf(result, diagnostic, reads) {
   if (!reads.made) return null;
-  const { draw, marks } = builderOf(diagnostic);
-  return { by: null, ...(await draw(result, diagnostic, declaredReads(result, diagnostic, reads))), marks };
+  const draw = builderOf(diagnostic);
+  return { by: null, ...(await draw(result, diagnostic, declaredReads(result, diagnostic, reads))), marks: DIAGNOSTIC_MARKS[diagnostic.id].marks };
 }
-
-/**
- * The name a result's diagnostic's files are written under (its PNG, SVG, PDF and
- * CSV, from its Computed details or an agent's export), without extension:
- * the result's name and the diagnostic's id, safe as a file name.
- * @param {string} result - The result's name (`results.js` `resultName`)
- * @param {string} id - The diagnostic's id
- */
-export const diagnosticFileName = (result, id) => `${result.replace(/[^A-Za-z0-9._-]+/g, '_')}_${id}`;
 
 /**
  * A table as a CSV file's text: a header of its columns, then a line a

@@ -11,7 +11,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, appUrl, sampleUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
 
@@ -27,7 +27,7 @@ async function expectedCitation(page) {
 // One opening, the dialogs in turn; each is closed before the next opens.
 test('Cite, Share and a tip inside Share each open, say what they should and close by Escape', async ({ page }) => {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
   await test.step('the footer Cite link opens the citation read from CITATION.cff', async () => {
@@ -56,10 +56,10 @@ test('Cite, Share and a tip inside Share each open, say what they should and clo
     await share.dblclick();
     const dialog = page.locator('#share-dialog');
     await expect(dialog).toBeVisible();
-    const link = 'https://www.cellucid.com/?dataset=current-ui&source=local-demo';
+    const link = 'https://app.cellucid.com/?dataset=current-ui&source=local-demo';
     await expect(page.locator('#share-link')).toHaveValue(link);
     await expect(page.locator('#share-badge')).toHaveValue(
-      `[![Open in Cellucid](https://www.cellucid.com/assets/img/open-in-cellucid.svg)](${link})`,
+      `[![Open in Cellucid](https://app.cellucid.com/assets/img/open-in-cellucid.svg)](${link})`,
     );
     await expect(page.locator('#share-embed')).toHaveValue(
       new RegExp(`^<iframe src="${link.replace('&', '&amp;').replace(/[.?]/g, '\\$&')}" title="Cellucid: Current UI fixture"`),
@@ -99,7 +99,7 @@ test('Cite, Share and a tip inside Share each open, say what they should and clo
 
 test('an embed leaves its page the keyboard, and copies from inside it', async ({ page }) => {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.locator('#share-dataset-btn').click();
   const link = await page.locator('#share-link').inputValue();
   const snippet = (await page.locator('#share-embed').inputValue())
@@ -115,10 +115,13 @@ test('an embed leaves its page the keyboard, and copies from inside it', async (
   await expect(viewer.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.keyboard.type('lo');
   await expect(search).toHaveValue('hello');
-  await expect(viewer.locator('#welcome-modal')).toBeHidden();
+  // The page around it chose its dataset: nothing here leads away from it.
+  await expect(viewer.locator('#start-over-btn')).toBeHidden();
 
   const share = viewer.locator('#share-dataset-btn');
-  if (!(await share.isVisible())) await viewer.locator('#sidebar-toggle').click();
+  if (await viewer.locator('#sidebar').evaluate(sidebar => sidebar.classList.contains('hidden'))) {
+    await viewer.locator('#sidebar-toggle').click();
+  }
   await share.click();
   const copy = viewer.locator('[data-copy-from="share-link"]');
   await copy.click();

@@ -7,6 +7,9 @@
    The bar is the shared job progress bar (_jobs.css). */
 
 .opening-overlay {
+  /* The room of the chat's button at the window's foot (`.agent-dock`, _agents.css), held before the button is there:
+     what a person is about to press does not move as it comes. */
+  --opening-foot: calc(var(--space-4) + var(--phone-bar-space, 0px) + env(safe-area-inset-bottom, 0px) + var(--control-height));
   position: fixed;
   inset: 0 var(--agent-panel-inline-size, 0px) 0 calc(var(--space-2-5) + var(--sidebar-width));
   z-index: var(--z-overlay);
@@ -17,7 +20,7 @@
     calc(var(--space-2) + max(
       var(--select-bar-block-size, 0px),
       var(--agent-dock-block-size, 0px),
-      var(--phone-bar-space, 0px)
+      var(--opening-foot)
     ));
   pointer-events: none;
   animation: opening-in var(--duration-fast) var(--easing-out);
@@ -29,12 +32,6 @@
 
 :root[data-sidebar="hidden"] .opening-overlay {
   left: 0;
-}
-
-/* The start's window says itself what opens, and shows the same ways to open
-   data: while it is open, neither stands behind it a second time. */
-.start-window[open] ~ .opening-overlay {
-  visibility: hidden;
 }
 
 /* A phone's sidebar covers the plot or is put away, and its button stands at
@@ -175,10 +172,28 @@
   display: none;
 }
 
+/* They stand on the canvas itself, on its plain color, so that rows pass out of sight behind the two and no pattern of
+   the background runs through the words. */
+.opening-overlay[data-state="empty"] {
+  --opening-ground: var(--canvas-ground);
+}
+
+/* A dark background in the light theme, a light one in the dark: the theme's words are read on the theme's own. */
+:root:not([data-theme="dark"]):is([data-viewer-background$="-dark"], [data-viewer-background="black"], [data-viewer-background="nebula"]) .opening-overlay[data-state="empty"] {
+  --opening-ground: var(--viewer-bg-studio);
+}
+
+:root[data-theme="dark"]:not([data-viewer-background$="-dark"], [data-viewer-background="black"], [data-viewer-background="nebula"]) .opening-overlay[data-state="empty"] {
+  --opening-ground: var(--viewer-bg-studio-dark);
+}
+
 .opening-overlay[data-state="empty"] .opening-panel {
   width: min(520px, 100%);
   max-height: 100%;
   padding: 0 var(--space-3);
+  background: var(--opening-ground);
+  border: 0;
+  box-shadow: none;
   overflow-y: auto;
   overscroll-behavior: contain;
   /* A row the keyboard comes to stops below a file and a folder, which may
@@ -198,7 +213,7 @@
   /* The gaps above and below it are its own: a row passes behind both. */
   margin-block: calc(-1 * var(--space-2));
   padding-block: var(--space-2);
-  background: var(--color-surface-elevated);
+  background: var(--opening-ground);
 }
 
 /* An opening waiting for the person to pick one of a file's objects: the

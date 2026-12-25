@@ -10,8 +10,8 @@
  * typed: here, in a dot plot, in a gene list Compute scores, and in the
  * session of them reopened. A name people use for a gene (`CD20`) finds it
  * in each place one is typed, once the library's table of them (the suite's
- * own, `tests/fixtures/library/`) is read, which no gene's own name asks for;
- * what is run and recorded names the gene. What a choice does while
+ * own, `tests/fixtures/library/`) is read, which no gene's own name asks for
+ * and Enter waits for; what is run and recorded names the gene. What a choice does while
  * the gene names are read, the open cells grow or the gene list is replaced
  * is held by `tests/gene-choice-contract.test.mjs`.
  *
@@ -24,7 +24,8 @@ import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { chooseSessionFile } from './helpers/dataset-loading.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
-import { clickSaveSession } from './helpers/session-buttons.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
+import { clickSaveSession, whenSessionWhole } from './helpers/session-buttons.mjs';
 
 test.beforeEach(async ({ page }) => {
   await openSessionSectionsOnLoad(page);
@@ -183,7 +184,9 @@ test('a name of two genes is the same gene in the gene box, a dot plot, a gene l
   await chooseSessionFile(page, session);
   await expect.poll(() => shownGene(page), { timeout: 60_000 }).toEqual({ key: 'MATR3', cells: CELLS, min: first });
   await expect(line).toHaveText('1 of 2 genes named MATR3');
-  await expect.poll(held).toEqual(expected);
+  // The analyses come after the view, once their code is on the page: until the session is whole there is none to read.
+  await whenSessionWhole(page);
+  expect(await held()).toEqual(expected);
   // Made again on the page that opened it, the plot reads the same gene.
   await act('analysis.run', { analysis: 'dotplot' });
   expect(await held()).toEqual(expected);
@@ -232,15 +235,18 @@ test('a gene typed by the name people use for it is found in the gene box, a dot
   await expect.poll(async () => (await shownGene(page))?.key ?? null).toBe('MS4A1');
 
   await page.locator('#analysis-header-dotplot').click();
-  const listed = async list => {
+  const listed = async (list, { suggested = false } = {}) => {
     const box = list.getByRole('combobox', { name: /^Add genes to/ });
-    await box.fill('CD20');
-    await expect(list.getByRole('listbox').getByRole('option')).toHaveText([/^MS4A1\s*CD20/]);
+    if (suggested) {
+      await box.fill('CD20');
+      await expect(list.getByRole('listbox').getByRole('option')).toHaveText([/^MS4A1\s*CD20/]);
+    }
+    // Where nothing was suggested first, the list still reads the common names as it is given the text.
     await box.fill('CD20, CD3E');
     await box.press('Enter');
     await expect(list.locator('.gene-chip')).toHaveText([/^MS4A1 CD20/, /^CD3E/]);
   };
-  await listed(page.locator('#analysis-panel-dotplot .gene-set-editor'));
+  await listed(page.locator('#analysis-panel-dotplot .gene-set-editor'), { suggested: true });
   await page.locator('#analysis-header-dotplot').click();
 
   await page.locator('#analysis-header-genesPanel').click();
@@ -256,5 +262,141 @@ test('a gene typed by the name people use for it is found in the gene box, a dot
   });
   expect(recorded).toContain('MS4A1');
   expect(recorded).not.toContain('CD20');
+  expect(errors).toEqual([]);
+});
+
+/**
+ * The names people use for genes, asked for and not given until they `land`;
+ * then every request for them is let through: the page asks a silent host
+ * again after three seconds, so the one held may be no longer the one it
+ * waits for.
+ */
+function holdNames(page) {
+  let give = () => {};
+  const given = new Promise(resolve => { give = resolve; });
+  const asked = new Promise(resolve => {
+    void page.route('**/gene-aliases-human/**', async route => {
+      resolve();
+      await given;
+      await route.continue();
+    });
+  });
+  const land = async () => {
+    give();
+    // Read by the page itself, after the list, which asked first: once this is answered the list has its answer too.
+    await page.evaluate(async names => {
+      const { readCommonNames } = await import('/assets/js/data/library/dataset-common-names.js');
+      await readCommonNames({ names });
+    }, GENES_SHOWN);
+  };
+  return { asked, land };
+}
+
+test('Enter on a name in the gene box waits for the names people use for genes, and what it answers stands', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  const names = holdNames(page);
+  await serve(page);
+  await open(page);
+  await expect(page.locator('#gene-expression-search')).toBeEnabled({ timeout: 60_000 });
+  await typeAndEnter(page, 'NOTAGENE1');
+  await names.asked;
+  await expect(geneStatus(page)).toHaveText(/^Reading the common names of genes \(.+\)…$/);
+  await names.land();
+  // The names land under the open list, which is drawn again with them.
+  await expect(geneStatus(page)).toHaveText('NOTAGENE1 is not a gene in this dataset.');
+  await expect(page.locator('#gene-expression-dropdown .dropdown-no-results')).toContainText('Searched the 40 genes');
+  await page.locator('#gene-expression-search').fill('NOTAGENE12');
+  await expect(geneStatus(page)).toHaveText(/^No gene matches your search\./);
+  expect(errors).toEqual([]);
+});
+
+test('the names of genes landing under the gene list leave a person on its button', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  const names = holdNames(page);
+  await serve(page);
+  await open(page);
+  const search = page.locator('#gene-expression-search');
+  await expect(search).toBeEnabled({ timeout: 60_000 });
+  await search.fill('NOTAGENE1');
+  await names.asked;
+  const list = page.locator('#gene-expression-dropdown');
+  await expect(list).toContainText('Reading the common names of genes');
+  const choose = list.getByRole('button', { name: 'Choose gene names…' });
+  await choose.focus();
+  await names.land();
+  // Drawn again with what was read, the list stays open, and the button acts.
+  await expect(list).not.toContainText('Reading the common names of genes');
+  await expect(choose).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#data-mapping-gene-names')).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('Enter in an analysis\'s gene menu and in the find field on a name people use for a gene takes the gene once those names are read', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  const names = holdNames(page);
+  await serve(page);
+  await open(page);
+  await expect(page.locator('#gene-expression-search')).toBeEnabled({ timeout: 60_000 });
+  await page.locator('#analysis-header-correlation').click();
+  const form = page.locator('#analysis-panel-correlation');
+  await form.locator('select[id$="-x-type"]').selectOption('gene');
+  const menu = form.locator('input[id$="-x-gene-search"]');
+  await menu.fill('CD20');
+  await menu.press('Enter');
+  // The menu is left: what was entered in it goes on.
+  const find = page.locator('#find-field');
+  await find.fill('CD20');
+  await expect(menu).toHaveValue('CD20');
+  const waits = form.getByText('Reading the gene names…').filter({ visible: true });
+  await expect(waits).toHaveCount(1);
+  await find.press('Enter');
+  await names.asked;
+  await expect(page.locator('#find-list')).toHaveText('Reading the gene names…');
+  await names.land();
+  await expect.poll(async () => (await shownGene(page))?.key ?? null).toBe('MS4A1');
+  await expect(find).toHaveValue('');
+  await expect(page.locator('#gene-expression-search')).toHaveValue('MS4A1');
+  await expect(menu).toHaveValue('MS4A1');
+  await expect(waits).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a press on a gene the search lists colors by it though the names of the genes land under it', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  const names = holdNames(page);
+  await serve(page);
+  await open(page);
+  const search = page.locator('#gene-expression-search');
+  await search.click();
+  await search.fill('CD3');
+  await names.asked;
+  const options = page.locator('#gene-expression-dropdown .dropdown-item');
+  await expect(options).toHaveText(['CD3E']);
+  await pressAcross(page, options, names.land);
+  await expect.poll(async () => (await shownGene(page))?.key ?? null).toBe('CD3E');
+  await expect(search).toHaveValue('CD3E');
+  expect(errors).toEqual([]);
+});
+
+test('a press on a gene of a list removes that gene though the names of the genes land under it', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  const names = holdNames(page);
+  await serve(page);
+  await open(page);
+  await page.locator('#analysis-header-dotplot').click();
+  const list = page.locator('#analysis-panel-dotplot .gene-set-editor');
+  const box = list.getByRole('combobox', { name: /^Add genes to/ });
+  // Two names of one gene, and another: once the names are read there are two genes, each in another place.
+  await box.fill('CD20, MS4A1, CD3E');
+  await box.press('Enter');
+  await names.asked;
+  await expect(list.locator('.gene-chip')).toHaveText([/^CD20/, /^MS4A1/, /^CD3E/]);
+  // What it was given is taken once the names are read; until then its part of the form says that it changes.
+  const busy = page.locator('#analysis-panel-dotplot [aria-busy="true"]').filter({ has: page.locator('.gene-set-editor') });
+  await expect(busy).toHaveCount(1);
+  await pressAcross(page, list.getByRole('button', { name: 'Remove CD3E' }), names.land);
+  await expect(list.locator('.gene-chip')).toHaveText([/^MS4A1 CD20/]);
+  await expect(busy).toHaveCount(0);
   expect(errors).toEqual([]);
 });

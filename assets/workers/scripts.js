@@ -5,29 +5,29 @@
 import { workerScript } from '../js/workers/worker-script.js';
 
 /** @returns {URL} assets/js/data/anndata-reader-worker.js */
-export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.1dbf145c9352.js');
+export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.504088b43a16.js');
 /** @returns {URL} assets/js/app/ui/modules/benchmark/generation-worker.js */
-export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.46415b84ebf1.js');
+export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.50d59fc32458.js');
 /** @returns {URL} assets/js/data/byte-range-cache-worker.js */
-export const byteRangeCacheWorkerScript = () => workerScript(import.meta.url, '../js/data/byte-range-cache-worker.js', './byte-range-cache-worker.24a5257dfc58.js');
+export const byteRangeCacheWorkerScript = () => workerScript(import.meta.url, '../js/data/byte-range-cache-worker.js', './byte-range-cache-worker.695658767eb8.js');
 /** @returns {URL} assets/js/app/worker-pool/pool-worker.js */
-export const poolWorkerScript = () => workerScript(import.meta.url, '../js/app/worker-pool/pool-worker.js', './pool-worker.bfbfebc35150.js');
+export const poolWorkerScript = () => workerScript(import.meta.url, '../js/app/worker-pool/pool-worker.js', './pool-worker.0a4bf8575456.js');
 /** @returns {URL} assets/js/formats/io/decode-worker.js */
-export const decodeWorkerScript = () => workerScript(import.meta.url, '../js/formats/io/decode-worker.js', './decode-worker.eff98e028975.js');
+export const decodeWorkerScript = () => workerScript(import.meta.url, '../js/formats/io/decode-worker.js', './decode-worker.14a3b828c65e.js');
 /** @returns {URL} assets/js/app/exports/figure/pdf/figure-pdf-worker.js */
-export const figurePdfWorkerScript = () => workerScript(import.meta.url, '../js/app/exports/figure/pdf/figure-pdf-worker.js', './figure-pdf-worker.146febf383e4.js');
+export const figurePdfWorkerScript = () => workerScript(import.meta.url, '../js/app/exports/figure/pdf/figure-pdf-worker.js', './figure-pdf-worker.e102f5a57c9f.js');
 /** @returns {URL} assets/js/app/ui/modules/figure-export/utils/figure-export-worker.js */
-export const figureExportWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/figure-export/utils/figure-export-worker.js', './figure-export-worker.26ec9603da60.js');
+export const figureExportWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/figure-export/utils/figure-export-worker.js', './figure-export-worker.888ae154177d.js');
 /** @returns {URL} assets/js/formats/rds/gunzip-worker.js */
-export const gunzipWorkerScript = () => workerScript(import.meta.url, '../js/formats/rds/gunzip-worker.js', './gunzip-worker.f80e8e2bc82b.js');
+export const gunzipWorkerScript = () => workerScript(import.meta.url, '../js/formats/rds/gunzip-worker.js', './gunzip-worker.c2158885ed67.js');
 /** @returns {URL} assets/js/formats/text/matrix-market-entries.js */
 export const matrixMarketEntriesScript = () => workerScript(import.meta.url, '../js/formats/text/matrix-market-entries.js', './matrix-market-entries.ca163129317b.js');
 /** @returns {URL} assets/js/formats/png/decode.js */
 export const pngDecodeScript = () => workerScript(import.meta.url, '../js/formats/png/decode.js', './decode.31834a0afe40.js');
 /** @returns {URL} assets/js/app/analysis/plots/point-raster-worker.js */
-export const pointRasterWorkerScript = () => workerScript(import.meta.url, '../js/app/analysis/plots/point-raster-worker.js', './point-raster-worker.08b79462a117.js');
+export const pointRasterWorkerScript = () => workerScript(import.meta.url, '../js/app/analysis/plots/point-raster-worker.js', './point-raster-worker.8304ad13ed19.js');
 /** @returns {URL} assets/js/rendering/high-perf/spatial-tree-worker.js */
-export const spatialTreeWorkerScript = () => workerScript(import.meta.url, '../js/rendering/high-perf/spatial-tree-worker.js', './spatial-tree-worker.47e2e7749949.js');
+export const spatialTreeWorkerScript = () => workerScript(import.meta.url, '../js/rendering/high-perf/spatial-tree-worker.js', './spatial-tree-worker.a30174f454f1.js');
 /** @returns {URL} assets/js/data/anndata/subset-entries.js */
 export const subsetEntriesScript = () => workerScript(import.meta.url, '../js/data/anndata/subset-entries.js', './subset-entries.f829f2fdba61.js');
 /** @returns {URL} assets/js/formats/zarr/encode-task.js */

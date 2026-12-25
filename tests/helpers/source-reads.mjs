@@ -39,6 +39,8 @@ import path from 'node:path';
 
 import ts from 'typescript';
 
+import { relativePath } from '../../scripts/lib/relative-path.mjs';
+
 const PRODUCT_FILE = /(^|\/)assets\/.*\.(js|mjs|css|glsl|html)$/;
 /** The site's pages, at the repository's root. */
 const PAGES = /^(\.\.\/|\.\/)?(index|404|accessibility|privacy|terms)\.html$/;
@@ -333,7 +335,7 @@ export function sourceReadsUnder(root) {
       if (statSync(file).isDirectory()) walk(file);
       else if (/\.(mjs|js)$/.test(name)) {
         const lines = findSourceReads(file, readFileSync(file, 'utf8'));
-        if (lines.length > 0) out.push({ file: path.relative(root, file).split(path.sep).join('/'), lines });
+        if (lines.length > 0) out.push({ file: relativePath(root, file), lines });
       }
     }
   };

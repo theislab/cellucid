@@ -137,7 +137,7 @@ import {
 } from './kept-journal.js';
 import { ContractError } from '../../../utils/errors.js';
 import { STORAGE_SILENT } from '../../../utils/indexed-db-open.js';
-import { askStorage } from '../../../utils/storage-wait.js';
+import { askForKept, askStorage } from '../../../utils/storage-wait.js';
 
 export const TRANSCODED_DIRECTORY = 'cellucid-transcoded';
 
@@ -1205,7 +1205,9 @@ async function checkedBlobs(folder, manifest, digest, tab, environment, director
  * tab, another one, or an earlier visit), checked against its manifest, or
  * null: its manifest and blobs, and the lock this reader now holds on it. A
  * store kept for one tab only is opened by that tab alone. A directory whose
- * check fails is removed (when nobody else holds it).
+ * check fails is removed (when nobody else holds it). Null too where the
+ * storage gives no answer in time: who asks makes the store then, and says
+ * nothing of a kept one (`keptStoreManifest` tells the two apart).
  *
  * @param {Object} identity
  * @param {Object} [environment]
@@ -1216,6 +1218,11 @@ export async function findKeptStore(identity, environment = globalThis, { tab = 
   return (await keptStoresInTime(identity, environment, { tab, first: true }))[0] ?? null;
 }
 
+/** Let go of stores: those a question found too late, or one asked about only. */
+function letGo(found) {
+  for (const { release } of found) release();
+}
+
 /**
  * `findKeptStores` for what a person waits for: none where the storage gives
  * no answer in time, and those it names later are let go.
@@ -1223,9 +1230,7 @@ export async function findKeptStore(identity, environment = globalThis, { tab = 
  * @type {typeof findKeptStores}
  */
 export function keptStoresInTime(identity, environment = globalThis, options = {}) {
-  return askStorage(environment, () => findKeptStores(identity, environment, options), [], found => {
-    for (const { release } of found) release();
-  });
+  return askForKept(environment, () => findKeptStores(identity, environment, options), [], letGo);
 }
 
 /**
@@ -1342,8 +1347,8 @@ function canWrite(handle) {
   return typeof handle?.createWritable === 'function' || typeof handle?.createSyncAccessHandle === 'function';
 }
 
-/** Per storage: whether this context can write its files (Safari before 26 gives a page neither way). */
-const writableStorages = new WeakMap();
+/** Per storage: whether this context can write its files (Safari before 26 gives a page neither way); a Map: `utils/storage-wait.js` `budgets`. */
+const writableStorages = new Map();
 
 /** Whether this context can write files under `parent` (asked once per storage, with an empty probe file). */
 async function writesFiles(environment, parent) {
@@ -1379,36 +1384,37 @@ export async function keptWhere(identity, environment = globalThis) {
 }
 
 /**
- * Whether the complete store of a source is kept (`findKeptStore`), as a
- * page asks before it downloads the source whole: its manifest, or null.
- * Holds nothing.
+ * Whether the complete store of a source is kept (`findKeptStores`), as a
+ * page asks before it downloads the source whole: its manifest, null, or
+ * undefined where the storage gives no answer in time. Holds nothing.
  *
  * @param {Object|null} identity
  * @param {Object} [environment]
- * @returns {Promise<Object|null>}
+ * @returns {Promise<Object|null|undefined>}
  */
 export async function keptStoreManifest(identity, environment = globalThis) {
-  const found = await findKeptStore(identity, environment);
-  if (found === null) return null;
-  found.release();
-  return found.manifest;
+  const found = await askForKept(environment, () => findKeptStores(identity, environment, { first: true }), undefined, letGo);
+  if (found === undefined) return undefined;
+  letGo(found);
+  return found[0]?.manifest ?? null;
 }
 
 /**
  * A file this browser downloaded whole before (a host that serves no parts
- * of files) and kept, checked against its manifest, or null. The page holds
- * its directory for the tab's life (`releaseKeptDownload` lets it go).
+ * of files) and kept, checked against its manifest, or null; undefined where
+ * the storage gives no answer in time. The page holds its directory for the
+ * tab's life (`releaseKeptDownload` lets it go).
  *
  * @param {Object|null} identity - The remote file's identity
  * @param {string} name - Its name
  * @param {Object} [environment]
- * @returns {Promise<{file: File, checks: {pageBytes: number, sums: Uint32Array, directory: string}}|null>}
+ * @returns {Promise<{file: File, checks: {pageBytes: number, sums: Uint32Array, directory: string}}|null|undefined>}
  *   `checks`: its page checksums, which every read of it is checked
  *   against (a kept download without them is not found)
  */
 export async function findKeptDownload(identity, name, environment = globalThis) {
   if (identity === null || identity === undefined) return null;
-  return askStorage(environment, () => keptDownload(identity, name, environment), null);
+  return askForKept(environment, () => keptDownload(identity, name, environment), undefined);
 }
 
 async function keptDownload(identity, name, environment) {

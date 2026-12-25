@@ -78,6 +78,7 @@ export const libraryActions = Object.freeze([
             properties: { file: TEXT, kind: TEXT, holds: { type: 'string', description: 'How much is in it, as "50 sets".' }, sha256: SHA256 },
           },
         },
+        own_files_unread: { type: 'string', description: 'Only while this browser\'s storage gives no answer: why own_files may lack some, and kept may be false of an entry that is kept.' },
         offline: { type: 'boolean', description: 'Whether the library could not be reached: this is its list as last read, and only what is kept can be used.' },
       },
     },

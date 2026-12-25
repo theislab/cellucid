@@ -64,7 +64,7 @@ async function spreadAtlas() {
 }
 
 /** Open `tree` with `cellSubset`, read genes, and count the work of the reader's gene index. */
-async function geneWork(tree, cellSubset, { keptIndexes = null, genes = [5, 9, 17] } = {}) {
+async function geneWork(tree, cellSubset, { keptIndexes = null, genes = [5, 9, 17], link = null } = {}) {
   const { countingStore } = await import('./helpers/anndata-store.mjs');
   const { openZarr } = await import('../assets/js/formats/zarr/index.js');
   const { AnnDataReader } = await import('../assets/js/data/anndata/reader.js');
@@ -72,7 +72,7 @@ async function geneWork(tree, cellSubset, { keptIndexes = null, genes = [5, 9, 1
   const counting = countingStore(tree);
   const root = await openZarr(counting.store, { decodedChunkCacheBytes: 0 });
   const reader = new AnnDataReader();
-  await reader.open(root, { format: ZARR_FORMAT, name: 'spread.zarr', cellSubset, ...(keptIndexes === null ? {} : { keptIndexes }) });
+  await reader.open(root, { format: ZARR_FORMAT, name: 'spread.zarr', cellSubset, link, ...(keptIndexes === null ? {} : { keptIndexes }) });
   const names = await reader.readObsNames();
   const before = counting.fetched.length;
   const columns = [];
@@ -84,6 +84,7 @@ async function geneWork(tree, cellSubset, { keptIndexes = null, genes = [5, 9, 1
     names,
     columns,
     sparse,
+    sample: reader.geneSample,
     indexed: reader._passRates._index.entries,
     viewEntries: reader._passRates._view.entries,
     viewMs: reader._passRates._view.ms,
@@ -146,6 +147,26 @@ test('every stored row\'s index a share builds is kept as every cell\'s: every c
     assert.equal(taken.indexed, 0, `${order}: and indexes nothing`);
     const opened = second === share ? taken : built;
     opened.names.forEach((name, i) => assert.equal(opened.columns[1][i], expected(Number(String(name).slice(1)), 9), `${order} ${name}`));
+  }
+});
+
+test('a share whose every stored row\'s index is kept opens with every cell\'s genes over a link that would sample them, and reads none of the matrix', async t => {
+  const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
+  const { tree, expected } = await spreadAtlas();
+  const snapshot = { measured: true, latencyMs: 50, bytesPerMs: 100, concurrency: 6, shapingConcurrency: 6, mergeGapBytes: 0, roundTripBytes: 5000, readsAhead: false };
+  const slow = () => ({ readsAhead: false, mergeGapBytes: 0, roundTripBytes: 5000, snapshot: () => snapshot, watchProtocol() {} });
+  const share = { mode: 'subsample', method: 'uniform', fraction: 0.7, seed: 3 };
+  const sampled = await geneWork(tree, share, { link: slow() });
+  assert.ok(sampled.sample !== null && sampled.chunkReads > 0, 'with nothing kept the link samples the share');
+  for (const [built, first] of [['every cell', { mode: 'all', genes: 'all' }], ['the share itself', { ...share, genes: 'all' }]]) {
+    const disk = opfsOnDisk();
+    t.after(() => disk.cleanup());
+    const keptIndexes = { identity: { kind: 'remote', key: `host:${built}`, version: `md5:${'0'.repeat(32)}:1` }, environment: disk.environment };
+    await geneWork(tree, first, { keptIndexes });
+    const later = await geneWork(tree, share, { keptIndexes, link: slow() });
+    assert.equal(later.sample, null, `kept by ${built}: genes are read for every cell of the share`);
+    assert.deepEqual([later.chunkReads, later.indexed], [0, 0], `kept by ${built}: from the kept index, nothing indexed again`);
+    later.names.forEach((name, i) => assert.equal(later.columns[1][i], expected(Number(String(name).slice(1)), 9), `${built} ${name}`));
   }
 });
 

@@ -37,6 +37,7 @@ import { viewGroup } from '../assets/js/data/anndata/views/view-nodes.js';
 import { configureDecodePool } from '../assets/js/formats/io/decode-pool.js';
 import { poolEncoder } from '../assets/js/data/anndata/write/pool-encoder.js';
 import { createNodeDecodeWorker } from '../tests/helpers/node-decode-worker.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 
 function argument(name, fallback = null) {
   const index = process.argv.indexOf(name);
@@ -63,7 +64,7 @@ async function sourceOf(file) {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const full = path.join(folder, entry.name);
       if (entry.isDirectory()) await walk(full);
-      else files.set(`${rootName}/${path.relative(file, full)}`, new File([await openAsBlob(full)], entry.name));
+      else files.set(`${rootName}/${relativePath(file, full)}`, new File([await openAsBlob(full)], entry.name));
     }
   };
   await walk(file);

@@ -77,7 +77,7 @@ test('the badge and the embed carry exactly the link', () => {
   const url = `${PUBLIC_APP_URL}?dataset=atlas&data=gh%3Aowner%2Frepo`;
   assert.equal(badgeMarkdown(url), `[![Open in Cellucid](${BADGE_IMAGE_URL})](${url})`);
   const embed = embedHtml(url, 'Atlas "v2"');
-  assert.match(embed, /^<iframe src="https:\/\/www\.cellucid\.com\/\?dataset=atlas&amp;data=gh%3Aowner%2Frepo" /);
+  assert.match(embed, /^<iframe src="https:\/\/app\.cellucid\.com\/\?dataset=atlas&amp;data=gh%3Aowner%2Frepo" /);
   assert.match(embed, /title="Cellucid: Atlas &quot;v2&quot;"/);
   assert.match(embed, /width="100%" height="640"/);
   assert.match(embed, /allow="fullscreen" loading="lazy"><\/iframe>$/);

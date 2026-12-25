@@ -107,6 +107,26 @@ async function write(environment, record, entries) {
 const heldHere = new Map();
 const heldChanged = createListenerSet('the library files this page holds');
 
+/**
+ * The files a silent storage gave after it was waited for no more: whoever
+ * went on without one hears of it (`onLibraryFilesChange`) and is given this,
+ * for a storage just silent is not waited for again at once. Until what is
+ * kept changes, which it may no longer be then.
+ * @type {Map<string, KeptLibraryFile>}
+ */
+const cameLate = new Map();
+
+/** `file` is here after all, as the storage of `environment` says late. */
+function holdLate(file, environment) {
+  // Looked for more than once meanwhile, it is told of once.
+  if (cameLate.has(file.sha256)) return;
+  if (cameLate.size === 0) {
+    const stop = onKeptChange(() => { stop(); cameLate.clear(); }, environment);
+  }
+  cameLate.set(file.sha256, file);
+  heldChanged.notify();
+}
+
 /** Hold `file`, or let go of `sha256` (null), and say so. */
 function hold(sha256, file) {
   if (file !== null) heldHere.set(sha256, file);
@@ -115,9 +135,11 @@ function hold(sha256, file) {
 }
 
 /**
- * Hear when a library file came, went, or was kept by this browser: a file
- * only this page holds is no change of what is kept (`onKeptChange`), and it
- * is let go of a moment after that one is told. Returns what stops it.
+ * Hear when a library file came, went, was kept by this browser, or is said
+ * to be here by a storage that was silent when it was looked for
+ * (`keptLibraryFile`): a file only this page holds is no change of what is
+ * kept (`onKeptChange`), and it is let go of a moment after that one is told.
+ * Returns what stops it.
  *
  * @param {() => void} listener
  * @param {Object} [environment]
@@ -138,14 +160,16 @@ function joined({ sha256, kind, bytes, gzip, own, counts, entry }, before) {
  * it or not. A file kept already keeps what is known of it (`joined`).
  *
  * @param {KeptLibraryFile} file
- * @param {{what: string, host?: string|null, costMs?: number|null, environment?: Object}} about - `what`: its name for a person;
- *   `host`: where it was read from (null: this computer); `costMs`: what the download took
+ * @param {{what: string, host?: string|null, costMs?: number|null, environment?: Object, pressed?: boolean}} about - `what`: its
+ *   name for a person; `host`: where it was read from (null: this computer); `costMs`: what the download took; `pressed`: a
+ *   person or an agent opened it and is told whether it lasts (`askOnPress`)
  * @returns {Promise<boolean>} Whether it is there on a later visit too, as far as the storage has said in time
  */
 export function keepLibraryFile(file, about) {
   const held = joined(file, heldHere.get(file.sha256));
   hold(file.sha256, held);
-  return askDatabase(about.environment ?? globalThis, () => keepFile(held, about), false);
+  const keep = () => keepFile(held, about);
+  return about.pressed === true ? askOnPress(keep, false) : askDatabase(about.environment ?? globalThis, keep, false);
 }
 
 async function keepFile(held, { what, host = null, costMs = null, environment = globalThis }) {
@@ -169,8 +193,9 @@ async function keepFile(held, { what, host = null, costMs = null, environment = 
 /**
  * The library file whose content has the digest `sha256`, at once where the
  * page holds it; null when it is not in this browser, undefined where its
- * storage gives no answer. `pressed`: what a person pressed ends without it
- * (`askOnPress`).
+ * storage gives no answer: where it says later that the file is here, whoever
+ * shows it hears so (`onLibraryFilesChange`) and has it at once. `pressed`:
+ * what a person pressed or an agent called fails without it (`askOnPress`).
  *
  * @param {string} sha256
  * @param {Object} [environment]
@@ -180,14 +205,19 @@ async function keepFile(held, { what, host = null, costMs = null, environment = 
 export async function keptLibraryFile(sha256, environment = globalThis, { pressed = false } = {}) {
   const held = heldHere.get(sha256);
   if (held !== undefined) return { ...held, stored: false };
+  const late = cameLate.get(sha256);
+  if (late !== undefined) return { ...late, stored: true };
   const read = () => readLibraryFile(sha256, environment);
-  const kept = await (pressed ? askOnPress(read, undefined) : askDatabase(environment, read, undefined));
+  const cameIn = file => { if (file !== null) holdLate(file, environment); };
+  const kept = await (pressed ? askOnPress(read, undefined, cameIn) : askDatabase(environment, read, undefined, cameIn));
   return kept == null ? kept : { ...kept, stored: true };
 }
 
 /** The file as the catalog keeps it, or null. @returns {Promise<KeptLibraryFile|null>} */
 async function readLibraryFile(sha256, environment) {
   const catalog = keptCatalog(environment);
+  // Asked of what lasts: the open of a silent database fails after its time, which would read as a file that is not here.
+  if (!await catalog.lasts()) return null;
   try {
     const [record, stored] = await Promise.all([catalog.byKey(keyOf(sha256)), catalog.entries(FILE_KEY, sha256)]);
     const about = /** @type {any} */ (record?.about);
@@ -206,6 +236,7 @@ export async function usedLibraryFile(sha256, environment = globalThis) {
 /** Forget a kept library file whose bytes are not its digest's. Never throws. */
 export async function forgetLibraryFile(sha256, environment = globalThis) {
   hold(sha256, null);
+  cameLate.delete(sha256);
   const catalog = keptCatalog(environment);
   await catalog.remove([pathOf(sha256)]).then(() => catalog.settled([pathOf(sha256)])).catch(() => {});
 }
@@ -214,19 +245,22 @@ export async function forgetLibraryFile(sha256, environment = globalThis) {
  * Every library file in this browser, without its bytes: a person's own by
  * name and the library's by what it says of them; `stored` as of
  * `LibraryFileHere`. While the storage gives no answer, those only this page
- * holds.
+ * holds, and `unread`: there may be more.
  *
  * @typedef {{sha256: string, kind: string, own: string|null, counts: Object<string, number>|null, entry: Object|null, size: number, used: number, stored: boolean}} ListedLibraryFile
  * @param {Object} [environment]
  * @param {((files: ListedLibraryFile[]) => void)|null} [late] - Given every file once a storage that gave no answer does:
  *   for a list that stays in view
- * @returns {Promise<ListedLibraryFile[]>}
+ * @param {{pressed?: boolean}} [options] - `pressed`: a list a person opened or an agent asked for, which is shown once (`askOnPress`)
+ * @returns {Promise<{files: ListedLibraryFile[], unread: boolean}>}
  */
-export async function listLibraryFiles(environment = globalThis, late = null) {
+export async function listLibraryFiles(environment = globalThis, late = null, { pressed = false } = {}) {
   const catalog = keptCatalog(environment);
   // Asked of what lasts, as each file is kept: a database that is slow to open is waited for, where its list would fail.
   const records = async () => (await catalog.lasts() ? catalog.list() : []);
-  return listed(await askDatabase(environment, records, [], late === null ? null : answer => late(listed(answer))).catch(() => []));
+  const cameIn = late === null ? null : kept => late(listed(kept));
+  const answer = await (pressed ? askOnPress(records, undefined, cameIn) : askDatabase(environment, records, undefined, cameIn)).catch(() => []);
+  return { files: listed(answer ?? []), unread: answer === undefined };
 }
 
 /** The library files among the catalog's `records`, and those only this page holds. @returns {ListedLibraryFile[]} */
@@ -248,9 +282,12 @@ export async function keepLibraryList(address, text, environment = globalThis) {
   }), { address, text });
 }
 
-/** The list last read from `address`, or null (none, or no answer in time). */
+/** The list last read from `address`; null: none is kept; undefined: the storage gives no answer. @returns {Promise<string|null|undefined>} */
 export async function keptLibraryList(address, environment = globalThis) {
-  const kept = await askDatabase(environment, () => keptCatalog(environment).entries(FILE_KEY, LIST), null).catch(() => null);
+  const catalog = keptCatalog(environment);
+  // Asked of what lasts, as each file is: the open of a silent database fails after its time, which would read as no list.
+  const kept = await askDatabase(environment, async () => (await catalog.lasts() ? catalog.entries(FILE_KEY, LIST) : null), undefined).catch(() => null);
+  if (kept === undefined) return undefined;
   return kept?.address === address ? kept.text : null;
 }
 

@@ -84,7 +84,7 @@ export function settleQuietly(work, doing) {
   return Promise.resolve(work).then(
     () => {},
     error => {
-      if (!isCancellation(error)) console.warn(`[cellucid] Failed ${doing}:`, error);
+      if (!isCancellation(error)) console.warn(`[Cellucid] Failed ${doing}:`, error);
     }
   );
 }

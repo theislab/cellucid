@@ -364,7 +364,10 @@ export function mappingWithout(mapping, defaults, leaving) {
 }
 
 /** How a result the open file holds by `code` is found: its values are here, and no digest of them is asked for (the file's arrays are read as any stored array). */
-const storedInFile = code => Object.freeze({ made: true, code, reason: null, bytes: null, noRoom: false, againMs: 0, digests: Object.freeze({}), stored: true });
+const storedInFile = code => Object.freeze({ made: true, code, reason: null, bytes: null, noRoom: false, waits: false, againMs: 0, digests: Object.freeze({}), stored: true });
+
+/** How long the values of a result last, as the reader says it (`data/kept/computed-format.js` `lastsAs`). */
+const lastingOf = ({ noRoom = false, waits = false, againMs }) => ({ noRoom, waits, againMs });
 
 /** @typedef {import('./keys.js').KeyHolder} KeyHolder */
 /** @typedef {import('./computed-value.js').ComputedValue} ComputedValue */
@@ -389,8 +392,10 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   let value = EMPTY_COMPUTED;
   /** @type {ComputedValue} */
   let mounted = EMPTY_COMPUTED;
-  /** Each mounted result as the reader found it at the last mount (`digests`: of each element's values here, by its key; null while they are not). @type {Map<string, {made: boolean, code: string|null, reason: string|null, bytes: number|null, noRoom?: boolean, againMs: number, digests: Readonly<Record<string, string|null>>}>} */
+  /** Each mounted result as the reader found it at the last mount (`digests`: of each element's values here, by its key; null while they are not). @type {Map<string, {made: boolean, code: string|null, reason: string|null, bytes: number|null, noRoom: boolean, waits: boolean, againMs: number, digests: Readonly<Record<string, string|null>>}>} */
   const status = new Map();
+  /** How long the values last of the results told of since the last mount that they no longer wait for the browser's storage, by their name (`valuesName`). @type {Map<string, ReturnType<typeof lastingOf>>} */
+  const settled = new Map();
   /** What was under each key at the last mount: the result, and the digest of its values when they were here. @type {Map<string, {id: string, digest: string|null}>} */
   let under = new Map();
   /** Mounts take turns: each names the whole set, so the last one asked is the one that holds. */
@@ -406,6 +411,8 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   /** The person's own field keys the reader was last told, as one text (null: none told to this dataset's reader). */
   let toldOwn = null;
   const listeners = createListenerSet('the computed data');
+  /** Told when only how long a result lasts changed: whoever reads the results has nothing to read or draw again. */
+  const lastingListeners = createListenerSet('how long the computed results last');
 
   // A field the person made, renamed, deleted or restored: what is mounted is mounted again with their keys, so an
   // obsm column of a name they hold leaves the lists, and one of a name they let go joins them. A mount (or what
@@ -506,7 +513,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       status.clear();
       under = new Map();
     }
-    if (adapter !== null) adapter.setNotMadeHandler(onNotMade);
+    adapter?.setNotMadeHandler(onNotMade);
+    adapter?.setSettledHandler(onSettled);
+    adapter?.setAnsweredHandler(() => { onAnswered().catch(() => {}); });
     return adapter;
   }
 
@@ -632,13 +641,42 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       return here === undefined ? element.digest || null : here.digest;
     }));
     status.clear();
+    // One this mount found waiting may have been told of since; what was told of any other is of a time before.
+    const waited = new Set(snapshot.results.filter(result => result.waits).map(result => valuesName(result.id, result.code)));
+    for (const name of [...settled.keys()]) if (!waited.has(name)) settled.delete(name);
+    const lastingNow = result => settled.get(valuesName(result.id, result.code)) ?? lastingOf(result);
     for (const result of snapshot.results) {
       status.set(result.id, Object.freeze({
-        made: result.made, code: result.code, reason: result.reason ?? null, bytes: result.bytes ?? null, noRoom: result.noRoom === true, againMs: result.againMs,
+        made: result.made, code: result.code, reason: result.reason ?? null, bytes: result.bytes ?? null, ...lastingNow(result),
         digests: Object.freeze(Object.fromEntries(result.elements.map(element => [elementKey(element), element.digest ?? null]))),
       }));
     }
     return { changed, layouts, fields };
+  }
+
+  /** A mounted result that waited for the browser's storage no longer does (`result`: `computed-settled`). */
+  function onSettled(result) {
+    settled.set(valuesName(result.id, result.code), lastingOf(result));
+    const found = status.get(result.id);
+    if (found === undefined || found.code !== result.code) return;
+    status.set(result.id, Object.freeze({ ...found, ...lastingOf(result) }));
+    lastingListeners.notify();
+  }
+
+  /**
+   * The browser's storage answers, after results were looked for while it did
+   * not: where one that stands in is kept there, what is mounted is mounted
+   * again, as after a make. The store is asked first, for a mount that finds
+   * nothing more would have the page draw again what did not change. A mount
+   * that fails here changes nothing: the next one looks again.
+   */
+  async function onAnswered() {
+    // The mount that looked for them is applied first.
+    await turn;
+    const at = getAdapter();
+    const missing = [...status].filter(([, { made }]) => !made);
+    const records = await Promise.all(missing.map(([id]) => at.computedRecord(id, null)));
+    if (getAdapter() === at && records.some(record => record !== null && record !== undefined)) await mountTo(null);
   }
 
   /**
@@ -811,7 +849,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       if (provided.make === null || known === null) return Promise.reject(new ComputedNotMade({ id, slot, key }));
       run = (async () => {
         try {
-          await provided.make({
+          const ends = await provided.make({
             id,
             method: known.method,
             recipe: known.recipe,
@@ -824,7 +862,13 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
             // The recipes of every result it may need first: the mounted ones, and those mounted no more.
             recipeOf: other => indexOf(mounted).byId.get(other)?.recipe ?? mounted.inputs[other]?.recipe ?? value.inputs[other]?.recipe ?? null,
           }, { heavy: heavy ?? heavyNow, confirmLink, confirmWhole });
-          if (getAdapter() === at) await mountTo(mounted);
+          try {
+            if (getAdapter() === at) await mountTo(mounted);
+          } catch (error) {
+            ends?.(error);
+            throw error;
+          }
+          ends?.();
         } finally {
           making.delete(id);
         }
@@ -875,8 +919,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     },
     /**
      * Each mounted result as the reader found it at the last mount:
-     * `{made, code, reason, bytes, noRoom, againMs, digests}` (`noRoom`: held for
-     * the visit only, the browser having no room to keep it; `againMs`: what
+     * `{made, code, reason, bytes, noRoom, waits, againMs, digests}` (`noRoom`: held for
+     * the visit only, the browser having no room to keep it; `waits`: held for the visit
+     * until its storage answers; `againMs`: what
      * making it again takes once this opening ends, 0 where it lasts; `code`: the code behind the
      * values here, `data/kept/result-code.js`, which may be another than
      * the state names, null for one that is not made; `reason`: `never`, `evicted`,
@@ -893,6 +938,25 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       // A result the file holds whole is not mounted: its values are the file's, here as long as the file is.
       const result = at === null ? undefined : indexOf(mounted).byId.get(id);
       return result !== undefined && heldInFile(storedIn(at), result) !== undefined ? storedInFile(result.code) : null;
+    },
+    /**
+     * Resolves once each result of the state's set was looked for here: a move that arrives names its results before its
+     * mount has found their values, and until then `statusOf` says nothing of them. What an agent is told of a result, and
+     * what it asks of one, waits for this. A mount that failed left the set as it was.
+     *
+     * @param {AbortSignal|null} [signal]
+     */
+    async looked(signal = null) {
+      const unknown = () => { current(); return value.results.some(({ id }) => this.statusOf(id) === null); };
+      for (let last = null; unknown() && turn !== last;) {
+        last = turn;
+        await (signal === null ? last : awaitWithSignal(last, signal));
+      }
+    },
+    /** The results shown that go with the page until this browser's storage answers (`statusOf`'s `waits`). @returns {MountedResult[]} */
+    waiting() {
+      current();
+      return value.results.filter(({ id }) => status.get(id)?.waits === true);
     },
     /** How long the results shown that go with this opening take to make again. */
     againMs() {
@@ -950,13 +1014,18 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     subscribe(listener) {
       return listeners.add(listener);
     },
+    /** Be told when a result shown no longer waits for this browser's storage (`waiting`): nothing else of it changed. */
+    onLastingChange(listener) {
+      return lastingListeners.add(listener);
+    },
     /**
      * What the run provides, once: `make(result, {heavy})` stores the
      * result `result.id` in the dataset's computed store from its recipe
      * (`{id, method, recipe, asked, recipeOf}`; its inputs that are not
-     * made first) and resolves when its record is kept; it dispatches no
-     * action and records no step, and what stops it is its own (the
-     * queue's). `lands(result, {show, signal, heavy, replaced, shownBefore})`
+     * made first) and resolves when its record is kept, to what ends its
+     * place in the queue once the page has its values (null: it had none);
+     * it dispatches no action and records no step, and what stops it is its
+     * own (the queue's). `lands(result, {show, signal, heavy, replaced, shownBefore})`
      * shows a landed result as its structures say (`shownBefore`: by the
      * key of each obs column it replaced, the colors each view showed its
      * categories in), and answers `{notes, shown, nextReads, column, offers?}`: why an

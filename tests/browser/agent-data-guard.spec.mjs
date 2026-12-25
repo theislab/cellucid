@@ -19,7 +19,7 @@
  *   selection) and a question's choices as buttons (a click is the answer).
  */
 import { expect, test } from './helpers/test.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { SUMMARIES_ONLY_CAVEAT, SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../../assets/js/app/agent/data-scope.js';
 import { lookAt } from './helpers/walk.mjs';
@@ -320,12 +320,13 @@ test.describe('agent data guard', () => {
 
     // Kept for this dataset: after a reload the settings show it on, and no notice comes again.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await page.waitForFunction(() => window._cellucidHistories?.current()?.dataset?.id);
     await page.evaluate(() => { document.getElementById('agents-section').open = true; });
     await page.locator('#agent-connect-permissions-change').click();
     const dialog = page.locator('#agent-permissions-dialog');
+    await expect(dialog).toBeVisible();
     await expect(dialog.locator('.agent-permission-data input.agent-summaries-only')).toBeChecked();
     await expect(dialog.locator('.agent-permission-data .field-help')).toContainText('kept for it in this browser');
     await expect(dialog.locator('.agent-permission-data .field-help')).toContainText(SUMMARIES_ONLY_CAVEAT);

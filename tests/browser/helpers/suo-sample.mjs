@@ -22,7 +22,7 @@ import { serveIsolated } from './isolation.mjs';
 import { DEPLOYED_APP_ORIGIN } from './origins.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForHistory } from './state-history.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 
 export const SUO_CELLS = 560_646;
 export const SUO_NAME = 'Developing human immune system (Suo)';
@@ -88,7 +88,7 @@ export async function openSuo(page, server, { context = null, isolated = null, d
   const catalog = `http://127.0.0.1:${server.address().port}/`;
   const query = `?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo${acceptance === null ? '' : `&acceptance=${acceptance}`}`;
   await page.goto(`${deployed ? DEPLOYED_APP_ORIGIN : ''}/${query}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(SUO_NAME, { timeout: OPENING_MS });
   await openEveryCell(page);
   if (panels) await openCollapsedPanels(page);

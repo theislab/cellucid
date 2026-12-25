@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 
 import { openHostHistoryPage } from './helpers/host-history-page.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { endInterpreter, viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const PYTHON = viewerInterpreter('CELLUCID_PYTHON');
 const PYTHON_SOURCE = path.join(
@@ -158,10 +158,6 @@ test('a notebook turn, history changes and a pushed session travel the channel',
       { name: 'history-golden.cellucid-session', bytes: expect.any(Number) },
     ]);
   } finally {
-    if (child.exitCode === null) {
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-    }
+    await endInterpreter(child, { said: () => stderr });
   }
 });

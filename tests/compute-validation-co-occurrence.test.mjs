@@ -122,7 +122,7 @@ test('what cannot be counted is refused in words that say what to do, and a type
     element: async () => ({ value: record, labeling: { key: 'cell_type', categories: [...types.categories, 'B cell'] } }),
     key: async (_role, names) => names.map(name => ({ name, color: 'rgb(0,0,0)' })),
   };
-  const drawn = await DIAGNOSTIC_BUILDERS['type-curves'].draw({ recipe: {} }, CO_OCCURRENCE.diagnostics[0], read);
+  const drawn = await DIAGNOSTIC_BUILDERS['type-curves']({ recipe: {} }, CO_OCCURRENCE.diagnostics[0], read);
   assert.deepEqual(drawn.plot.pageData.curves.map(({ name }) => name).toSorted(), [...types.categories].toSorted());
   assert.ok(drawn.notes.includes('1 type with no cell is not drawn.'), drawn.notes.join('\n'));
 });

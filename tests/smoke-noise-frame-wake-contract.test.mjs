@@ -61,7 +61,9 @@ test('while the noise of a flowing cloud is made the points on screen are not dr
   assert.equal(viewer.hasSmokeNoiseTextures(), true, 'the noise is made');
   assert.ok(redraws <= 1, `the change of look draws the points once, not ${redraws} times`);
   for (let frame = 0; frame < 5; frame++) harness.frame();
-  assert.equal(viewer.getFrameScheduleState().animationCause, 'smoke', 'the cloud flows');
+  const flowing = viewer.getFrameScheduleState();
+  assert.equal(flowing.animationCause, 'smoke', 'the cloud flows');
+  assert.equal(flowing.animationNeverEnds, true, 'and is at rest but for that: nothing else is owed a frame');
 });
 
 /**
@@ -105,6 +107,50 @@ test('a published noise generation and a failed one each tell the viewer once', 
     harness.gl.drawArrays = drawArrays;
   }
   assert.equal(failed.hasNoiseTextures(), false);
+});
+
+test('the noise of the cloud shown is made without a frame, and whoever waits for it hears it made, failed or given up', async t => {
+  const harness = await viewerInNode(t, { extensions: SMOKE_EXTENSIONS });
+  const cloud = () => {
+    const smoke = new SmokeRenderer(harness.gl, createProgram);
+    smoke.setNoiseTextureResolution(32);
+    assert.equal(smoke.prepareNoise(), null, 'no cloud, no noise');
+    smoke.textureInfo = {};
+    return smoke;
+  };
+  const ended = async made => {
+    let over = false;
+    void made.then(() => { over = true; });
+    for (let turn = 0; turn < 400 && !over; turn++) {
+      harness.frame();
+      await harness.tasks();
+    }
+    assert.equal(over, true);
+  };
+
+  const made = cloud();
+  const noise = made.prepareNoise();
+  assert.equal(made.hasPendingNoiseGeneration(), true, 'begun before any frame of the cloud');
+  assert.equal(made.prepareNoise(), noise, 'one noise, however often it is asked for');
+  await ended(noise);
+  assert.equal(made.hasNoiseTextures(), true);
+  assert.equal(made.prepareNoise(), null);
+
+  const givenUp = cloud();
+  const cancelled = givenUp.prepareNoise();
+  givenUp.cancelNoiseGeneration();
+  await ended(cancelled);
+
+  const failed = cloud();
+  const { drawArrays } = harness.gl;
+  harness.gl.drawArrays = () => { throw new Error('the GPU refused the noise draw'); };
+  try {
+    await ended(failed.prepareNoise());
+  } finally {
+    harness.gl.drawArrays = drawArrays;
+  }
+  assert.equal(failed.prepareNoise(), null, 'the next frame says that it failed');
+  assert.throws(() => failed.render({}), /refused the noise draw/);
 });
 
 test('the viewer asks for one frame when noise settles, and none once disposed or lost', async t => {

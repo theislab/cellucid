@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 
 const DATASET_URL =
@@ -146,7 +146,7 @@ test('grid multiview scatter, highlight, connectivity, and centroid draws own ex
   });
   await installBlendBoundaryAudit(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
@@ -362,7 +362,7 @@ test('a grid frame that fails leaves the GL state whole: scissor released before
     pageErrors.push(error.message);
   });
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
@@ -403,16 +403,8 @@ test('a grid frame that fails leaves the GL state whole: scissor released before
       let failureObserved = false;
       let scissorAfterUnwind = null;
       let successfulSnapshotRendersAfterFailure = 0;
-      let timeoutId = null;
 
-      const completion = new Promise((resolve, reject) => {
-        timeoutId = setTimeout(() => {
-          reject(
-            new Error(
-              'Timed out waiting for scheduled-frame recovery.',
-            ),
-          );
-        }, 5000);
+      const completion = new Promise(resolve => {
         window.addEventListener(
           'error',
           event => {
@@ -470,6 +462,8 @@ test('a grid frame that fails leaves the GL state whole: scissor released before
       };
 
       try {
+        // The frame that fails: none need be owed any more.
+        viewer.redrawScene();
         await completion;
         return {
           clearRecords,
@@ -482,9 +476,6 @@ test('a grid frame that fails leaves the GL state whole: scissor released before
           successfulSnapshotRendersAfterFailure,
         };
       } finally {
-        if (timeoutId !== null) {
-          clearTimeout(timeoutId);
-        }
         renderer.renderWithSnapshot =
           originalSnapshotRender;
         prototype.clear = originalClear;

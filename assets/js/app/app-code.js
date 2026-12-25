@@ -137,7 +137,7 @@ if (typeof globalThis.window?.addEventListener === 'function') watchPageLeave(gl
  * own error goes to the console: its words name a file, not a reason.
  */
 function codeNotLoaded(failure, why) {
-  console.warn(`[cellucid] A part of Cellucid's code did not load (${why}):`, failure);
+  console.warn(`[Cellucid] A part of Cellucid's code did not load (${why}):`, failure);
   return new Error(`its code could not be loaded: ${why}`);
 }
 
@@ -152,15 +152,16 @@ function codeNotLoaded(failure, why) {
  * @returns {Promise<unknown>}
  */
 export async function failedLoad(failure) {
-  const leaving = pageLeaving();
-  if (leaving !== null && (await leaving)) {
-    return cancelled('page-left', 'The page was left before this part of Cellucid loaded.', failure);
-  }
+  const isLeft = async () => (await pageLeaving()) === true;
+  const left = () => cancelled('page-left', 'The page was left before this part of Cellucid loaded.', failure);
+  if (await isLeft()) return left();
   if (!realmHosts.online()) return codeNotLoaded(failure, 'this browser is offline');
   if (await announceIfUpdated().catch(() => false)) {
     return codeNotLoaded(failure, 'Cellucid has been updated since this page was opened; reload it');
   }
-  return failure;
+  // The page may have been left while the server answered: a Back in WebKit stops the loads some milliseconds before it
+  // tells the page, which loads itself anew then (`ui/core/code-load-watch.js`).
+  return await isLeft() ? left() : failure;
 }
 
 /**

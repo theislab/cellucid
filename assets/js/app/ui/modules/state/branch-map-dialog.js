@@ -18,6 +18,7 @@ import { ROOT_STEP_ID, stepInWords } from '../../../history/model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { upperFirst } from '../../../../utils/text-case.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 import { createShape } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
@@ -130,7 +131,7 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
     const list = [...chosen].map(id => current.branch(id)).filter(Boolean);
     const deletable = list.filter(branch => branch.id !== current.mainBranch && !branch.locked);
     archive.disabled = list.length === 0 || list.every(branch => branch.id === current.mainBranch);
-    archive.textContent = list.length > 0 && list.every(branch => branch.archived) ? 'Unarchive chosen' : 'Archive chosen';
+    writeText(archive, list.length > 0 && list.every(branch => branch.archived) ? 'Unarchive chosen' : 'Archive chosen');
     remove.disabled = deletable.length === 0;
     remove.title = list.length > deletable.length ? 'Main and locked branches are not deleted' : '';
   }

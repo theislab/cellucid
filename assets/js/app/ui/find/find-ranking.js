@@ -29,11 +29,15 @@
  * @property {string|null} said - A line about the names
  * @property {() => void} leave - What is typed needs no gene's common name
  * @property {() => void} closed - The list that shows them closed
+ * @property {boolean} awaited - Names it could be are still read: which gene Enter takes is not known yet
+ * @property {() => Promise<void>} namesRead - Once they are
+ * @property {() => void} enter - Enter on it in the gene search, which waits for them
  */
 
 /** @type {GenesFound} */
 export const NO_GENES = Object.freeze({
   count: 0, name: () => '', called: () => null, option: () => { throw new RangeError('No gene is found.'); }, choose: () => {}, sure: true, said: null, leave: () => {}, closed: () => {},
+  awaited: false, namesRead: async () => {}, enter: () => {},
 });
 
 const WORD_GOES_ON = /[\p{L}\p{N}]/u;

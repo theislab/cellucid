@@ -1,20 +1,22 @@
-import { rm } from 'node:fs/promises';
-import path from 'node:path';
-
 import {
   expect,
   test as playwrightTest,
 } from '@playwright/test';
 
+import { removeScratch } from '../../../scripts/lib/run-scratch.mjs';
+import { cacheNothing, expectNothingCached, expectPathsFitWindows, makeProfile } from './browser-profile.mjs';
 import { installDevice } from './device.mjs';
 import { guardFirefoxAriaReflection } from './firefox-aria-reflection.mjs';
 import { watchDownloadNames } from './downloads.mjs';
 import { ignoreEmulatedFileChooserCancel } from './file-chooser-cancel.mjs';
 import { setAsideLeavingReports } from './leaving-document.mjs';
+import { behaveAsOnAMac } from './mac-webkit.mjs';
 import { holdFirstNavigations } from './navigation-hold.mjs';
 import { expectNoOutsideRequests, watchOutsideRequests } from './outside-requests.mjs';
 import { setAsideLoopsNoWatcherMade } from './size-watch-loops.mjs';
 import { expectNoSplitClicks, forgetSplitClicks, watchSplitClicks } from './split-clicks.mjs';
+import { pressWhatStands } from './standing-presses.mjs';
+import { watchForStandingStill } from './stood-still.mjs';
 import { annotateMacWindowTransitions, annotateNonFinitePointerEvents, watchNonFinitePointerEvents } from './non-finite-pointer-events.mjs';
 import { expectNoFailedWarmUp, forgetFailedWarmUps, nameWhatPagesSaid, watchWhatPagesSay } from './what-pages-said.mjs';
 import { addInitScriptOnce } from './init-scripts.mjs';
@@ -35,8 +37,9 @@ export {
 /**
  * What the running test left unretired: each page it opened itself
  * (`context.newPage`, `browser.newPage`) that closed before its application
- * was retired, and each context it opened (`browser.newContext`) that it
- * left open. A test that passed fails on it (`deviceForNewContexts`).
+ * was retired, each context it opened (`browser.newContext`) that it left
+ * open, and what failed while one closed. A test that passed fails on it, and
+ * one that failed names it (`deviceForNewContexts`).
  * @type {string[]}
  */
 const leftUnretired = [];
@@ -206,15 +209,18 @@ export const test = playwrightTest.extend({
    * write removes every file). Playwright's WebKit gives its ephemeral
    * contexts none (`getDirectory()` fails with UnknownError, in the page and
    * in workers, and IndexedDB fails with them, as in a Safari private
-   * window). So in Chromium and WebKit the context is a persistent one in the
-   * test's own output folder, on this computer's disk, where Safari's sync
-   * access handles in workers work as in Safari itself; Chromium's profile is
-   * removed after the test. A test that stands a folder of this computer in
-   * the private file system (`private-folder-page.mjs`) asks for it: the
-   * folder lasts there as a folder on a disk does. A spec that opens the app
+   * window). So in Chromium and WebKit the context is a persistent one in a
+   * profile folder of the test's own on this computer's disk
+   * (`browser-profile.mjs`), where Safari's sync access handles in workers
+   * work as in Safari itself; Chromium's profile is removed after the test,
+   * and none of its paths may be longer than Windows opens. A test that
+   * stands a folder of this computer in the private file system
+   * (`private-folder-page.mjs`) asks for it: the folder lasts there as a
+   * folder on a disk does. A spec that opens the app
    * at another origin than the run's names it (`persistentStorage:
-   * DEPLOYED_APP_ORIGIN`): its storage is what the test starts and ends
-   * without. Developer doc 38 has the mechanism and how it was found.
+   * DEPLOYED_APP_ORIGIN`): its storage is what the test starts
+   * without.
+   * Developer doc 38 has the mechanism and how it was found.
    */
   persistentStorage: [false, { option: true }],
   /**
@@ -227,9 +233,11 @@ export const test = playwrightTest.extend({
   // A context a spec opens itself (`browser.newContext`) runs on the same
   // device as the test's own, or on the one it names:
   // `browser.newContext({ device: { openingMsPerCell: 2 } })`.
-  deviceForNewContexts: [async ({ browser, browserName, device, hasTouch, touchChromium }, use, testInfo) => {
+  deviceForNewContexts: [async ({ browser, browserName, device, persistentStorage, hasTouch, touchChromium }, use, testInfo) => {
     const started = Date.now();
     const newContext = browser.newContext;
+    // A test that runs out of time says how the machine and its browser stood then.
+    const ended = watchForStandingStill(testInfo);
     // The contexts the spec opens itself, whose pages' words a failure names too.
     const opened = [];
     const closed = new WeakSet();
@@ -245,11 +253,13 @@ export const test = playwrightTest.extend({
       holdPagesToRetirement(context, leftUnretired);
       holdFirstNavigations(context, browserName);
       await guardFirefoxAriaReflection(context, browserName);
+      await behaveAsOnAMac(context, browserName);
       await installDevice(context, own ?? device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
       setAsideLeavingReports(context);
       await setAsideLoopsNoWatcherMade(context, browserName);
       watchOutsideRequests(context);
+      pressWhatStands(context);
       await watchSplitClicks(context);
       await watchDownloadNames(context);
       await watchContextsLostAtCreation(context);
@@ -267,6 +277,7 @@ export const test = playwrightTest.extend({
       await use();
     } finally {
       browser.newContext = newContext;
+      ended();
     }
     // A failed test, or one whose click was split, names the times macOS
     // moved WebKit's windows meanwhile (`non-finite-pointer-events.mjs`).
@@ -281,6 +292,8 @@ export const test = playwrightTest.extend({
     }
     if (testInfo.status !== testInfo.expectedStatus) {
       for (const context of opened) await nameWhatPagesSaid(context, testInfo);
+      // What failed while the spec closed its own: said beside the error that ended the test.
+      if (leftUnretired.length > 0) testInfo.annotations.push({ type: 'left unretired', description: leftUnretired.join('; ') });
     }
     if (splitClicks !== null) throw splitClicks;
     // A context the spec opened and left open is retired and closed here; a test that passed fails on it, and on a
@@ -303,11 +316,13 @@ export const test = playwrightTest.extend({
       hideAutomationConsole(context);
       holdFirstNavigations(context, browserName);
       await guardFirefoxAriaReflection(context, browserName);
+      await behaveAsOnAMac(context, browserName);
       await installDevice(context, device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
       setAsideLeavingReports(context);
       await setAsideLoopsNoWatcherMade(context, browserName);
       watchOutsideRequests(context);
+      pressWhatStands(context);
       await watchSplitClicks(context);
       await watchDownloadNames(context);
       await watchContextsLostAtCreation(context);
@@ -323,27 +338,30 @@ export const test = playwrightTest.extend({
     }
     hideAutomationConsole(context);
     const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless, locale } = testInfo.project.use;
-    // The profile folder is named by the test's id, not its title: WebKit on
-    // Linux refuses a non-ASCII argument ("Cannot parse arguments: Invalid
-    // byte sequence in conversion input"), and a title such as "Folder…"
-    // puts one in the test's output folder.
     const origin = persistentStorage === true ? baseURL : persistentStorage;
-    const profile = path.join(testInfo.project.outputDir, `${browserName}-storage`, `${testInfo.testId}-${testInfo.repeatEachIndex}-${testInfo.retry}`);
+    const profile = await makeProfile();
     const persistent = await playwright[browserName].launchPersistentContext(profile, {
       viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless: headless ?? true, locale,
-      ...(browserName === 'webkit' ? { env: webkitEnvironment() } : { ...launchOptions, serviceWorkers }),
+      ...(browserName === 'webkit' ? { env: webkitEnvironment() }
+        : { ...launchOptions, args: [...(launchOptions.args ?? []), await cacheNothing(profile)], serviceWorkers }),
     });
     // WebKit keeps a persistent context's origin storage outside its
     // profile folder, in the run's scratch folder (`webkitEnvironment`) that
     // every test of the run shares, so one test's kept stores would be found
-    // by the next: every test starts and ends with the origin's storage empty.
+    // by the next: every test starts with the origin's storage empty. It is
+    // emptied in this new browser and not at the end of the test before:
+    // WebKit never answers the removal of a database that a worker was opening
+    // when it was ended, until its browser has closed
+    // (38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
     try {
       await clearOriginStorage(persistent, origin);
       holdFirstNavigations(persistent, browserName);
+      await behaveAsOnAMac(persistent, browserName);
       await installDevice(persistent, device);
       setAsideLeavingReports(persistent);
       await setAsideLoopsNoWatcherMade(persistent, browserName);
       watchOutsideRequests(persistent);
+      pressWhatStands(persistent);
       await watchSplitClicks(persistent);
       await watchDownloadNames(persistent);
       await watchContextsLostAtCreation(persistent);
@@ -355,10 +373,14 @@ export const test = playwrightTest.extend({
       await use(persistent);
       await expectNoOutsideRequests();
       await retireContextApplications(persistent);
+      if (browserName === 'chromium') {
+        await expectPathsFitWindows(profile);
+        await expectNothingCached(profile);
+      }
     } finally {
-      await clearOriginStorage(persistent, origin).catch(() => {});
       await persistent.close();
-      if (browserName === 'chromium') await rm(profile, { recursive: true, force: true });
+      // On Windows a browser that has closed may still hold its log for a moment; what stays goes with the run's scratch.
+      if (browserName === 'chromium') removeScratch(profile);
     }
   },
   // Override the lazy page fixture instead of installing an auto context

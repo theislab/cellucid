@@ -28,23 +28,34 @@
  * (`FETCH_FAILURE`); a parse or link failure is a SyntaxError, and any other
  * error is the graph's own.
  *
- * It says so in the Open data status line and on the startup failure screen,
- * then asks the server which build it serves now: when that is not this
- * page's build, the page was loaded across an update and the screen says to
- * reload it.
+ * It asks the server which build it serves now, as `app/app-code.js` does for
+ * the parts loaded later, and then says the failure, in the Open data status
+ * line and on the startup failure screen: when the server's build is not this
+ * page's, the page was loaded across an update and is to be reloaded. A
+ * server that does not answer holds the words for `BUILD_CHECK_MS` at most.
  *
  * A page being left stops the loads it still has going, and WebKit fails
  * each as the navigation starts, before the page hides: a page reloaded
  * while its code loads would show this screen as it goes. From
  * `beforeunload` (the first thing every engine says when the page is
  * navigated away from) a failure is held until the page hides (left: nothing
- * said) or shows it stays (a key or a pointer pressed on it, back from the
- * back/forward cache, or a navigation the browser reports failed: said), as `app/app-code.js` holds the parts loaded
- * later; this file imports nothing, so it watches for itself.
+ * said) or shows it stays (a key or a pointer pressed on it, or a navigation
+ * the browser reports failed: said), as `app/app-code.js` holds the parts
+ * loaded later; this file imports nothing, so it watches for itself.
+ *
+ * Back between two entries of one address, which a sign-in at GitHub leaves
+ * in the tab, loads nothing in WebKit: the page that stands there stays, and
+ * what it was still loading is stopped. Asking for it again is no mend: the
+ * `import()` of a file that needs a stopped one can fail. A page shown again
+ * from the back/forward cache lost such loads as it was left. Until all the
+ * code behind the page's first view is in (`main.js` says so,
+ * `cellucid-code-is-in`), the page loads itself anew then, as another engine
+ * loads it for a Back; unkept work is asked about as at any reload.
  */
 (() => {
   const statusId = 'data-source-status';
   const root = document.documentElement;
+  const BUILD_CHECK_MS = 5_000;
   const BUILD_ID_META = /<meta\s+name="cellucid-web-build-id"\s+content="([^"]+)"/;
 
   // Only which parameter is present is read, never its value.
@@ -95,7 +106,7 @@
 
   let failed = false;
 
-  function fail(kind, detail) {
+  function fail(kind, detail, updated) {
     if (failed || root.dataset.codeLoadFailed === 'true') return;
     failed = true;
     root.dataset.codeLoadFailed = 'true';
@@ -113,22 +124,21 @@
         error_name: 'Error',
       });
     }
-    publish(kind, detail);
-    void askForDeployedBuild().then(deployed => {
-      const page = document.querySelector('meta[name="cellucid-web-build-id"]')?.content;
-      if (deployed !== null && page !== undefined && deployed !== page) {
-        publish('updated', detail);
-      }
-    });
+    publish(updated ? 'updated' : kind, detail);
   }
 
-  // The build the server answers for this page's address now, or null when
-  // it cannot be read (no connection, a page without the build stamp).
-  function askForDeployedBuild() {
-    return fetch(location.pathname, { cache: 'no-store', credentials: 'same-origin' })
+  // Whether the server answers another build for this page's address now;
+  // false when that cannot be read (no connection, no answer in
+  // `BUILD_CHECK_MS`, a page without the build stamp).
+  function outlivedItsBuild() {
+    return fetch(location.pathname, { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(BUILD_CHECK_MS) })
       .then(response => (response.ok ? response.text() : ''))
-      .then(html => BUILD_ID_META.exec(html)?.[1] ?? null)
-      .catch(() => null);
+      .then(html => {
+        const deployed = BUILD_ID_META.exec(html)?.[1] ?? null;
+        const page = document.querySelector('meta[name="cellucid-web-build-id"]')?.content;
+        return deployed !== null && page !== undefined && deployed !== page;
+      })
+      .catch(() => false);
   }
 
   function publish(kind, detail) {
@@ -161,41 +171,53 @@
     leaving = true;
     held = null;
   });
-  window.addEventListener('pageshow', event => {
-    if (event.persisted) stays();
-  });
+  let codeIsIn = false;
+  window.addEventListener('cellucid-code-is-in', () => { codeIsIn = true; });
+  for (const type of ['popstate', 'pageshow']) {
+    window.addEventListener(type, event => {
+      if (codeIsIn || (type === 'pageshow' && !event.persisted)) return;
+      leaving = true;
+      // The page goes: nothing in it takes it for one that is back.
+      event.stopImmediatePropagation();
+      window.dispatchEvent(new Event('cellucid-loads-anew'));
+      window.location.reload();
+    });
+  }
   for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, stays, { capture: true });
   window.navigation?.addEventListener('navigateerror', stays);
 
-  window.addEventListener('cellucid-code-load-failed', event => {
+  window.addEventListener('cellucid-code-load-failed', async event => {
     const detail = event.detail;
-    if (leaving) held = () => sayLoadFailure(detail);
-    else sayLoadFailure(detail);
+    const updated = await outlivedItsBuild();
+    // The page may have been left while the server answered: a Back in WebKit stops the loads some milliseconds before
+    // it tells the page.
+    const say = () => sayLoadFailure(detail, updated);
+    if (leaving) held = say;
+    else say();
   });
 
-  function sayLoadFailure(detail) {
+  function sayLoadFailure(detail, updated) {
     const { entry, error, stylesheet } = detail ?? {};
     if (stylesheet === true) {
-      fail('download', `Cellucid's stylesheet (${entry} or one it imports) did not download.`);
+      fail('download', `Cellucid's stylesheet (${entry} or one it imports) did not download.`, updated);
       return;
     }
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     if (error instanceof TypeError && FETCH_FAILURE.test(error.message)) {
-      fail('download', `A file of Cellucid's code (${entry} or one it imports) did not download. ${message}`);
+      fail('download', `A file of Cellucid's code (${entry} or one it imports) did not download. ${message}`, updated);
     } else {
-      fail('run', message);
+      fail('run', message, updated);
     }
   }
 
   // The startup failure screen of app/startup-failure.js, which never loaded:
-  // the brand card (components/_welcome.css) over the app (layouts/_page.css),
+  // the brand card (components/_brand-card.css) over the app (layouts/_page.css),
   // with the same parts in the same order. Nothing of the app can run, so
   // this is the whole page until it is reloaded.
   function showFailureScreen(kind, message, detail) {
     // This script runs in <head>: a failure reported before <body> exists
     // has only the status line, which the body brings with it.
     if (!document.body) return;
-    document.getElementById('cellucid-startup-failure')?.remove();
     const make = (tagName, className, text) => {
       const node = document.createElement(tagName);
       if (className) node.className = className;
@@ -209,39 +231,39 @@
     surface.setAttribute('role', 'alert');
     surface.setAttribute('aria-labelledby', 'cellucid-startup-failure-title');
     surface.tabIndex = -1;
-    const card = make('div', 'welcome-content');
-    const header = make('div', 'welcome-header');
-    const logo = make('img', 'welcome-logo');
+    const card = make('div', 'brand-card');
+    const header = make('div', 'brand-header');
+    const logo = make('img', 'brand-logo');
     // The page's own, at the address that names its bytes (kept for a page opened with no network), once it is parsed.
-    logo.src = document.querySelector('.welcome-logo')?.src ?? 'assets/img/cellucid-logo.svg';
+    logo.src = document.querySelector('.sidebar-logo')?.src ?? 'assets/img/cellucid-logo.svg';
     logo.alt = 'Cellucid';
-    logo.width = 260;
-    logo.height = 80;
+    logo.width = 240;
+    logo.height = 60;
     header.append(logo);
-    const body = make('div', 'welcome-body');
-    const title = make('h1', 'welcome-title', message.title);
+    const body = make('div', 'brand-body');
+    const title = make('h1', 'brand-title', message.title);
     title.id = 'cellucid-startup-failure-title';
-    const sentence = make('p', 'welcome-intro', message.sentence);
-    const actions = make('div', 'welcome-actions');
-    const retry = make('a', 'welcome-btn welcome-btn-primary');
+    const sentence = make('p', 'brand-intro', message.sentence);
+    const actions = make('div', 'brand-actions');
+    const retry = make('a', 'brand-btn brand-btn-primary');
     retry.href = location.pathname + location.search;
     // The mark is a shape (`components/_shapes.css`; this classic script
     // cannot import `ui/components/shape.js`, whose element it writes).
-    const icon = make('span', 'welcome-btn-icon');
+    const icon = make('span', 'brand-btn-icon');
     icon.setAttribute('aria-hidden', 'true');
     const shape = make('span', 'shape');
     shape.dataset.shape = 'refresh';
     icon.append(shape);
-    const text = make('span', 'welcome-btn-text');
-    text.append(make('span', 'welcome-btn-title', message.action));
+    const text = make('span', 'brand-btn-text');
+    text.append(make('span', 'brand-btn-title', message.action));
     retry.append(icon, text);
     actions.append(retry);
-    const details = make('details', 'welcome-details');
+    const details = make('details', 'brand-details');
     details.append(
       make('summary', '', 'Details'),
-      make('p', 'welcome-details-text', detail)
+      make('p', 'brand-details-text', detail)
     );
-    const links = make('ul', 'welcome-links');
+    const links = make('ul', 'brand-links');
     links.setAttribute('aria-label', 'Help');
     const item = make('li');
     const guide = make('a', '', 'Troubleshooting');

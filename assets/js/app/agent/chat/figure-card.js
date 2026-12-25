@@ -64,6 +64,7 @@ import { isCancellation } from '../../../utils/abort.js';
 import { openFigureModal } from './figure-modal.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { upperFirst } from '../../../utils/text-case.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { STATES, VALUES_REFUSALS } from '../../compute/results.js';
 
 
@@ -134,13 +135,13 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
     if (recipe === null) return;
     card.standing = standing;
     const status = figureStatusOf(standing, recipe);
-    if (card.text.textContent !== status.text) card.text.textContent = status.text;
+    writeText(card.text, status.text);
     card.text.title = status.title;
     card.action.hidden = status.action === null;
     card.action.dataset.action = status.action ?? '';
     if (status.action !== null) {
       const words = status.action === 'show' ? `Show ${stepName(recipe.step.id)}` : status.action === 'make' ? 'Make' : 'Try again';
-      if (card.action.textContent !== words) card.action.textContent = words;
+      writeText(card.action, words);
     }
     card.root.dataset.standing = standing;
     renderFacts(card, recipe);

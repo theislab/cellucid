@@ -208,7 +208,7 @@ function describeMicrosoftError(error, description = '', subcode = null) {
   if (SITE_CODES.has(code) || error === 'unauthorized_client' || error === 'invalid_client') {
     return failure(
       `Microsoft does not accept this site's sign-in (${Number.isFinite(code) ? `AADSTS${code}` : error}). The ` +
-      'problem is the site\'s, not your account\'s: open Cellucid at www.cellucid.com.',
+      'problem is the site\'s, not your account\'s: open Cellucid at app.cellucid.com.',
       'sign-in-site-refused',
       { final: true }
     );
@@ -254,11 +254,11 @@ export function createMicrosoftAuth({
     if (!config.clientId) return 'Signing in to Microsoft is not configured on this site yet.';
     if (win.isSecureContext === false) {
       return `Microsoft sign-in needs https:// or this computer's own address (localhost), not ${pageOrigin(win)}. ` +
-        'Open www.cellucid.com.';
+        'Open app.cellucid.com.';
     }
     if (embeddedInOtherSite(win) === true) {
       return `Microsoft sign-in cannot reach Cellucid inside another site's page (${embeddingOrigin(win)}). ` +
-        'Open Cellucid in its own tab, such as www.cellucid.com.';
+        'Open Cellucid in its own tab, such as app.cellucid.com.';
     }
     return null;
   }

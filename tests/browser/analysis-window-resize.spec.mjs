@@ -12,7 +12,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
 import { selectAllText } from './helpers/select-all.mjs';
 import { waitForPageAtRest, whenRecorded } from './helpers/dataset-ready.mjs';
@@ -51,7 +51,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForPageAtRest(page);

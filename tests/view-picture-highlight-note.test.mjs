@@ -53,9 +53,12 @@ function screenReads({ page, cells, smoke = null, level = null, drawn = {} }) {
   return createViewReads({ state, viewer, documentRef, getFigureExport: () => null, shownCaption: () => null, boxes: keptFrames() });
 }
 
-const previousFrame = globalThis.requestAnimationFrame;
-test.before(() => { globalThis.requestAnimationFrame = callback => setTimeout(callback, 0); });
-test.after(() => { globalThis.requestAnimationFrame = previousFrame; });
+const previous = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document };
+test.before(() => {
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+});
+test.after(() => { Object.assign(globalThis, previous); });
 
 test('a screen picture says the highlighted cells are drawn in the highlight\'s color, not the coloring\'s', async () => {
   const reads = screenReads({ page: { id: 'p2', name: 'Germ cells' }, cells: 10993 });

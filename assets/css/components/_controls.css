@@ -60,6 +60,13 @@
   margin-left: auto;
 }
 
+/* A quiet one is a word of the row: its end stands over the end of the controls below, and the room to press it
+   reaches past the row, so the row is as high with it as without it. */
+.control-group-header > .btn.btn-quiet.control-group-action {
+  margin-block: calc(-0.5 * max(var(--control-compact-height), var(--control-target-min)));
+  margin-right: calc(-1 * (var(--space-1-5) + var(--border-width-1)));
+}
+
 /* Sub-section heading. Section headings are the panel summaries
    (`.accordion-section > summary`); field labels are `label`. */
 .section-title {

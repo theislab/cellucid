@@ -12,6 +12,7 @@
 // retired in between holds nothing.
 
 import { expect } from './test.mjs';
+import { stands } from './standing-presses.mjs';
 
 /**
  * The Plotly plot shown in `scope`: the one committed, never a candidate
@@ -23,8 +24,8 @@ import { expect } from './test.mjs';
 export const shownPlot = scope => scope.locator('.js-plotly-plot').filter({ visible: true });
 
 /**
- * The middle of a mark of the plot shown in `scope`, in the window: found and measured in one step, for a draw takes a
- * mark away and puts another in its place. For the marks under Plotly's own layer, which takes the pointer for them;
+ * The middle of a mark of the plot shown in `scope`, in the window, once the plot stands: found and measured in one
+ * step, for a draw takes a mark away and puts another in its place. For the marks under Plotly's own layer, which takes the pointer for them;
  * what takes the pointer itself (an annotation) has `hover()` and `click()`, which wait for it.
  *
  * @param {import('@playwright/test').Locator} scope - The element around the plot, which no draw replaces
@@ -34,6 +35,7 @@ export const shownPlot = scope => scope.locator('.js-plotly-plot').filter({ visi
  */
 export async function middleOfMark(scope, marks, at = 0) {
   await expect(shownPlot(scope).locator(marks).nth(at)).toBeAttached();
+  await stands(shownPlot(scope));
   return scope.evaluate((node, [selector, index]) => {
     const plot = node.querySelector('.js-plotly-plot:not([aria-hidden])');
     const { left, top, width, height } = [...plot.querySelectorAll(selector)].at(index).getBoundingClientRect();
@@ -56,6 +58,7 @@ export async function labelOfTheMiddleSquare(page, plot) {
   await page.mouse.move(1, 1);
   await expect(label).toHaveCount(0);
   await plot.scrollIntoViewIfNeeded();
+  await stands(plot);
   const square = await plot.evaluate(graph => {
     const { x, y, xaxis, yaxis } = graph._fullData.find(({ type }) => type === 'heatmap');
     const middleOf = (places, name) => {

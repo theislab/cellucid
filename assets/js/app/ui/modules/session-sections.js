@@ -21,6 +21,7 @@ import { bindDisclosure } from '../components/controls.js';
 import { formatShare, formatCompactCount } from '../../../utils/format-units.js';
 import { webStorage } from '../../../utils/web-storage.js';
 import { ContractError } from '../../../utils/errors.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 /** The sections, by name: their header button and summary ids. */
 export const SESSION_SECTIONS = Object.freeze({
@@ -128,7 +129,7 @@ export function initSessionSections(ownerDocument) {
       const section = SESSION_SECTIONS[name];
       if (section === undefined) throw Object.assign(new RangeError(`No Session section "${String(name)}".`), { code: 'session-section-unknown' });
       const summary = ownerDocument.getElementById(section.summary);
-      if (summary !== null && summary.textContent !== text) summary.textContent = text;
+      if (summary !== null) writeText(summary, text);
     },
     destroy() {
       lifecycle.abort();

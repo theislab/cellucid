@@ -454,11 +454,11 @@ test('where it is kept, as the browser says it: its private storage for this sit
     persist: async () => { asked++; return true; },
   };
   // A window that gives the site storage that lasts: its private file system, and the IndexedDB its catalog is in.
-  const environment = { navigator: { storage }, location: { origin: 'https://www.cellucid.com' }, indexedDB: createFakeIndexedDB({ acrossMicrotasks: true }), IDBKeyRange: FakeKeyRange };
+  const environment = { navigator: { storage }, location: { origin: 'https://app.cellucid.com' }, indexedDB: createFakeIndexedDB({ acrossMicrotasks: true }), IDBKeyRange: FakeKeyRange };
   const place = await keptStoragePlace(environment);
   assert.equal((await keptStoragePlace({ navigator: { storage }, location: environment.location })).available, false, 'without it nothing is kept past the tab');
   assert.deepEqual(place, {
-    origin: 'https://www.cellucid.com',
+    origin: 'https://app.cellucid.com',
     available: true,
     estimate: { usage: 1_288_490_188, quota: 64 * 2 ** 30 },
     persisted: false,
@@ -466,8 +466,8 @@ test('where it is kept, as the browser says it: its private storage for this sit
   });
   assert.equal(asked, 0, 'never asked to keep it unless the person asks');
   const rows = Object.fromEntries(whereFacts(place).map(row => [row.label, row]));
-  assert.equal(rows.Place.value, "this browser's private storage for www.cellucid.com");
-  assert.match(rows.Place.title, /^The storage of https:\/\/www\.cellucid\.com in this browser \(its private file system, IndexedDB and localStorage\), inside this browser profile and managed by the browser: not a folder you can open/);
+  assert.equal(rows.Place.value, "this browser's private storage for app.cellucid.com");
+  assert.match(rows.Place.title, /^The storage of https:\/\/app\.cellucid\.com in this browser \(its private file system, IndexedDB and localStorage\), inside this browser profile and managed by the browser: not a folder you can open/);
   assert.equal(rows.Holds.value, 'files, saved states, My datasets, connection speeds');
   assert.match(rows.Holds.title, /the saved states of histories, My datasets and the decoder choices in its IndexedDB/);
   // The handles of files to reopen are named only where the browser gives them.
@@ -503,7 +503,7 @@ test('where it is kept, as the browser says it: its private storage for this sit
 
   // A window that gives the site no storage (a private window; found by asking, not by the browser's name).
   for (const bare of [
-    { navigator: {}, location: { origin: 'https://www.cellucid.com' } },
+    { navigator: {}, location: { origin: 'https://app.cellucid.com' } },
     { navigator: { storage: { ...storage, getDirectory: async () => { throw new DOMException('denied', 'SecurityError'); } } } },
   ]) {
     const none = await keptStoragePlace(bare);

@@ -21,7 +21,7 @@ The documentation site carries a companion page,
 file and this file is not generated from it. That page owns only what exists on
 the documentation site: how to write and build the web-app documentation pages,
 and the conventions that span every Cellucid repository (the canonical
-`www.cellucid.com` versus bare-apex URL forms, and the `CELLUCID_VERSION`
+`app.cellucid.com` versus bare-apex URL forms, and the `CELLUCID_VERSION`
 markers). Both of those apply when you change this repository, so read that
 page before touching a URL or a hardcoded version here.
 
@@ -61,7 +61,7 @@ If you’re unsure where a bug belongs, open an issue in the repo you’re curre
 
 Include:
 - browser + version, OS
-- hosted (`https://www.cellucid.com`) vs local app (`http://localhost:4173`, `npm run serve`) vs Jupyter iframe
+- hosted (`https://app.cellucid.com`) vs local app (`http://localhost:4173`, `npm run serve`) vs Jupyter iframe
 - dataset source type (local-demo/local-user/remote/github/jupyter)
 - exact steps to reproduce
 - expected vs actual behavior
@@ -161,6 +161,7 @@ High-level map:
 - `cellucid/assets/wasm/`: `codecs.wasm`, the zstd, lz4 and c-blosc decoders built from pinned sources by `scripts/build-wasm-codecs.mjs` (never edited), with their licenses; `numerics.wasm` and `numerics64.wasm`, the app's own numeric kernels built from `scripts/wasm-numerics/` by `scripts/build-wasm-numerics.mjs` (never edited)
 - `cellucid/assets/external/plotly.min.js`: Plotly as the app ships it, built from the pinned npm `plotly.js-dist-min` and the patches of `scripts/plotly-patches/` by `scripts/build-plotly.mjs` (never edited)
 - `cellucid/assets/external/liberation-fonts-2.1.5/`: the fonts a figure's PDF holds (Liberation Sans and Serif, regular and bold; SIL Open Font License 1.1, `LICENSE.txt` beside them), the release's own files (never edited)
+- `cellucid/assets/brand/`: the logo's source, `logo.json`, and the license of the font its letters come from (STIX Two Text, SIL Open Font License 1.1, `STIXTwo-OFL.txt`). `scripts/generate-brand-files.mjs` draws from it every logo, icon and badge of `assets/img/`, `favicon.ico` and the READMEs' logo (never edited); then `scripts/sync-shared-files.mjs` writes the packages' copies
 - `cellucid/assets/fonts/inter-symbols.woff2`: the Inter face of the characters beyond Latin the interface writes, built from the pinned `inter-ui` release by `scripts/build-font-symbols.mjs` (never edited)
 - `cellucid/assets/css/`: design system (tokens/themes/components)
 
@@ -175,11 +176,24 @@ High-level map:
 - Keep orchestration in `main.js`; keep heavy logic in state managers and renderer.
 - Prefer incremental viewer updates (`updateColors`, `updateTransparency`, `updatePositions`) over full reloads.
 
+### The same on every computer
+
+What is written to a file, kept in a session, compared or shown in an order does not follow the
+language a computer is set to, whose alphabet and letters differ ("ch" comes after "h" in Czech, and
+"I" becomes "ı" in Turkish). Identifiers and paths are ordered by code units (`a < b`), names a person
+looks through by `byName` (`utils/name-order.js`) or `localeCompare(other, 'en')`, and case is changed
+with `toLowerCase()`. A call that names no language fails `tests/other-systems-contract.test.mjs`. How a
+date reads in the page may follow the person's language.
+
 ### UI modularity
 
 - UI modules should own their DOM subtree and wire events.
 - Cross-module communication should prefer `DataState` events and UI coordinator callbacks.
 - Add new DOM ids to the DOM cache (`app/ui/core/dom-cache.js`) rather than scattering selectors.
+- Change a control where it stands: its words with `writeText`, a list's rows with `placeItems`,
+  `syncListItems` or `placeChildren`. One made anew during a press loses the press, the focus and the half-typed word. What
+  has to be made anew waits for the press (`app/ui/core/press-hold.js`). Words written another way fail
+  `tests/control-words-contract.test.mjs`.
 
 ### CSS design system
 
@@ -335,8 +349,9 @@ What to run when:
 |---|---|---|
 | After a change, while working | `npm run check`, `npm run test:core`, the contract files and specs of what you changed, then `npm run test:browser:smoke -- --project=chromium` | under a minute, then about 8 minutes |
 | Before the change is called done | `npm run test:browser:smoke` (every engine), and `npm run test:browser:smoke:other -- --project=chromium` (the application served the other way: below) | 8 to 11 minutes an engine with one worker, then about 6 |
+| When a test, a helper or a script has changed | `npm run test:elsewhere -- windows`, then `-- macos` (test files may be named after) | the contract suite on Linux as those systems would run it; as long as `npm test` each |
 | When a piece of work is complete | `npm test` and `npm run test:browser -- --project=chromium` | 2 to 3 minutes on 32 CPUs or more, then every spec in one engine |
-| Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | CI runs the same on every push, and www.cellucid.com waits for it (["How a commit goes live"](#how-a-commit-goes-live)) |
+| Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | no push runs these again: CI runs the rest on a push (below), and app.cellucid.com waits for it (["How a commit goes live"](#how-a-commit-goes-live)) |
 | When a writer or a reader of AnnData has changed | `node scripts/generate-round-trip-cases.mjs --check`, the files `tests/anndata-round-trip*.test.mjs`, and each package's round-trip test (`CELLUCID_ROUND_TRIP_TIER`: `core`, `full` or `heavy`) | `npm run test:core` runs the core cases; those that cross into Python and R need both packages, as CI's `viewers` job has them; on the server, `gate.sh --only round-trip` runs every case (about 10 minutes) |
 | When what a timed test times has changed | `CELLUCID_BROWSER_SET=alone npm run test:browser -- --project=chromium`, one engine a run, on a machine running nothing else; on the server, `gate.sh --only prices --engines chromium` | the tests that compare a time with a price: no other run, CI's included, holds them |
 
@@ -375,13 +390,14 @@ sweeps run in `npm test` (`numerics-programs`, `numerics-programs-sweep`); a
 sweep over every module's text is a rule of
 `tests/one-implementation-contract.test.mjs`, never a core case.
 
-A browser test that compares a time with a price declares the tag
+A browser test that compares a time with a price or a limit declares the tag
 `BROWSER_ALONE_TAG` (`@alone`, in the same file): `test(title, { tag:
 BROWSER_ALONE_TAG }, body)`. A time taken beside other work measures that work
 too, so `playwright.config.mjs` leaves such a test out of every run but
-`CELLUCID_BROWSER_SET=alone`, which runs only them, and it says the machine's
-load beside its numbers. What a timed walk checks besides its times stays in
-a test of its own that every run holds (`compute-workflow-counts.spec.mjs`).
+`CELLUCID_BROWSER_SET=alone`, which runs only them. What a timed walk checks
+besides its times stays in a test of its own that every run holds, and it
+counts work: the tasks handed to the workers, the frames drawn, the timers
+armed (`compute-workflow-counts.spec.mjs`, `analysis-no-long-tasks.spec.mjs`).
 The four workflow specs (`compute-workflow-counts.spec.mjs`,
 `compute-workflow-trajectory.spec.mjs`, `compute-workflow-embeddings.spec.mjs`
 and `compute-workflow-refine.spec.mjs`, workflow 3 on Suo) share
@@ -498,11 +514,14 @@ way, and bundles that are not exactly what the sources build
 to run browser specs as a deployed site (a spec that holds a module a worker
 imports by its source path runs from `127.0.0.1` only). The scale and
 never-blocking specs of Compute always open the app as a deployed site
-(`DEPLOYED_APP_ORIGIN`): a bundled page's modules cannot be imported by
-their path, so they reach the page through the globals the app sets for dev
+(`DEPLOYED_APP_ORIGIN`): a module of a bundled page imported by its path is a
+second instance that knows nothing of the page, so they, and the helpers every
+spec shares, reach the page through the globals the app sets for dev
 tools (`window._cellucidActions`, `window._cellucidMemory()`,
-`window._cellucidMemoryChanges()`, `window._cellucidCompute`,
-`window._cellucidState`).
+`window._cellucidMemoryChanges()`, `window._cellucidViewsSteady()`,
+`window._cellucidReads`, `window._cellucidCompute`, `window._cellucidState`).
+The browser tests' server refuses such an import of the modules that hold the
+page's actions and its notices, with these words.
 
 The same run writes the **code fingerprints of kept data**,
 `assets/js/data/anndata/transcode/kept-code-fingerprints.js`. The app keeps
@@ -562,7 +581,8 @@ the environment or a signal handler, reads the process's resident memory, or
 needs a failed allocation to throw imports `tests/helpers/process-of-its-own.mjs` (saying why beside it) and runs
 in a process of its own, in a process group of its own, so an interrupted run
 (Ctrl-C, a canceled CI job) stops every process it started. A test runs a
-synchronous child process with `tests/helpers/sync-child.mjs` `runChild` only.
+synchronous child process with `tests/helpers/sync-child.mjs` `runChild` only,
+which refuses a command line longer than Windows takes.
 The runner starts the longest files first: each run records how long each
 file took, and the memory it held, in `node_modules/.cache/cellucid/test-durations.json`
 (`CELLUCID_TEST_DURATIONS` names another file), and the next starts the files
@@ -572,6 +592,19 @@ longer than the others' is split into sibling files over one shared module
 (`history-tree-properties-<k>`, `anndata-in-place-crashes-<k>-of-3`;
 `tests/helpers/test-shares.mjs` shares a body's tests out), which run beside one
 another.
+
+A run ends with the time it took, its processor seconds and its ten slowest
+files. Every push pays each contract file on two or three systems, on machines of
+three or four processors, so before a push look at what yours cost, alone and with
+all they start:
+
+```bash
+python3 scripts/list-heavy-contract-tests.py   # those that differ from origin/main; Python and Node, on Linux or macOS
+```
+
+It names those over 20 processor seconds. Nothing fails by it: look whether the
+file builds, starts or computes the same thing more than once.
+
 These are
 the same commands `.github/workflows/test.yml` runs, so a green local run is the
 same check CI applies:
@@ -582,17 +615,24 @@ same check CI applies:
   repository so the cross-repository session-preset contracts run, and
   `cellucid-python` and `cellucid-r` (the notebook widget's front end each
   ships) so the widget contract runs against both copies.
-- On every push and pull request the browser suite runs chromium, firefox, and
-  webkit on Ubuntu, plus webkit on macOS, in the shards the browser job's
-  matrix lists (as many as keep each shard within the bounded runner:
-  `tests/browser-shard-capacity-contract.test.mjs`). Every engine on every
-  operating system runs nightly and on manual dispatch (**Actions → Web app
-  tests → Run workflow**).
+- A push runs what only GitHub's machines show, and answers within about 20
+  minutes: the contracts on Ubuntu and Windows, and on macOS those that ask
+  something of the machine (`npm test -- --of-the-machine`), every spec in
+  chromium on Ubuntu, the smoke specs and the specs about what the system does its
+  own way in webkit on macOS and in chromium and firefox on Windows, and the real
+  Python and R packages. A newer push ends the older one's run. A pull request also
+  runs every contract on macOS and every spec in every engine on Ubuntu. A night asks
+  what the push was not asked: every spec in firefox and webkit on Ubuntu, and on
+  macOS and Windows the specs about what that system alone decides. It asks nothing
+  of a commit whose night has ended, green or red. A run by hand (**Actions → Web app
+  tests → Run workflow**) asks what a night asks, or `everything`: every engine on
+  every operating system, as Sunday's night does; firefox on macOS runs its sets
+  alone there. The table is in the
+  [docs](https://docs.cellucid.com/en/latest/user_guide/web_app/p_developer_docs/14_testing_ci_and_release_process.html#ci-tiers).
 - The control walk (`tests/browser/control-walk-<k>-of-<n>.spec.mjs`, Chromium
-  only, minutes a test) runs in a job of its own, a share a job, on the
-  operating systems the browser suite runs Chromium on: Playwright shards by
-  test count, so in the suite's shards its few long tests would all fall into
-  one. `CELLUCID_CONTROL_WALK` (`playwright.config.mjs`) selects: `apart`
+  only, minutes a test) runs in parts of its own, a share a part, on every
+  operating system that runs every spec in Chromium: one of its files takes as
+  long as a whole part of the suite. `CELLUCID_CONTROL_WALK` (`playwright.config.mjs`) selects: `apart`
   leaves the walk out (the browser shards), `only` runs it alone (the walk
   job, `--shard=k/6`, a file each), unset runs every spec. Run a share as CI
   does with
@@ -600,9 +640,43 @@ same check CI applies:
 - A failed browser job uploads its Playwright screenshots and error context as
   a workflow artifact.
 
+### Writing a test that never stumbles
+
+Ten habits, each with what enforces it, are in
+[`tests/README.md`](tests/README.md#a-test-that-never-stumbles). Read them
+before you write a test. Before you push one, `npm run test:browser:repeat`
+runs the specs your change touches five times in every engine (or name them:
+`-- <spec> --repeat=10`), with no second tries: one failed run fails it.
+
+### Unstable tests are worked off
+
+In CI a test that fails runs again alone (`CELLUCID_SECOND_TRIES=1`, set by the
+workflow): a browser test up to two more times, a contract file once. It is red
+only if it fails every time. If it passes, it is **unstable**: its part stays
+green, the run's summary names it with its first error, and its evidence is
+kept. In a local run the first failure is red.
+
+A second try keeps a push from waiting; it mends nothing, and many unstable
+tests show a defect of the app that needs a slow moment to appear. So before you
+push, read the list and take the tests on it to their cause:
+
+```bash
+python3 scripts/list-unstable-tests.py   # the newest 20 runs and the nights of a week on GitHub; Python and a signed-in gh
+```
+
+The list begins with the tests to **treat as red**, on one engine and system: those
+that were red in the newest run of their file, which your push would meet again,
+and those that failed first in at least 3 of its last 5 runs, whatever the second
+try said. Mend them before the push. The Python and the R package's suites have the
+same rule: `--repository cellucid-python` and `--repository cellucid-r` list their tests.
+
+The web app's list ends with the tests that passed **near their limit**, in more than
+two thirds of the time they have: one slower machine makes them red, so make them
+shorter, never the limit longer.
+
 ### How a commit goes live
 
-A push puts nothing live. www.cellucid.com takes a commit of `main` once its run
+A push puts nothing live. app.cellucid.com takes a commit of `main` once its run
 of "Web app tests" has passed, and one that raised the number of the viewer
 protocol once PyPI has the package that speaks it
 (`.github/workflows/deploy.yml`, `scripts/deploy-decision.mjs`). The button for
@@ -628,7 +702,9 @@ from the port it was moved to. Each run keeps its results in
 `test-results/<port>/<run>/`, so neither a concurrent run nor the next one in
 the same slot deletes a failure's evidence; a run clears what earlier runs left
 but their failures (`tests/browser/helpers/run-results.mjs`), which stay until
-removed by hand. A failed test also names every notification its pages showed
+removed by hand. A test about to run out of time says how the machine and its
+browser's processes stand (`[stood-still]`, `tests/browser/helpers/stood-still.mjs`).
+A failed test also names every notification its pages showed
 and their console errors (`tests/browser/helpers/what-pages-said.mjs`); a spec
 that asserts what was said reads the same record (`notificationsShown`,
 `notificationsMark`, `whenNotified`), never a recorder of its own. An error a
@@ -639,20 +715,7 @@ A new browser spec must take its origins from `tests/browser/helpers/origins.mjs
 rather than writing an address down; `tests/browser-test-port-contract.test.mjs`
 fails on a reintroduced literal.
 
-A test waits for the state it names, never a fixed time:
-`tests/fixed-waits-contract.test.mjs` fails on a new
-`page.waitForTimeout(…)` or timer-resolved promise anywhere under `tests/`
-unless time itself is what the test checks and no virtual clock can carry
-it. A contract test waits on the event or promise the code gives, on
-`tests/helpers/until.mjs`, or on the process gone idle
-(`tests/helpers/virtual-time.mjs` `settle`); where time is its subject it
-runs on a virtual clock (`virtualTime()`, `onTimers`, `onClock`, or
-`t.mock.timers`). A core file waits on no real timer at all.
-
-Before pushing a spec change, run `npm run test:browser:repeat` (or name
-the specs: `-- <spec> --repeat=10`), which runs the specs the change touches
-several times in each engine with no retries and fails on any single failed
-run; see the developer docs' "Browser specs that wait for state, not time".
+### Checked by hand
 
 Automated coverage does not replace manual smoke testing of the interactive
 surface. Run through this checklist for any change a user can see:

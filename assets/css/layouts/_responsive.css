@@ -33,8 +33,12 @@
     display: none;
   }
 
+  /* The strip at the top of the screen that whatever fills it leaves free: the
+     open panel's close control stands in it, with the line that stands for the
+     notices beside it (ui/components/phone-fill.js). */
   :root {
     --sidebar-width: 100vw;
+    --phone-strip: max(var(--sidebar-toggle-height), var(--dialog-foot-room));
   }
 
   #sidebar {
@@ -43,12 +47,9 @@
     bottom: 0;
     max-height: 100vh;
     border-radius: var(--radius-none);
-    /* The strip the close control sits in, so it covers no sidebar content,
-       with the line that stands for the notices beside it
-       (ui/components/phone-fill.js). It is part of the sheet and is painted
-       as one: left transparent, it showed a band of the live plot above the
-       menu. */
-    padding-top: max(var(--sidebar-toggle-height), var(--dialog-foot-room));
+    /* The strip is part of the sheet and is painted as one: left transparent,
+       it showed a band of the live plot above the menu. */
+    padding-top: var(--phone-strip);
     background-color: var(--menu-paper);
   }
 

@@ -50,13 +50,15 @@ function memoryStorage() {
 
 /** What a guard is given beside the question a test is about: nothing is unkept, and no write is told. */
 const KEPT_NEVER = Object.freeze({
-  unkept: () => null, unkeptIfLeft: () => null, onKept: () => () => {},
+  unkept: () => null, unkeptIfLeft: () => null, waiting: () => [], unnamed: () => false, onKept: () => () => {}, pressEnded: async () => {},
   ask: async () => assert.fail('nobody is asked'), save: () => assert.fail('nothing is saved'),
 });
 
-/** A page showing a history kept in `store`; `header`: how its dataset part is taken; `duringSave`: run as a save reads the page's chrome, its snapshot taken. */
-async function shownHistory(store, { header = takeHeader, duringSave = () => {} } = {}) {
-  const base = setup({ withHistoryActions: true });
+/** A page showing a history kept in `store`; `header`: how its dataset part is taken; `duringSave`: run as a save reads the page's chrome, its snapshot taken; `written`: awaited once a file is written, before it is handed over. */
+async function shownHistory(store, { header = takeHeader, duringSave = () => {}, written = () => {} } = {}) {
+  const files = [];
+  // The steps the history holds as a file is handed over.
+  const base = setup({ withHistoryActions: true, download: () => files.push(api.current().active.steps.size - 1) });
   base.history.destroy();
   const chrome = { capture: () => { duringSave(); return { pressed: {} }; } };
   const notifications = recorder();
@@ -69,11 +71,15 @@ async function shownHistory(store, { header = takeHeader, duringSave = () => {} 
     state: makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() }), dataSourceManager: makeDataSourceManager(),
     getHistory: () => api.current(), dispatcher: base.dispatcher, onLoaded: () => {}, version: () => SESSION_TEST_VERSION, chrome,
   });
-  const files = [];
+  const writeShare = serializer.writeShare.bind(serializer);
+  serializer.writeShare = async options => {
+    const file = await writeShare(options);
+    await written();
+    return file;
+  };
   providePersistenceActions({
     dispatcher: base.dispatcher, histories: api, serializer, datasetFacts: () => ({ name: 'Pancreas' }), citation: async () => null,
-    // The steps the history holds as the file is handed over.
-    download: () => files.push(api.current().active.steps.size - 1), version: () => SESSION_TEST_VERSION,
+    version: () => SESSION_TEST_VERSION,
   });
   const history = api.open({ id: 'pancreas', name: 'Pancreas' });
   await api.begin(history);
@@ -149,7 +155,7 @@ test('a step made while a save is written, to a file or in this browser, is in n
   setHistorySetting('autosave', false);
   let coloring = null;
   let duringSave = null;
-  const page = await shownHistory(createHistoryStore(memoryDatabase()), { duringSave: () => duringSave?.() });
+  const page = await shownHistory(createHistoryStore(memoryDatabase()), { duringSave: () => duringSave?.(), written: () => coloring });
   await page.dispatcher.dispatch('color.by', { field: 'leiden' });
   for (const [field, save] of [
     ['louvain', () => page.dispatcher.dispatch('history.share', {})],
@@ -317,8 +323,9 @@ test('the person is asked: Open anyway goes on, Cancel and Save… keep the data
   let saved = 0;
   let answer = 'open';
   let unkept = work;
+  let waiting = [];
   const guard = createUnkeptWorkGuard({
-    ...KEPT_NEVER, unkept: () => unkept,
+    ...KEPT_NEVER, unkept: () => unkept, waiting: () => waiting,
     ask: async question => { asked.push(question); return answer; },
     save: () => { saved += 1; },
   });
@@ -331,23 +338,34 @@ test('the person is asked: Open anyway goes on, Cancel and Save… keep the data
   await assert.rejects(guard.confirmReplacement({ closing: true }), isCancellation);
   assert.equal(saved, 1, 'Save… opens the Save file dialog');
   assert.match(asked.at(-1).message, /Closing the dataset replaces it\.$/);
-  // Nothing unkept: nobody is asked.
+  // Computed results that wait for the browser's storage are lost with the dataset too: said beside the steps, or alone.
+  answer = 'open';
+  waiting = ['obsm/X_umap_2', 'obs/leiden'];
+  await guard.confirmReplacement({ closing: true });
+  assert.match(asked.at(-1).message, /Autosave in this browser is off\. "obsm\/X_umap_2" and "obs\/leiden" are not kept: this browser's storage has not answered yet\. Closing the dataset replaces it\.$/);
   unkept = null;
+  waiting = ['obs/leiden'];
+  await guard.confirmReplacement({ to: 'Garcia' });
+  assert.equal(asked.at(-1).message, '"obs/leiden" is not kept: this browser\'s storage has not answered yet. Opening "Garcia" replaces it.');
+  // Nothing unkept: nobody is asked.
+  waiting = [];
   await guard.confirmReplacement({ to: null });
-  assert.equal(asked.length, 3);
+  assert.equal(asked.length, 5);
 });
 
-test('a question is taken back once the work is kept after all, and the opening goes on; until then it stays', async () => {
+test('a question is taken back once the work is kept after all, and the opening goes on; until then it stays, and under a press', async () => {
   const work = { dataset: 'Pancreas', steps: 1, why: 'failed', leftOut: [] };
   let unkept = work;
   let written = () => assert.fail('nobody listens for a write');
   let listening = 0;
   let open = 0;
+  let pressed = Promise.resolve();
+  let answer = () => assert.fail('nothing is asked');
   const guard = createUnkeptWorkGuard({
-    ...KEPT_NEVER, unkept: () => unkept,
+    ...KEPT_NEVER, unkept: () => unkept, pressEnded: () => pressed,
     onKept: listener => { written = listener; listening += 1; return () => { listening -= 1; }; },
     // As the page's dialog: closed from outside, it was not answered.
-    ask: ({ signal }) => new Promise(resolve => { open += 1; onAbort(signal, () => { open -= 1; resolve('cancel'); }); }),
+    ask: ({ signal }) => new Promise(resolve => { open += 1; answer = resolve; onAbort(signal, () => { open -= 1; resolve('cancel'); }); }),
   });
   const opening = guard.confirmReplacement({ to: 'Garcia' });
   await settle();
@@ -359,6 +377,23 @@ test('a question is taken back once the work is kept after all, and the opening 
   written();
   await opening;
   assert.deepEqual([open, listening], [0, 0]);
+
+  // Kept while Cancel is pressed: the press is the answer, and the dataset shown stays.
+  unkept = work;
+  let release = () => {};
+  pressed = new Promise(resolve => { release = resolve; });
+  const pressedOn = guard.confirmReplacement({ to: 'Garcia' });
+  await settle();
+  unkept = null;
+  written();
+  await settle();
+  assert.equal(open, 1);
+  answer('cancel');
+  release();
+  await assert.rejects(pressedOn, isCancellation);
+  assert.equal(listening, 0);
+  open = 0;
+  pressed = Promise.resolve();
 
   // An agent's question is on its card: taken back as well.
   unkept = work;
@@ -400,7 +435,9 @@ test('an agent\'s opening asks through its consent path, never the page dialog',
 
 test('leaving the page asks only while it would lose work', () => {
   let unkept = null;
-  const guard = createUnkeptWorkGuard({ ...KEPT_NEVER, unkeptIfLeft: () => unkept });
+  let waiting = [];
+  let unnamed = false;
+  const guard = createUnkeptWorkGuard({ ...KEPT_NEVER, unkeptIfLeft: () => unkept, waiting: () => waiting, unnamed: () => unnamed });
   const event = () => ({ prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } });
   const quiet = event();
   guard.onBeforeUnload(quiet);
@@ -410,6 +447,18 @@ test('leaving the page asks only while it would lose work', () => {
   guard.onBeforeUnload(asking);
   assert.equal(asking.prevented, true);
   assert.equal(asking.returnValue, '');
+  // A computed result the browser's storage has not taken yet is work a reload loses.
+  unkept = null;
+  waiting = ['obsm/X_umap'];
+  const waited = event();
+  guard.onBeforeUnload(waited);
+  assert.equal(waited.prevented, true);
+  // So is one only this page names: nothing refers to it once the page is gone.
+  waiting = [];
+  unnamed = true;
+  const named = event();
+  guard.onBeforeUnload(named);
+  assert.equal(named.prevented, true);
 });
 
 test('the dispatcher asks an agent with the kind replaces-unkept, only for an action that replaces the dataset', async () => {

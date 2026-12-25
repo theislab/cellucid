@@ -15,9 +15,10 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const CATALOG = appUrl('/tests/browser/fixtures/forms-catalog/');
 const DATASET_URL = `/?sampleCatalog=${encodeURIComponent(CATALOG)}&dataset=forms-zarr&acceptance=history-released-fields-ci`;
@@ -40,7 +41,7 @@ function observeProductErrors(page) {
  */
 async function openStore(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openPhoneSheet(page);
   await waitForHistory(page);
   await page.locator('#state-section').evaluate(section => { section.open = true; });
@@ -133,7 +134,7 @@ test('a tab switch releases what was colored earlier, a categorical field and a 
 
   await test.step('a continuous field released is the same: its full range needs no values', async () => {
     // The branch shown is the one made after the jump to the opening: colored by pseudotime, and now by stage.
-    await page.locator('#notification-center .notification').evaluateAll(cards => cards.forEach(card => card.remove()));
+    await clearNotices(page);
     await takeSteps(page, [['color.by', { field: STAGE }]]);
     await switchTabAway(page);
     expect(await fieldFacts(page, 'pseudotime')).toEqual({ loaded: false, arrays: false });
@@ -239,7 +240,7 @@ test('a read of a released field that fails: once, Verify gives no verdict and t
     expect(await fieldFacts(page, 'pseudotime')).toEqual({ loaded: false, arrays: false });
 
     await page.context().unroute(PSEUDOTIME_VALUES, failing);
-    await page.locator('#notification-center .notification').evaluateAll(cards => cards.forEach(card => card.remove()));
+    await clearNotices(page);
     await verifyFromMenu(page);
     await expect(notice(page, 'reproduced exactly (2 steps)')).toBeVisible();
     await expect.poll(() => shownNow(page)).toEqual(before);
@@ -247,7 +248,7 @@ test('a read of a released field that fails: once, Verify gives no verdict and t
 
   await test.step('a host that really rewrote the store: Verify says so in one sentence, what was shown stays, and nothing is mixed', async () => {
     // Pseudotime, read again by the Verify above, is released once more.
-    await page.locator('#notification-center .notification').evaluateAll(cards => cards.forEach(card => card.remove()));
+    await clearNotices(page);
     await switchTabAway(page);
     expect(await fieldFacts(page, 'pseudotime')).toEqual({ loaded: false, arrays: false });
     site.etag = '"deployed-2"';

@@ -10,6 +10,9 @@
  *   history a tab lets go among them (Open… offers its Delete with no second
  *   opening, and never draws over a row being renamed), and no removal takes a saved state from under a tab that writes it: that tab
  *   goes on in one of its own, and the one removed goes once it has closed;
+ * - a saved state opened from Open… closes the window it was opened from: not
+ *   the one opened since, and one that could not be opened is said on the page
+ *   where no window is left;
  * - a million-cell brush is kept in the cell-set encoding and reads back
  *   exactly;
  * - a conversation that made no step is kept, and offered back after the
@@ -151,6 +154,57 @@ test('a saved state a tab writes stays when another removes every one; once it i
   expect(await b.evaluate(savedId => window.kit.autosave.removeSavedStates([savedId]), id)).toEqual({ removed: 1, held: 0 });
   await expect.poll(() => a.evaluate(() => window.kit.told())).toBeGreaterThan(before);
   expect(await a.evaluate(async () => (await window.kit.autosave.listSavedStates()).length)).toBe(0);
+});
+
+test('Open… left while a saved state opens and opened again stays; a refusal once it is closed is said on the page', async ({ context }) => {
+  const page = await openTab(context);
+  await page.evaluate(async () => {
+    window.kit.history.note('Why');
+    await window.kit.run();
+    const { createSavedStatesDialog } = await import('/assets/js/app/ui/modules/state/saved-states-dialog.js');
+    const { autosave } = window.kit;
+    const dialog = document.createElement('dialog');
+    const [list, empty, status, replayFileButton, openFileButton] = ['div', 'p', 'p', 'button', 'button'].map(tag => dialog.appendChild(document.createElement(tag)));
+    status.id = 'status';
+    document.body.append(dialog);
+    window.told = [];
+    const store = {
+      list: options => autosave.readSavedStates(undefined, options), subscribe: autosave.onSavedStatesChange,
+      open: () => new Promise(resolve => { window.answer = resolve; }),
+    };
+    window.saved = createSavedStatesDialog({
+      dialog, list, empty, status, replayFileButton, openFileButton,
+      remove: async () => {}, store: () => store, hasHistory: () => false, tell: (words, tone) => window.told.push([words, tone]),
+    });
+    window.saved.open();
+  });
+  const dialog = page.locator('dialog');
+  const open = page.locator('[data-saved-action="open"]');
+  const leave = async () => {
+    await expect(page.locator('#status')).toHaveText(/^Opening /);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  };
+  await open.click();
+  await leave();
+  await page.evaluate(() => window.saved.open());
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => window.answer({ opened: true, problem: null, code: null }));
+  await expect(page.locator('#status')).toHaveText(/^Opened /);
+  await expect(dialog).toBeVisible();
+
+  // Not left, it closes with what it opened.
+  await open.click();
+  await expect(page.locator('#status')).toHaveText(/^Opening /);
+  await page.evaluate(() => window.answer({ opened: true, problem: null, code: null }));
+  await expect(dialog).toBeHidden();
+
+  await page.evaluate(() => window.saved.open());
+  await open.click();
+  await leave();
+  expect(await page.evaluate(() => window.told)).toEqual([]);
+  await page.evaluate(() => window.answer({ opened: false, problem: 'its dataset is gone.', code: null }));
+  await expect.poll(() => page.evaluate(() => window.told)).toEqual([[expect.stringMatching(/ was not opened: its dataset is gone\.$/), 'warning']]);
 });
 
 test('removed for good in one tab, a saved state another writes is gone once that one closed; what that one did since is kept', async ({ context }) => {

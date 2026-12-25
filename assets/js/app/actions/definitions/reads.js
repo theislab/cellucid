@@ -374,6 +374,7 @@ export const readActions = Object.freeze([
             names: { type: 'array', items: { type: 'string' }, description: 'The names asked for that it holds.' },
           },
         },
+        note: { type: 'string', description: 'That the common names could not be read: a name found nowhere may be one of a gene here all the same.' },
       },
     },
     describe: (params, outcome, quote = PLAIN_QUOTE) => (params.names === undefined

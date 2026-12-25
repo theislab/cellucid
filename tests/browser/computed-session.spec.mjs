@@ -56,7 +56,7 @@ import { fileURLToPath } from 'node:url';
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
@@ -64,7 +64,7 @@ import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs'
 import { waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { installComputed } from './helpers/computed.mjs';
 import { sessionManifest } from './helpers/session-files.mjs';
-import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { clickLoadSession, whenSessionWhole } from './helpers/session-buttons.mjs';
 import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
 import { lookAt } from './helpers/walk.mjs';
 
@@ -85,7 +85,7 @@ function collectBrowserErrors(page) {
 async function openApp(page, dataset = FIXTURE) {
   await openSessionSectionsOnLoad(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // What is computed before this browser's storage has answered is kept in memory, for this visit alone; a window
   // that keeps nothing (Playwright's ephemeral WebKit contexts) has nothing to wait for.
@@ -222,17 +222,17 @@ async function openedElsewhere(browser, bytes, name, key, dataset = FIXTURE) {
   return { ...shown, listed, numbers, errors };
 }
 
-/** What's inside, opened: its Intermediates line, held to one line and pictured (`walk.mjs`). */
-async function intermediatesInside(page, testInfo, name) {
+/** What's inside, opened: its Intermediates line says `says`, held to one line and pictured (`walk.mjs`). */
+async function intermediatesInside(page, testInfo, name, says) {
   const inside = page.locator('#history-share-inside');
   if (await inside.isHidden()) await page.locator('#history-share-inside-btn').click();
   await expect(inside).toBeVisible();
+  await expect(inside.locator('dt', { hasText: /^Intermediates$/ }).locator('+ dd')).toHaveText(says);
   await lookAt(page, testInfo, name, {
     subject: '#history-share-dialog', part: '#history-share-inside', box: '#history-share-dialog',
     // The sixth of its facts.
     oneLine: '#history-share-inside dd:nth-of-type(6)',
   });
-  return inside.locator('dt', { hasText: /^Intermediates$/ }).locator('+ dd').textContent();
 }
 
 test('what Compute made travels in a session file: with its values nothing is computed in the other browser; as its recipe it is listed and computed again when first needed', async ({ page, browser }, testInfo) => {
@@ -263,9 +263,9 @@ test('what Compute made travels in a session file: with its values nothing is co
   const withResults = await saveFile(page, async () => {
     await expect(page.locator('#history-share-intermediates-row')).toBeVisible();
     await expect(choice(page, 'intermediates', 'Compute on open')).toHaveAttribute('aria-pressed', 'true');
-    expect(await intermediatesInside(page, testInfo, 'share-intermediates-recipe')).toBe('1 (neighbors), computed again when first needed');
+    await intermediatesInside(page, testInfo, 'share-intermediates-recipe', '1 (neighbors), computed again when first needed');
     await choice(page, 'intermediates', 'Include').click();
-    expect(await intermediatesInside(page, testInfo, 'share-intermediates-values')).toBe('1 (neighbors), with their values');
+    await intermediatesInside(page, testInfo, 'share-intermediates-values', '1 (neighbors), with their values');
     await choice(page, 'intermediates', 'Compute on open').click();
   });
   // A file says its intermediates only when they are included.
@@ -553,7 +553,8 @@ test.describe('in a window whose storage lasts', () => {
     expect([mine.filters, mine.names]).toEqual([said.filters, said.names]);
     const goOn = await continued(page, 1);
     await goOn();
-    await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.categories?.includes('Mine') ?? false), { timeout: 60_000 }).toBe(true);
+    // The clusters have their name back before the filter and the highlight are: all is read once the session is whole.
+    await whenSessionWhole(page);
     await settled(page);
     expect(await saidOf(page)).toEqual(mine);
     expect(await page.evaluate(() => window.computedFinished)).toBe(1);
@@ -597,11 +598,12 @@ test.describe('in a window whose storage lasts', () => {
     await closeContextWithApplicationRetirement(senderContext);
 
     const errors = collectBrowserErrors(page);
-    /** The view colored by them, made here, cell for cell the sender's with the name given. */
+    /** The view colored by them, made here, cell for cell the sender's with the name given, once the session is whole: until then none of its results is kept. */
     const opened = async () => {
-      await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.key ?? null), { timeout: 60_000 }).toBe('leiden_R');
+      await whenSessionWhole(page);
       await page.waitForFunction(() => window._cellucidState.getActiveField()?.codes?.length === window._cellucidState.pointCount);
       await settled(page);
+      expect(await page.evaluate(() => window._cellucidState.getActiveField().key)).toBe('leiden_R');
       expect((await shownOf(page)).clusters).toEqual(there.clusters);
       expect((await act(page, 'compute.list')).results.map(({ result, state }) => [result, state])).toContainEqual(['obs/leiden_R', 'ready']);
     };

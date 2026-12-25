@@ -14,6 +14,8 @@
 // `tests/browser-test-port-contract.test.mjs` sweeps `tests/browser/` for a
 // reintroduced literal.
 
+import { readFileSync } from 'node:fs';
+
 export const BROWSER_TEST_HOST = '127.0.0.1';
 export const DEFAULT_BROWSER_TEST_PORT = 4173;
 export const BROWSER_TEST_PORT_VARIABLE = 'CELLUCID_BROWSER_TEST_PORT';
@@ -108,17 +110,11 @@ const LOWEST_PORT = 1024;
 const HIGHEST_PORT = 65535;
 
 // HTTP(S) requests to these ports are network errors by definition, even when
-// a local server bound the address successfully. Keep this list aligned with
-// the Fetch Standard's bad-port table:
-// https://fetch.spec.whatwg.org/#port-blocking
-const FETCH_BAD_PORTS = new Set([
-  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69,
-  77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119,
-  123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515,
-  526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990,
-  993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000,
-  6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
-]);
+// a local server bound the address successfully: the Fetch Standard's bad
+// ports, in the one list the packages' servers read too.
+const FETCH_BAD_PORTS = new Set(JSON.parse(
+  readFileSync(new URL('../tests/fixtures/browser-refused-ports.json', import.meta.url), 'utf8'),
+).ports);
 
 function describePortRange(variable) {
   return (
@@ -275,6 +271,20 @@ export function resolveBrowserTestPorts(environment = process.env) {
     sampleOrigin: `http://${BROWSER_TEST_HOST}:${samplePort}`,
     isolated: readIsolated(environment),
   });
+}
+
+/** The option of the runners that serves a run the way it would not be served (`servedTheOtherWay`). */
+export const OTHER_WAY = '--served-the-other-way';
+
+/**
+ * `environment` with the application served the way a run in it would not be:
+ * without the isolation headers where it is served under them, under them where
+ * it is not.
+ *
+ * @param {Record<string, string | undefined>} environment
+ */
+export function servedTheOtherWay(environment) {
+  return { ...environment, [BROWSER_TEST_ISOLATED_VARIABLE]: resolveBrowserTestPorts(environment).isolated ? '0' : '1' };
 }
 
 /**

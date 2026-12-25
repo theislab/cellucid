@@ -68,6 +68,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
 import { describeShaderQualities, isShaderQuality } from '../assets/js/rendering/shader-quality.js';
 import { openCollapsedPanels } from '../tests/browser/helpers/panels.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from './lib/browser-launch.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 import { workingTreePage } from './lib/working-tree-page.mjs';
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -272,7 +273,7 @@ function startServer(port, dataRoot) {
       pathname = pathname.slice('/__data'.length);
     }
     const file = path.resolve(root, `.${pathname}`);
-    const relative = path.relative(root, file);
+    const relative = relativePath(root, file);
     if (relative.startsWith('..') || path.isAbsolute(relative)) {
       response.writeHead(403);
       response.end();

@@ -8,7 +8,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=category-builder`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -22,7 +22,7 @@ function dispatch(page, type, params) {
 
 async function openBuilder(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   // Page 1: alpha; Page 2: beta and gamma, so the two pages hold every cell.
   await dispatch(page, 'highlight.category', { field: CELL_TYPE, categories: ['alpha'], page: 'Page 1' });
@@ -96,6 +96,7 @@ test('the builder: hints and refused names, then the preview is the field made',
     await page.locator('#cat-builder-confirm').click();
     await expect(page.locator('#categorical-field option:checked')).toHaveText('one page');
     await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.key)).toBe('one page');
+    await expect(page.locator('#legend .legend-label-main')).toHaveText(['Page 1', 'Unassigned']);
     const legendColors = await page.locator('#legend .legend-item').evaluateAll(rows => Object.fromEntries(rows.map(row => [
       row.querySelector('.legend-label-main').textContent,
       getComputedStyle(row.querySelector('.legend-swatch')).getPropertyValue('--legend-swatch-color').trim(),
@@ -120,10 +121,9 @@ test('the builder: hints and refused names, then the preview is the field made',
     expect(await normalize(legendColors['Page 1'])).toBe(await normalize(pageOneColor));
 
     // Both pages hold every cell: no uncovered row, and none made.
+    await expect(page.locator('#cat-builder-panel')).toBeHidden();
     await page.locator('#cat-builder-accordion-item .disclosure-header').click();
-    if (!(await page.locator('#cat-builder-panel').isVisible())) {
-      await page.locator('#cat-builder-accordion-item .disclosure-header').click();
-    }
+    await expect(page.locator('#cat-builder-panel')).toBeVisible();
     await addPage(page, 'Page 1');
     await addPage(page, 'Page 2');
     expect((await previewRows(page)).map(row => [row.label, row.count])).toEqual([['Page 1', '40'], ['Page 2', '80']]);
@@ -131,7 +131,7 @@ test('the builder: hints and refused names, then the preview is the field made',
     await page.locator('#cat-builder-name').fill('two pages');
     await page.locator('#cat-builder-confirm').click();
     await expect(page.locator('#categorical-field option:checked')).toHaveText('two pages');
-    expect(await page.evaluate(() => window._cellucidState.getActiveField().categories)).toEqual(['Page 1', 'Page 2']);
+    await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.categories)).toEqual(['Page 1', 'Page 2']);
     await expect(page.locator('#legend .legend-item')).toHaveCount(2);
   });
 });

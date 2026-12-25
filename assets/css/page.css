@@ -14,9 +14,9 @@
 
 @import 'tokens/_index.css?v=4a114a3776a8' layer(tokens);
 @import 'themes/_index.css?v=3723d8c625b0' layer(themes);
-@import 'base/_index.css?v=4992bc6de94c' layer(base);
+@import 'base/_index.css?v=8253e0e66d4d' layer(base);
 
 @import 'components/_shapes.css?v=786af053ccc9' layer(components);
-@import 'components/_welcome.css?v=d655db650d7d' layer(components);
-@import 'layouts/_page.css?v=7e0a64552a4f' layer(layouts);
-@import 'layouts/_responsive.css?v=ad0a9fa7ca4c' layer(layouts);
+@import 'components/_brand-card.css?v=3eabf020eebb' layer(components);
+@import 'layouts/_page.css?v=45b9eabbf30a' layer(layouts);
+@import 'layouts/_responsive.css?v=5c7bdc224092' layer(layouts);

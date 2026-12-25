@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
@@ -45,7 +45,7 @@ function collectBrowserErrors(page) {
 
 async function openCrowded(page) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), CROWDED_H5AD);

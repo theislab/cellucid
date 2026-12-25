@@ -17,7 +17,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { workerScriptPattern } from './helpers/worker-scripts.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { lodLadder } from '../../assets/js/rendering/high-perf/draw-order.js';
 import { adaptiveMinimumLevel } from '../../assets/js/rendering/high-perf/lod-levels.js';
@@ -70,7 +70,7 @@ test('the harness observes LOD, culling and uploads under scripted motion', PROC
   });
 
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await loadSyntheticDataset(page, { pointCount: SMOKE_POINT_COUNT, pattern: 'atlas' });
 
   const outcome = await page.evaluate(
@@ -287,7 +287,7 @@ test('the view-count axis publishes real views, any number of them', PROCESS_INT
   });
 
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await loadSyntheticDataset(page, { pointCount: SMOKE_POINT_COUNT, pattern: 'atlas' });
 
   const measured = await page.evaluate(
@@ -361,7 +361,7 @@ test('synthetic generation: off the main thread, the same bytes as the main thre
   // is installed, so the start dataset is open before it: its reader workers
   // are the opening's, not the generation's.
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready', { timeout: 120_000 });
 
   await test.step('synthetic generation runs off the main thread', async () => {

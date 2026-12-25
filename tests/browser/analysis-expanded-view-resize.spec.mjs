@@ -12,10 +12,11 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { selectAllText } from './helpers/select-all.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -33,10 +34,12 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  await whenStartupCodeLoaded(page);
+  await waitForPageAtRest(page);
+  // A card of the opening would be folded into the line a view shows of its messages, and its time waits there.
+  await clearNotices(page);
 }
 
 /**

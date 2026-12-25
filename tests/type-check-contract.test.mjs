@@ -12,13 +12,14 @@
 // A case runs the type check as `npm run check` does, in a child process.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { FULLY_CHECKED, checkTypes } from '../scripts/check-types.mjs';
-import { runChild } from './helpers/sync-child.mjs';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIXTURES = 'tests/fixtures/type-check';
@@ -27,15 +28,20 @@ const FIXTURES = 'tests/fixtures/type-check';
 function filesUnder(folder, ending) {
   return readdirSync(path.join(ROOT, folder), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith(ending))
-    .map(entry => path.relative(ROOT, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+    .map(entry => relativePath(ROOT, path.join(entry.parentPath, entry.name)))
     .sort();
 }
 const scriptsUnder = folder => filesUnder(folder, '.js');
 
-test('the web app\'s JavaScript passes the type check', () => {
+test('the web app\'s JavaScript passes the type check', async () => {
   // Not a part of this run (`node --test` marks its files' processes).
   const { NODE_TEST_CONTEXT: _part, ...env } = process.env;
-  const run = runChild(process.execPath, [path.join(ROOT, 'scripts', 'check-types.mjs')], { encoding: 'utf8', env });
+  // The longest child of the suite, a minute of one processor: waited for without holding this thread, so the runner's
+  // own bound on a file that makes no progress is the one it has (`scripts/test-stall.mjs`).
+  const run = await new Promise(resolve => {
+    execFile(process.execPath, [path.join(ROOT, 'scripts', 'check-types.mjs')], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout, stderr) => resolve({ status: error === null ? 0 : error.code, stdout, stderr }));
+  });
   assert.equal(run.status, 0, `npm run check failed:\n${run.stdout}${run.stderr}`);
   assert.match(run.stdout, new RegExp(`^Type check: clean\\. \\d+ files, ${FULLY_CHECKED.length} folders and modules fully checked`, 'm'));
 });

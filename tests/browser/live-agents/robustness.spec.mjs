@@ -10,7 +10,7 @@
  */
 import { expect, test } from '../helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from '../helpers/origins.mjs';
-import { dismissWelcome } from '../helpers/welcome.mjs';
+import { expectStarted } from '../helpers/start.mjs';
 import { waitForHistory } from '../helpers/state-history.mjs';
 import { LIVE_USE, createLedger, lastTurn, liveSkipReason, liveTurn, openLiveChat, routeLiveKey } from './live-harness.mjs';
 
@@ -36,7 +36,7 @@ for (const run of RUNS) {
 
     test('a key the provider refuses is said in the settings, in one sentence', async ({ page }) => {
       await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=live-agents`, { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await waitForHistory(page);
       await page.locator('#agent-chat-toggle').click();
       await page.locator('#agent-chat-provider').selectOption(run.provider);
@@ -49,7 +49,7 @@ for (const run of RUNS) {
     test('a model that does not exist is refused as a model this key cannot use', async ({ page }) => {
       await routeLiveKey(page, run.provider);
       await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=live-agents`, { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       const failure = await page.evaluate(async ({ provider, standIn }) => {
         const { providersForPage } = await import('/assets/js/app/agent/providers/index.js');
         const chosen = providersForPage().find(candidate => candidate.id === provider);

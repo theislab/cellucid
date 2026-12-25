@@ -113,7 +113,7 @@ test('where its data are is said when it is another place than its own; one on t
   assert.equal(titled({ kind: 'remote', url: 'http://10.0.0.4:8765', dataset: 'd' }), `${plain} at 10.0.0.4:8765`);
 
   const from = 'https://example.org/a.cellucid-session';
-  const page = 'https://www.cellucid.com';
+  const page = 'https://app.cellucid.com';
   const local = { kind: 'remote', url: 'http://192.168.1.5:8765', dataset: 'd' };
   assert.equal(localHostOf(local, from, page), '192.168.1.5:8765');
   assert.equal(localHostOf({ kind: 'link', locator: 'http://localhost/p.h5ad', dataset: 'd' }, from, page), 'localhost');

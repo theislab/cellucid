@@ -29,6 +29,15 @@
  * order. It also keeps the most memory it saw each file hold, and starts no
  * more files at once than the memory it may use holds, saying so, or none
  * when one cannot fit (`scripts/lib/test-memory.mjs`).
+ *
+ * At its end it says what the run took and names its slowest files; what a
+ * file costs alone, `scripts/list-heavy-contract-tests.py` measures, of the
+ * files a push changes. Neither fails anything by time.
+ *
+ * Where the workflow asks for second tries (`CELLUCID_SECOND_TRIES=1`), a file
+ * that failed runs once more, alone: it is unstable when it then passes, and
+ * the run fails only for one that failed both times. Unasked, a failure is a
+ * failure.
  */
 // It runs the runner as a child process.
 import './helpers/process-of-its-own.mjs';
@@ -42,6 +51,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import { Worker } from 'node:worker_threads';
 
+import { filesOfPart } from '../scripts/lib/contract-parts.mjs';
+import { askedOfTheMachine, machineContracts } from '../scripts/lib/machine-contracts.mjs';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+import { RECORDS_FOLDER } from '../scripts/lib/second-tries.mjs';
 import { durationsFile, longestFirst, readDurations, recordDurations } from '../scripts/lib/test-durations.mjs';
 import { SPARE_MB, plannedMb, usableMemory, watchGroup, watchThread } from '../scripts/lib/test-memory.mjs';
 import { runChild } from './helpers/sync-child.mjs';
@@ -165,6 +178,11 @@ test('a slow file that keeps finishing tests passes; a hung one is stopped and n
     assert.match(output, /ℹ files 13/);
     // One failed test in each of two files, and one failure for each of the nine files that failed outside a test.
     assert.match(output, /^ℹ fail 11$/m, output);
+    // What the run took, and its ten slowest files: the three that were stopped after a bound without progress among them.
+    assert.match(output, process.platform === 'linux' ? /^ℹ took \d+\.\d s on \d+ processors, \d+\.\d processor seconds$/m : /^ℹ took \d+\.\d s on \d+ processors$/m, output);
+    const slowest = output.slice(output.indexOf('ℹ slowest 10 of 13 files'));
+    assert.equal([...slowest.matchAll(/^ℹ +\d+\.\d s .*\.test\.mjs$/gm)].length, 10, output);
+    for (const name of ['hung-thread', 'hung-process', 'hung-with-child-process']) assert.match(slowest, new RegExp(`^ℹ +\\d+\\.\\d s .*${name}\\.test\\.mjs$`, 'm'), output);
     // What each file wrote in its scratch space went with it, however it ended.
     for (const note of notes) {
       const made = readFileSync(note, 'utf8');
@@ -351,7 +369,7 @@ test('the runner times each file it runs, and starts the next run\'s files longe
     const files = Object.fromEntries(['first', 'second', 'new', 'medium'].map(name => [name, path.join(dir, `${name}.test.mjs`)]));
     for (const [name, file] of Object.entries(files)) writeFileSync(file, `import test from 'node:test';\ntest('${name}', () => {});\n`);
     const given = [files.first, files.second, files.new, files.medium];
-    const key = file => path.relative(ROOT, file).split(path.sep).join('/');
+    const key = file => relativePath(ROOT, file);
 
     // No table yet: every file starts as given, and the run writes one with the time of each file it ran, from its
     // start to its end: at least the time node:test says the file's own tests took.
@@ -362,7 +380,7 @@ test('the runner times each file it runs, and starts the next run\'s files longe
     assert.equal(timed.error, null);
     assert.deepEqual([...timed.records.keys()].sort(), [key(files.first), key(files.second)].sort());
     for (const file of [files.first, files.second]) {
-      const own = new RegExp(`^# ok ${path.relative(ROOT, file).replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n[\\s\\S]*?^# duration_ms ([\\d.]+)$`, 'm').exec(first.stdout);
+      const own = new RegExp(`^# ok ${relativePath(ROOT, file).replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n[\\s\\S]*?^# duration_ms ([\\d.]+)$`, 'm').exec(first.stdout);
       assert.ok(own !== null, first.stdout);
       assert.ok(timed.records.get(key(file)).ms >= Math.floor(Number(own[1])), `${file}: its wall time`);
     }
@@ -492,5 +510,140 @@ test('the memory a run may use is the tightest limit on its process, less what i
     assert.deepEqual(usableMemory({ cgroups: '5:memory:/box\n1:cpu:/elsewhere\n', root: dir, machine: 64 * GB, held: 0 }), { limitMb: 2048, freeMb: 1536 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('asked for second tries, a file that fails once is unstable and the run passes; one that fails twice fails it; no file\'s own runs are asked for them', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cellucid-web-test-runner-tries-'));
+  const planted = (name, source) => {
+    const file = path.join(dir, `${name}.test.mjs`);
+    writeFileSync(file, `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { existsSync, writeFileSync } from 'node:fs';\n${source}`);
+    return file;
+  };
+  const mark = path.join(dir, 'ran-once');
+  const once = planted('once', `test('holds', async t => { await t.test('from its second run on', () => { const ran = existsSync(${JSON.stringify(mark)}); writeFileSync(${JSON.stringify(mark)}, ''); assert.equal(ran, true, 'only the first run fails'); }); });\n`);
+  const always = planted('always', "test('never holds', () => assert.deepEqual([1], [2]));\n");
+  const unasked = planted('unasked', "test('is not asked', () => assert.equal(process.env.CELLUCID_SECOND_TRIES, undefined));\n");
+  // The run's record is written in this checkout, as every run's is: told apart by its part, and removed.
+  const folder = path.join(ROOT, RECORDS_FOLDER);
+  const recordOfPart = part => {
+    const found = readdirSync(folder).map(name => path.join(folder, name)).find(file => JSON.parse(readFileSync(file, 'utf8')).part === part);
+    const record = JSON.parse(readFileSync(found, 'utf8'));
+    rmSync(found);
+    return record;
+  };
+  const again = part => ({ CELLUCID_SECOND_TRIES: '1', CELLUCID_CI_PART: part });
+
+  const green = runWebTests([once, unasked], 300_000, again(`${dir} green`));
+  assert.equal(green.status, 0, `${green.stdout}\n${green.stderr}`);
+  assert.match(green.stdout, /⚠ unstable files, which failed and then passed alone:\n⚠ .*once\.test\.mjs/);
+  assert.match(green.stdout, /^ℹ fail 0$/m);
+  const { ran, tests: [unstable] } = recordOfPart(`${dir} green`);
+  assert.deepEqual([unstable.outcome, unstable.title, unstable.tries, unstable.line], ['unstable', 'from its second run on', 2, 4]);
+  assert.match(unstable.error, /^only the first run fails/);
+  assert.deepEqual(ran.map(({ engine, files }) => [engine, files.length, files.includes(unstable.file)]), [[null, 2, true]], 'the files that ran, a good one too');
+
+  const red = runWebTests([always], 300_000, again(`${dir} red`));
+  assert.equal(red.status, 1, `${red.stdout}\n${red.stderr}`);
+  assert.match(red.stdout, /✖ failing files:\n✖ .*always\.test\.mjs/);
+  const { tests: [failed] } = recordOfPart(`${dir} red`);
+  assert.deepEqual([failed.outcome, failed.title, failed.tries, failed.why], ['red', 'never holds', 2, null]);
+  assert.match(failed.error, /strictly deep-equal/);
+
+  rmSync(mark);
+  const strict = runWebTests([once], 300_000, { CELLUCID_SECOND_TRIES: '' });
+  assert.equal(strict.status, 1, 'unasked, the first failure is red');
+});
+
+test('the parts of the suite hold every contract test once and come out alike, and --part takes no file beside it', () => {
+  const files = readdirSync(path.join(ROOT, 'tests')).filter(name => name.endsWith('.test.mjs')).sort();
+  for (const n of [1, 2, 3, 7]) {
+    const parts = Array.from({ length: n }, (_, at) => filesOfPart(files, `${at + 1}/${n}`));
+    assert.deepEqual(parts.flat().sort(), files, `${n} parts hold every file once`);
+    assert.ok(Math.max(...parts.map(part => part.length)) - Math.min(...parts.map(part => part.length)) <= 1);
+    // The numbered shares of one long test, neighbors in the list, go to different machines.
+    if (n === 3) for (const part of parts) assert.ok(!part.some((name, at) => files.indexOf(part[at + 1]) === files.indexOf(name) + 1));
+  }
+  for (const wrong of ['', '0/3', '4/3', '1', '1/0', 'a/b', '1/3/3']) assert.throws(() => filesOfPart(files, wrong), { code: 'test-part-form' }, wrong);
+  const refused = runWebTests(['--part=1/3', 'tests/debounce-contract.test.mjs'], 60_000);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /--part=k\/n runs one part of every contract test.* and takes no file/);
+});
+
+test('the files that ask something of the machine are told by what they import, and are some of the suite and not all', () => {
+  // One file of each kind, as test files are written, and what each asks.
+  const planted = [
+    [['process'], "import { spawn } from 'node:child_process';"],
+    [['process'], "import { runChild } from './helpers/sync-child.mjs';"],
+    [['port'], "import http from 'node:http';"],
+    [['port'], "test('a', async () => {\n  const { createServer } = await import('node:net');\n});"],
+    [['files'], "import {\n  mkdtempSync,\n  readFileSync as read,\n} from 'node:fs';"],
+    [['files'], "import { readFile, readdir } from 'node:fs/promises';"],
+    [['files'], "import fs from 'node:fs';\nfs.promises.writeFile('a', '');"],
+    [['clock'], 'const from = performance.now();'],
+    [['clock', 'process', 'files'], "import { fork } from 'node:child_process';\nimport { statSync } from 'node:fs';\nconst at = Date.now();"],
+    [[], "import { readFileSync, existsSync as there } from 'node:fs';\nimport { readFile } from 'node:fs/promises';"],
+    [[], "import fs from 'node:fs';\nfs.readFileSync('a');"],
+    [[], "/** It says `Date.now()`. */\n// import { spawn } from 'node:child_process';\nimport test from 'node:test';\nclock.rename('a');"],
+  ];
+  for (const [asked, source] of planted) assert.deepEqual(askedOfTheMachine(source).sort(), asked.sort(), source);
+
+  const every = readdirSync(path.join(ROOT, 'tests')).filter(name => name.endsWith('.test.mjs')).sort().map(name => path.join(ROOT, 'tests', name));
+  const chosen = machineContracts(every);
+  // It chooses this file, which starts processes, and a comparison of numbers not; and never none of the suite, nor
+  // more than a third: a push's Macs run it beside their specs.
+  assert.ok(chosen.includes(fileURLToPath(import.meta.url)));
+  assert.ok(!chosen.includes(path.join(ROOT, 'tests', 'debounce-contract.test.mjs')));
+  assert.ok(chosen.length > 50 && chosen.length < every.length / 3, `${chosen.length} of ${every.length}`);
+
+  // The runner says how many it chose, and runs its part of them.
+  const parts = chosen.length;
+  const last = runWebTests(['--of-the-machine', `--part=${parts}/${parts}`], 300_000);
+  assert.match(last.stdout, new RegExp(`^ℹ ${parts} of ${every.length} files ask something of the machine itself; 1 of them are part ${parts}/${parts}$`, 'm'), last.stderr);
+  assert.match(last.stdout, new RegExp(`^# ok tests/${path.basename(chosen.at(-1)).replaceAll('.', '\\.')}$`, 'm'));
+  const refused = runWebTests(['--of-the-machine', 'tests/debounce-contract.test.mjs'], 60_000);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /--of-the-machine of those that ask something of the machine, and takes no file/);
+});
+
+/** A Python 3 that can say what a process took with all it started, or undefined (Windows has no such call). */
+const PYTHON = process.platform === 'win32' ? undefined : ['python3', 'python'].find(name => runChild(name, ['-c', 'import os, sys; sys.exit(sys.version_info < (3, 9) or not hasattr(os, "wait4"))']).status === 0);
+
+test('the files a push changes are priced alone in processor seconds, all they start counted, and named over the bound; one that failed is said', { skip: PYTHON === undefined && 'no Python that says what a process took' }, () => {
+  const repository = mkdtempSync(path.join(tmpdir(), 'cellucid-heavy-'));
+  const put = (name, source) => {
+    mkdirSync(path.dirname(path.join(repository, name)), { recursive: true });
+    writeFileSync(path.join(repository, name), source);
+  };
+  const git = (...arguments_) => {
+    const done = runChild('git', ['-C', repository, '-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...arguments_], { encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+  };
+  try {
+    put('scripts/list-heavy-contract-tests.py', readFileSync(path.join(ROOT, 'scripts', 'list-heavy-contract-tests.py'), 'utf8'));
+    put('scripts/network-guard-preload.mjs', '');
+    put('tests/helpers/spin.mjs', 'export const seconds = 0;\n');
+    // Its seconds are those of a process it starts.
+    put('tests/imports-changed.test.mjs', "import { spawnSync } from 'node:child_process';\nimport test from 'node:test';\nimport { seconds } from './helpers/spin.mjs';\n"
+      + "test('spins', () => { spawnSync(process.execPath, ['-e', `while (process.cpuUsage().user < ${seconds * 1e6});`]); });\n");
+    put('tests/as-it-was.test.mjs', "import test from 'node:test';\ntest('passes', () => {});\n");
+    git('init', '--quiet');
+    git('add', '.');
+    git('commit', '--quiet', '-m', 'as it was');
+    put('tests/helpers/spin.mjs', 'export const seconds = 1;\n');
+    put('tests/new.test.mjs', "import test from 'node:test';\ntest('fails', () => { throw new Error('planted'); });\n");
+    const list = (...arguments_) => runChild(PYTHON, [path.join(repository, 'scripts', 'list-heavy-contract-tests.py'), '--since', 'HEAD', ...arguments_], { encoding: 'utf8' });
+
+    const every = list('--over', '0');
+    assert.equal(every.status, 0, every.stderr);
+    const named = Object.fromEntries([...every.stdout.matchAll(/^ +([\d.]+) {2}(.*)$/gm)].map(([, seconds, file]) => [file, Number(seconds)]));
+    assert.deepEqual(Object.keys(named).sort(), ['tests/imports-changed.test.mjs', 'tests/new.test.mjs  (it failed)'], every.stdout);
+    assert.ok(named['tests/imports-changed.test.mjs'] >= 1, 'a process the file started spun for a processor second');
+    assert.match(every.stdout, /^2 of 2 contract test files took more than 0 processor seconds, of \d+ together\.$/m);
+    // Under the bound a file is not named, but for one that failed; whatever it finds, the list fails nothing.
+    const none = list('--over', '1e6');
+    assert.deepEqual([none.status, none.stdout.replace(/^ +[\d.]+/gm, 'N').replace(/of \d+ together/, 'of N together')], [0, 'N  tests/new.test.mjs  (it failed)\n0 of 2 contract test files took more than 1e+06 processor seconds, of N together.\n']);
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
   }
 });

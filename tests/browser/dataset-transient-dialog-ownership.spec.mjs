@@ -17,7 +17,7 @@ import { expect, test } from './helpers/test.mjs';
 import { openDatasetAsAgent } from './helpers/agent-dataset-open.mjs';
 import { dispatchAppDrag } from './helpers/app-drag.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { outOfReach } from './helpers/dialog-keys.mjs';
 import { newFieldFrom } from './helpers/new-field.mjs';
 import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
@@ -55,7 +55,7 @@ const DATASET_NAME = 'Current UI fixture';
  */
 async function openPreparedDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
   await waitForPageAtRest(page);
 }
@@ -74,10 +74,9 @@ async function replaceFromPicker(page) {
  * `dialog` named) is open; it closes, so the page is the person's again.
  *
  * @param {import('@playwright/test').Page} page
- * @param {{asked: boolean, dialog?: string}} how - Whether the person is asked first: an address new to them is, one
- *   they allowed and opened before is not
+ * @param {string} [dialog]
  */
-async function replaceUnderConfirmation(page, { asked, dialog = 'dialog.confirm-dialog' }) {
+async function replaceUnderConfirmation(page, dialog = 'dialog.confirm-dialog') {
   await expect(page.locator(`${dialog}[open]`)).toHaveCount(1);
   // The premise: the picker is out of the person's reach under the dialog.
   expect(await outOfReach(page.locator('#dataset-select'))).toBe(true);
@@ -86,13 +85,10 @@ async function replaceUnderConfirmation(page, { asked, dialog = 'dialog.confirm-
   );
   const opening = openDatasetAsAgent(page, { name: SAME_FILE_LINK });
   const card = page.locator('#agent-presence .agent-confirm');
-  if (asked) {
-    // The question is answered over the open dialog, never left waiting under it.
-    await expect(card).toHaveAttribute('data-asking', 'unseen-link');
-    expect(await outOfReach(card)).toBe(false);
-    await card.locator('.agent-confirm-allow').click();
-  }
-  // Not asked, the opening ends by itself: a question would leave it waiting.
+  // The person is asked, the address being new to them, and answers over the open dialog: the question never waits under it.
+  await expect(card).toHaveAttribute('data-asking', 'unseen-link');
+  await expect.poll(() => outOfReach(card)).toBe(false);
+  await card.locator('.agent-confirm-allow').click();
   const opened = await opening;
   expect(opened.outcome).toMatchObject({
     name: DATASET_NAME,
@@ -105,9 +101,8 @@ async function replaceUnderConfirmation(page, { asked, dialog = 'dialog.confirm-
     () => window._cellucidState.getDatasetGeneration(),
   )).toBeGreaterThan(priorGeneration);
   await expect(page.locator(`${dialog}[open]`)).toHaveCount(0);
-  expect(await outOfReach(page.locator('#dataset-select'))).toBe(false);
+  await expect.poll(() => outOfReach(page.locator('#dataset-select'))).toBe(false);
 }
-
 
 /**
  * Color by cell_type and wait for the legend that stays: a dataset opens
@@ -133,181 +128,176 @@ async function readObsFieldContract(page) {
   }));
 }
 
-test('a dataset replaced from the picker retires the editor open in the legend, and the one of a field\'s name', async ({ page }) => {
+test('a category editor open in the legend is retired by a dataset replaced from the picker, which has a category at its place', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openPreparedDataset(page);
+  await selectCellType(page);
 
-  await test.step('dataset replacement retires a category editor before same-index reuse', async () => {
-    await selectCellType(page);
+  // A row's actions show while the pointer is over it.
+  await page.locator('.legend-item').first().hover();
+  await page.locator('.legend-rename-btn').first().click();
+  const editor = page.locator('.inline-rename-input');
+  await expect(editor).toHaveCount(1);
+  const staleEditor = await editor.elementHandle();
+  expect(staleEditor).not.toBeNull();
+  const priorGeneration = await page.evaluate(
+    () => window._cellucidState.getDatasetGeneration(),
+  );
 
-    // A row's actions show while the pointer is over it.
-    await page.locator('.legend-item').first().hover();
-    await page.locator('.legend-rename-btn').first().click();
-    const editor = page.locator('.inline-rename-input');
-    await expect(editor).toHaveCount(1);
-    const staleEditor = await editor.elementHandle();
-    expect(staleEditor).not.toBeNull();
-    const priorGeneration = await page.evaluate(
-      () => window._cellucidState.getDatasetGeneration(),
-    );
-
-    await replaceFromPicker(page);
-    await selectCellType(page);
-    const before = await readObsFieldContract(page);
-    expect(before.generation).toBeGreaterThan(priorGeneration);
-    await staleEditor.evaluate(input => {
-      input.value = 'stale_dataset_category';
-      input.dispatchEvent(new KeyboardEvent('keydown', {
-        bubbles: true,
-        key: 'Enter',
-      }));
-    });
-
-    const after = await readObsFieldContract(page);
-    expect(after.fields).toEqual(before.fields);
-    expect(productErrors).toEqual([]);
+  await replaceFromPicker(page);
+  await selectCellType(page);
+  const before = await readObsFieldContract(page);
+  expect(before.generation).toBeGreaterThan(priorGeneration);
+  await staleEditor.evaluate(input => {
+    input.value = 'stale_dataset_category';
+    input.dispatchEvent(new KeyboardEvent('keydown', {
+      bubbles: true,
+      key: 'Enter',
+    }));
   });
 
-  await test.step('dataset replacement cancels stale field editors before same-index reuse', async () => {
-    await page.locator('#categorical-field').selectOption({
-      label: 'cell_type',
-    });
-    await expect(page.locator('#rename-categorical-field')).toBeEnabled();
-    await page.locator('#rename-categorical-field').click();
-    const editor = page.locator('.inline-rename-input');
-    await expect(editor).toHaveCount(1);
-    const staleEditor = await editor.elementHandle();
-    expect(staleEditor).not.toBeNull();
-
-    await page.locator('#dataset-select').selectOption('__none__');
-    await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
-    await expect(page.locator('.inline-rename-input')).toHaveCount(0);
-
-    await page.locator('#dataset-select').selectOption(DATASET_OPTION);
-    await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
-    await waitForPageAtRest(page);
-    await staleEditor.evaluate(input => {
-      input.value = 'stale_replacement_name';
-      input.dispatchEvent(new KeyboardEvent('keydown', {
-        bubbles: true,
-        key: 'Enter',
-      }));
-    });
-
-    await expect(
-      page.locator('#categorical-field option', { hasText: 'cell_type' }),
-    ).toHaveCount(1);
-    await expect(
-      page.locator('#categorical-field option', {
-        hasText: 'stale_replacement_name',
-      }),
-    ).toHaveCount(0);
-    expect(productErrors).toEqual([]);
-  });
+  const after = await readObsFieldContract(page);
+  expect(after.fields).toEqual(before.fields);
+  expect(productErrors).toEqual([]);
 });
 
-test('a dataset replaced under a confirmation retires it: a deletion, a merge and a deletion for good', async ({ page }) => {
+test('a field-name editor open is retired by a dataset replaced from the picker, which has a field at its place', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openPreparedDataset(page);
+  await page.locator('#categorical-field').selectOption({
+    label: 'cell_type',
+  });
+  await expect(page.locator('#rename-categorical-field')).toBeEnabled();
+  await page.locator('#rename-categorical-field').click();
+  const editor = page.locator('.inline-rename-input');
+  await expect(editor).toHaveCount(1);
+  const staleEditor = await editor.elementHandle();
+  expect(staleEditor).not.toBeNull();
 
-  await test.step('dataset replacement retires category deletion confirmation ownership', async () => {
-    await selectCellType(page);
+  await page.locator('#dataset-select').selectOption('__none__');
+  await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
+  await expect(page.locator('.inline-rename-input')).toHaveCount(0);
 
-    await page.locator('.legend-item').first().hover();
-    await page.locator('.legend-delete-btn').first().click();
-    await expect(page.locator('.confirm-dialog h2')).toHaveText(
-      'Delete category label',
-    );
-    const staleConfirm = await page
-      .locator('.confirm-dialog-confirm')
-      .elementHandle();
-    expect(staleConfirm).not.toBeNull();
-
-    await replaceUnderConfirmation(page, { asked: true });
-    await selectCellType(page);
-    const before = await readObsFieldContract(page);
-    await staleConfirm.evaluate(button => button.click());
-
-    expect(await readObsFieldContract(page)).toEqual(before);
-    expect(productErrors).toEqual([]);
-    // Back on the catalog's dataset, so the link is another dataset again.
-    await replaceFromPicker(page);
+  await page.locator('#dataset-select').selectOption(DATASET_OPTION);
+  await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
+  await waitForPageAtRest(page);
+  await staleEditor.evaluate(input => {
+    input.value = 'stale_replacement_name';
+    input.dispatchEvent(new KeyboardEvent('keydown', {
+      bubbles: true,
+      key: 'Enter',
+    }));
   });
 
-  await test.step('dataset replacement retires category merge confirmation ownership', async () => {
-    await selectCellType(page);
+  await expect(
+    page.locator('#categorical-field option', { hasText: 'cell_type' }),
+  ).toHaveCount(1);
+  await expect(
+    page.locator('#categorical-field option', {
+      hasText: 'stale_replacement_name',
+    }),
+  ).toHaveCount(0);
+  expect(productErrors).toEqual([]);
+});
 
-    const labels = page.locator('.legend-label');
-    expect(
-      await dispatchAppDrag(
-        labels.nth(0),
-        page.locator('.legend-item').nth(1),
-        {
-          expectedDataType: 'application/x-cellucid-category',
-        },
-      ),
-    ).toEqual({
-      dataTypes: ['application/x-cellucid-category'],
-      dragOverAccepted: true,
-      dropAccepted: true,
-    });
-    await expect(page.locator('.confirm-dialog h2')).toHaveText(
-      'Merge categories',
-    );
-    const staleConfirm = await page
-      .locator('.confirm-dialog-confirm')
-      .elementHandle();
-    expect(staleConfirm).not.toBeNull();
+test("a dataset replaced under the confirmation of a category's deletion retires it", async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openPreparedDataset(page);
+  await selectCellType(page);
 
-    await replaceUnderConfirmation(page, { asked: false });
-    await selectCellType(page);
-    const before = await readObsFieldContract(page);
-    await staleConfirm.evaluate(button => button.click());
+  await page.locator('.legend-item').first().hover();
+  await page.locator('.legend-delete-btn').first().click();
+  await expect(page.locator('.confirm-dialog h2')).toHaveText(
+    'Delete category label',
+  );
+  const staleConfirm = await page
+    .locator('.confirm-dialog-confirm')
+    .elementHandle();
+  expect(staleConfirm).not.toBeNull();
 
-    expect(await readObsFieldContract(page)).toEqual(before);
-    expect(productErrors).toEqual([]);
-    // Back on the catalog's dataset, so the link is another dataset again.
-    await replaceFromPicker(page);
+  await replaceUnderConfirmation(page);
+  await selectCellType(page);
+  const before = await readObsFieldContract(page);
+  await staleConfirm.evaluate(button => button.click());
+
+  expect(await readObsFieldContract(page)).toEqual(before);
+  expect(productErrors).toEqual([]);
+});
+
+test('a dataset replaced under the confirmation of a merge of categories retires it', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openPreparedDataset(page);
+  await selectCellType(page);
+
+  const labels = page.locator('.legend-label');
+  expect(
+    await dispatchAppDrag(
+      labels.nth(0),
+      page.locator('.legend-item').nth(1),
+      {
+        expectedDataType: 'application/x-cellucid-category',
+      },
+    ),
+  ).toEqual({
+    dataTypes: ['application/x-cellucid-category'],
+    dragOverAccepted: true,
+    dropAccepted: true,
   });
+  await expect(page.locator('.confirm-dialog h2')).toHaveText(
+    'Merge categories',
+  );
+  const staleConfirm = await page
+    .locator('.confirm-dialog-confirm')
+    .elementHandle();
+  expect(staleConfirm).not.toBeNull();
 
-  await test.step('dataset replacement retires deleted-field purge confirmation ownership', async () => {
+  await replaceUnderConfirmation(page);
+  await selectCellType(page);
+  const before = await readObsFieldContract(page);
+  await staleConfirm.evaluate(button => button.click());
 
-    await page.locator('#continuous-field').selectOption({ label: 'score' });
-    await page.locator('#delete-continuous-field').click();
-    await page.locator('.confirm-dialog-confirm').click();
-    await expect(
-      page.locator('button[data-action="purge-field"][data-source="obs"]'),
-    ).toHaveCount(1);
+  expect(await readObsFieldContract(page)).toEqual(before);
+  expect(productErrors).toEqual([]);
+});
 
-    await page
-      .locator('#deleted-fields-accordion-item .disclosure-header')
-      .click();
-    await page
-      .locator('button[data-action="purge-field"][data-source="obs"]')
-      .click();
-    await expect(page.locator('.confirm-dialog h2')).toHaveText(
-      'Delete "score" for good?',
-    );
-    const staleConfirm = await page
-      .locator('.confirm-dialog-confirm')
-      .elementHandle();
-    expect(staleConfirm).not.toBeNull();
+test("a dataset replaced under the confirmation of a field's deletion for good retires it", async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openPreparedDataset(page);
+  await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await page.locator('#delete-continuous-field').click();
+  await page.locator('.confirm-dialog-confirm').click();
+  await expect(
+    page.locator('button[data-action="purge-field"][data-source="obs"]'),
+  ).toHaveCount(1);
 
-    await replaceUnderConfirmation(page, { asked: false });
-    await page.locator('#continuous-field').selectOption({ label: 'score' });
-    await page.locator('#delete-continuous-field').click();
-    await page.locator('.confirm-dialog-confirm').click();
-    // The deletion has landed (its purge button is listed) before the state is read:
-    // reading it straight after the click raced the deletion on WebKit.
-    await expect(
-      page.locator('button[data-action="purge-field"][data-source="obs"]'),
-    ).toHaveCount(1);
-    const before = await readObsFieldContract(page);
-    await staleConfirm.evaluate(button => button.click());
+  await page
+    .locator('#deleted-fields-accordion-item .disclosure-header')
+    .click();
+  await page
+    .locator('button[data-action="purge-field"][data-source="obs"]')
+    .click();
+  await expect(page.locator('.confirm-dialog h2')).toHaveText(
+    'Delete "score" for good?',
+  );
+  const staleConfirm = await page
+    .locator('.confirm-dialog-confirm')
+    .elementHandle();
+  expect(staleConfirm).not.toBeNull();
 
-    expect(await readObsFieldContract(page)).toEqual(before);
-    expect(productErrors).toEqual([]);
-  });
+  await replaceUnderConfirmation(page);
+  await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await page.locator('#delete-continuous-field').click();
+  await page.locator('.confirm-dialog-confirm').click();
+  // The deletion has landed (its purge button is listed) before the state is read:
+  // reading it straight after the click raced the deletion on WebKit.
+  await expect(
+    page.locator('button[data-action="purge-field"][data-source="obs"]'),
+  ).toHaveCount(1);
+  const before = await readObsFieldContract(page);
+  await staleConfirm.evaluate(button => button.click());
+
+  expect(await readObsFieldContract(page)).toEqual(before);
+  expect(productErrors).toEqual([]);
 });
 
 for (const [id, open] of [
@@ -340,7 +330,7 @@ for (const [id, open] of [
     const productErrors = observeProductErrors(page);
     await openPreparedDataset(page);
     await open(page);
-    await replaceUnderConfirmation(page, { asked: true, dialog: `#${id}` });
+    await replaceUnderConfirmation(page, `#${id}`);
     expect(productErrors).toEqual([]);
   });
 }

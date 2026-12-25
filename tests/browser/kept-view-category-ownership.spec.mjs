@@ -24,9 +24,10 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=kept-view-category-ownership-ci`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -55,7 +56,7 @@ function observeProductErrors(page) {
  */
 async function open(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   await page.evaluate(async () => {
@@ -157,6 +158,8 @@ test('Split by keeps a view for each category showing its cells alone; the view 
   await page.getByLabel('Split by').selectOption('cell_type');
   await page.getByRole('button', { name: 'Split', exact: true }).click();
   await expect.poll(async () => (await views()).kept.length).toBe(before.categories.length);
+  // The last view is there before the split has given it its cells.
+  await whenActionsDone(page);
   const split = await views();
   expect(split.kept.map(view => [view.name, view.types])).toEqual(before.categories.map(name => [name, [name]]));
   expect(split.kept.reduce((sum, view) => sum + view.cells, 0)).toBe(before.cells);

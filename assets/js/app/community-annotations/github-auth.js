@@ -43,6 +43,7 @@ import {
 import { requireExactObjectKeys } from '../../utils/exact-record.js';
 import { randomHex } from '../../utils/byte-text.js';
 import { isCancellation, cancelled, onAbort, requireSignalOrNull } from '../../utils/abort.js';
+import { beginPageLeave } from '../../utils/page-leave.js';
 import {
   AUTH_ERROR_PARAM,
   AUTH_FLAG_PARAM,
@@ -924,6 +925,8 @@ export class GitHubAuthSession extends EventEmitter {
       const { origin, pathname, href } = window.location;
       const state = beginSignIn(href);
       url.searchParams.set('return_to', `${origin}${pathname}#${SIGN_IN_STATE_PARAM}=${state}`);
+      // GitHub is another site: what the leaving stops (code still loading) is no failure to say.
+      beginPageLeave();
       window.location.assign(url.toString());
       return url.toString();
     } finally {

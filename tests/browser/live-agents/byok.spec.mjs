@@ -5,7 +5,7 @@
  * each on its cheapest model:
  *
  * - the provider lets the deployed site call it from the browser (CORS for
- *   https://www.cellucid.com, asked from Node: a preflight, and an answer
+ *   https://app.cellucid.com, asked from Node: a preflight, and an answer
  *   with the key);
  * - a turn's tool call is a step of the agent;
  * - a reload keeps a key kept for the tab; a new tab has it only once
@@ -27,7 +27,7 @@ import { H5AD_PATH } from '../helpers/dataset-loading.mjs';
 import { chooseFiles } from '../helpers/file-input.mjs';
 import { goOffline } from '../helpers/offline.mjs';
 import { serveAnnDataServer } from '../helpers/anndata-server.mjs';
-import { dismissWelcome } from '../helpers/welcome.mjs';
+import { expectStarted } from '../helpers/start.mjs';
 import { waitForHistory } from '../helpers/state-history.mjs';
 import {
   LIVE_DATASET_URL, LIVE_USE, createLedger, liveKey, liveSkipReason, liveTurn, newestModel, routeLiveKey, standInKey, stepsOfTurn,
@@ -45,7 +45,7 @@ const RUNS = [
     models: key => ({ url: 'https://api.openai.com/v1/models', headers: { authorization: `Bearer ${key}` } }),
   },
 ];
-const DEPLOYED = 'https://www.cellucid.com';
+const DEPLOYED = 'https://app.cellucid.com';
 // A field the dataset does not open colored by (it opens colored by its cell types), so the turn changes the coloring.
 const TASK = 'Color the cells by the first continuous field of this dataset. Read the fields first. Reply in one short sentence.';
 
@@ -68,7 +68,7 @@ async function openChatWithKey(page, run, { remember = false } = {}) {
 
 async function openFixture(page) {
   await page.goto(LIVE_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForHistory(page);
 }
 
@@ -95,7 +95,7 @@ for (const run of RUNS) {
         headers: { Origin: DEPLOYED, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': run.preflight.headers },
       });
       expect(preflight.status, 'the preflight is answered').toBeLessThan(300);
-      expect(preflight.headers.get('access-control-allow-origin')).toMatch(/^(\*|https:\/\/www\.cellucid\.com)$/);
+      expect(preflight.headers.get('access-control-allow-origin')).toMatch(/^(\*|https:\/\/app\.cellucid\.com)$/);
       const allowed = (preflight.headers.get('access-control-allow-headers') ?? '').toLowerCase();
       for (const header of run.preflight.headers.split(',')) {
         expect(allowed === '*' || allowed.split(/\s*,\s*/).includes(header), `${header} is allowed`).toBe(true);
@@ -103,7 +103,7 @@ for (const run of RUNS) {
       const { url, headers } = run.models(liveKey(run.provider));
       const answer = await fetch(url, { headers: { Origin: DEPLOYED, ...headers } });
       expect(answer.status).toBe(200);
-      expect(answer.headers.get('access-control-allow-origin')).toMatch(/^(\*|https:\/\/www\.cellucid\.com)$/);
+      expect(answer.headers.get('access-control-allow-origin')).toMatch(/^(\*|https:\/\/app\.cellucid\.com)$/);
       await answer.body?.cancel();
     });
 
@@ -116,7 +116,7 @@ for (const run of RUNS) {
       expect(await page.evaluate(provider => localStorage.getItem(`cellucid:agent-key:${provider}`), run.provider)).toBeNull();
 
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await waitForHistory(page);
       if (await page.locator('#agent-chat-panel').isHidden()) await page.locator('#agent-chat-toggle').click();
       await expect(page.locator('#agent-chat-status')).not.toHaveText('Add an API key to start.');

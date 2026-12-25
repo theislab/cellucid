@@ -656,8 +656,8 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
 
 /** @typedef {ReturnType<typeof createKeptCatalog>} KeptCatalog */
 
-/** The catalog of each environment, by its IndexedDB (or by itself when it has none). */
-const catalogs = new WeakMap();
+/** The catalog of each environment, by its IndexedDB (or by itself when it has none); a Map: `utils/storage-wait.js` `budgets`. */
+const catalogs = new Map();
 
 /**
  * The catalog of what is kept in `environment`'s storage: over its

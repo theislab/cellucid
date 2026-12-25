@@ -1,6 +1,6 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 /** The sidebar's view: its scroll, its top, the end of the find field that stands there, and the headers of Session and Coloring & filtering. */
 function sidebarView(page) {
@@ -61,7 +61,7 @@ test('a catalog\'s default sample opens with the exact defaults, the catalog\'s 
   await page.goto(DEFAULT_STARTUP_URL, { waitUntil: 'domcontentloaded' });
 
   await test.step('every start adopts the default of the catalog the address names, with exact UI defaults', async () => {
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(page.locator('#dataset-select')).toHaveValue(
       'dataset:local-demo:current-ui',
@@ -241,6 +241,41 @@ test('a catalog\'s default sample opens with the exact defaults, the catalog\'s 
     expect(Math.max(...frameLumas) - Math.min(...frameLumas)).toBeLessThan(
       0.01,
     );
+    expect(browserErrors).toEqual([]);
+  });
+
+  await test.step('System chosen: the page is as the computer is set, now, as it changes, and at a later visit before anything is drawn', async () => {
+    const shown = () => page.evaluate(() => ({
+      choice: document.getElementById('theme-select').value,
+      theme: document.documentElement.dataset.theme,
+      background: document.documentElement.dataset.viewerBackground,
+      menu: document.getElementById('background-select').value,
+      cleared: Math.round(window._cellucidViewer.getRenderState().bgColor[0] * 255),
+    }));
+    const light = { choice: 'system', theme: 'light', background: 'studio', menu: 'studio', cleared: 236 };
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.locator('#visualization-section > summary').click();
+    await page.locator('#theme-select').selectOption({ label: 'System' });
+    await expect.poll(shown).toEqual(light);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(shown).toMatchObject({ choice: 'system', theme: 'dark', background: 'studio-dark', menu: 'studio-dark' });
+    expect((await shown()).cleared).toBeLessThan(128);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect.poll(shown).toEqual(light);
+
+    // The theme as `<body>` arrives, before which nothing can be drawn.
+    await page.addInitScript(() => {
+      new MutationObserver((records, observer) => {
+        if (document.body === null) return;
+        observer.disconnect();
+        window.__themeAtBody = [document.documentElement.dataset.theme, document.documentElement.dataset.viewerBackground];
+      }).observe(document, { subtree: true, childList: true });
+    });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    expect(await page.evaluate(() => window.__themeAtBody)).toEqual(['dark', 'studio-dark']);
+    await expect(page.locator('#theme-select')).toHaveValue('system');
+    await expect(page.locator('#background-select')).toHaveValue('studio-dark');
     expect(browserErrors).toEqual([]);
   });
 });

@@ -6,7 +6,7 @@
 import path from 'node:path';
 
 import { expect } from './test.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
 import { waitForHistory } from './state-history.mjs';
@@ -29,7 +29,7 @@ export async function openPancreas(page, acceptance, cells) {
   await openSessionSectionsOnLoad(page);
   const catalog = `http://127.0.0.1:${server.address().port}/`;
   await page.goto(`/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=pancreas&acceptance=${acceptance}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(PANCREAS_NAME, { timeout: 120_000 });
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(cells);
   await waitForHistory(page);

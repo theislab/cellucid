@@ -1089,11 +1089,15 @@ export function initFieldSelector(options) {
       interactionOwner.assertCurrent(token);
       // Nothing to read: clearing is chosen.
       if (loadOnly) return token;
-      const cleared = requireFieldInfo(
-        state.clearActiveField(),
-        null,
-        'Clear active field result'
-      );
+      // With no field shown there is nothing to clear: the cells keep the
+      // colors they have, and synthetic cells bring their own.
+      const cleared = state.activeFieldSource === null
+        ? { field: null, pointCount: state.pointCount, centroidInfo: '' }
+        : requireFieldInfo(
+            state.clearActiveField(),
+            null,
+            'Clear active field result'
+          );
       endObsChoice(token);
       renderChoices();
       callbacks.onActiveFieldChanged(cleared);
@@ -1213,6 +1217,7 @@ export function initFieldSelector(options) {
   function pickObsField(field) {
     const pick = { field, token: null, viewId: viewOfChoice(state) };
     obsChoice = pick;
+    geneSelector.forgetEntered();
     renderChoices();
     void dispatchFromControl(
       'color.by',
@@ -1517,6 +1522,7 @@ export function initFieldSelector(options) {
       'colorByGene',
       'destroy',
       'featuresFound',
+      'forgetEntered',
       'initGeneExpressionDropdown',
       'isChoosing',
       'selectGene',

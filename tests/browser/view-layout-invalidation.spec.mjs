@@ -13,7 +13,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 
 const FIXTURE_URL =
@@ -29,7 +29,7 @@ test('switching between two layouts of one dimension rebuilds the view geometry'
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await loadSyntheticDataset(page, { pointCount: POINT_COUNT, pattern: 'atlas' });
 
   // A second layout of the live dimension: the same cells mirrored in x.

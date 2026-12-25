@@ -621,7 +621,7 @@ test('storage that refuses: the client says the browser keeps no data, without t
 
 test('the relay address: the deployed one, or a development override on a development host only', () => {
   assert.equal(relayOriginForPage(undefined), DEFAULT_RELAY_ORIGIN);
-  globalThis.window = { location: { hostname: 'www.cellucid.com', protocol: 'https:' }, __CELLUCID_RELAY_ORIGIN__: 'https://evil.example' };
+  globalThis.window = { location: { hostname: 'app.cellucid.com', protocol: 'https:' }, __CELLUCID_RELAY_ORIGIN__: 'https://evil.example' };
   assert.equal(relayOriginForPage(globalThis.window), DEFAULT_RELAY_ORIGIN);
   globalThis.window = { location: { hostname: 'localhost', protocol: 'http:' }, __CELLUCID_RELAY_ORIGIN__: 'http://localhost:8787' };
   assert.equal(relayOriginForPage(globalThis.window), 'http://localhost:8787');
@@ -639,7 +639,7 @@ test('the page wiring claims the code the page was opened with, pairing the brow
   const storage = memoryStorage();
   const { win, doc } = page();
   win.cellucidConnectFragment = 'WXYZ-2345';
-  win.location = { hostname: 'www.cellucid.com', protocol: 'https:' };
+  win.location = { hostname: 'app.cellucid.com', protocol: 'https:' };
   doc.querySelector = selector => (selector === 'meta[name="cellucid-version"]' ? { getAttribute: () => '0.9.6' } : null);
   globalThis.window = win;
   globalThis.document = doc;

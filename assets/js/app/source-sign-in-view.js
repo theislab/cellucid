@@ -36,6 +36,7 @@ import { getGoogleAuth } from '../data/sources/auth/google.js';
 import { getMicrosoftAuth } from '../data/sources/auth/microsoft.js';
 import { revokeSourceAccess } from '../data/sources/access.js';
 import { renderInfoTip } from './ui/components/info-tips.js';
+import { writeText } from './utils/dom-utils.js';
 
 /** The (i) tip of each account's step. */
 const ACCOUNTS = Object.freeze({
@@ -117,7 +118,7 @@ export function showSourceSignIn({ notifications, onSignedOut = () => {}, docume
     help.hidden = link === null;
     if (link === null) return;
     help.href = link.url;
-    help.textContent = link.label;
+    writeText(help, link.label);
   }
 
   function renderLine(step) {
@@ -128,13 +129,13 @@ export function showSourceSignIn({ notifications, onSignedOut = () => {}, docume
       line.hidden = accounts.length === 0;
       if (accounts.length === 0) return;
       text.textContent = `Signed in to ${accounts.map(account => account.name).join(' and ')}`;
-      button.textContent = 'Sign out';
+      writeText(button, 'Sign out');
       if (tooltip !== null && tooltip.dataset.infoTip !== accounts[0].tip) renderInfoTip(tooltip, accounts[0].tip);
       return;
     }
     line.hidden = false;
     text.textContent = lineText(step);
-    button.textContent = step.action;
+    writeText(button, step.action);
     const tip = ACCOUNTS[step.account]?.tip ?? null;
     if (tooltip !== null && tip !== null && tooltip.dataset.infoTip !== tip) renderInfoTip(tooltip, tip);
   }

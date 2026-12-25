@@ -72,7 +72,7 @@ export const ALSO_CALLED = Object.freeze({
   'method:celltypist': ['annotate cells', 'annotation', 'celltypist', 'automatic annotation'],
   'method:ingest': ['label transfer', 'annotation', 'azimuth', 'project onto a reference', 'atlas'],
   // The panel.
-  '#theme-select': ['dark mode', 'light mode'],
+  '#theme-select': ['dark mode', 'light mode', 'system theme'],
   '#background-select': ['black background', 'white background', 'canvas'],
   '#point-size': ['dot size', 'cell size', 'marker size'],
   '#figure-export-section': ['save picture', 'download image', 'png', 'svg', 'pdf', 'screenshot', 'publication figure'],

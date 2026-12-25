@@ -54,9 +54,10 @@ import { waitForDatasetReady, waitForPageAtRest, whenActionsDone } from './helpe
 import { zipEntryData } from './helpers/anndata-zarr-zip.mjs';
 import { writeServedFixture } from './helpers/served-fixture.mjs';
 import { sampleUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { listenForBrowsers } from './helpers/free-port.mjs';
 import { openRow } from './helpers/compute-workflow.mjs';
 import { answerPickers, pickWithFileItem } from './helpers/local-file-pickers.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
@@ -118,9 +119,9 @@ async function referenceHost(file) {
     if (host.holding) waiting.push(() => answer(request, response));
     else answer(request, response);
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenForBrowsers(server);
   return Object.assign(host, {
-    url: `http://127.0.0.1:${server.address().port}/${path.basename(file)}`,
+    url: `http://127.0.0.1:${port}/${path.basename(file)}`,
     held: () => waiting.length,
     release() {
       host.holding = false;
@@ -267,12 +268,12 @@ test.describe('Pancreas split in two', () => {
       // Open… › File…: the file is kept in My datasets with its handle.
       await answerPickers(page, reference);
       await page.goto('/', { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await pickWithFileItem(page);
     } else {
       // No handle: My datasets lists the file, which the browser reads only once it is picked again.
       await page.goto('/', { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await openCollapsedPanels(page);
       await chooseFiles(page.locator('#user-data-file-input'), { name: reference.name, mimeType: 'application/octet-stream', buffer: readFileSync(halves.reference.file) });
     }
@@ -367,7 +368,7 @@ test.describe('Pancreas mapped onto its sample, two labelings carried', () => {
     const server = await serveDatasets({ held: [SAMPLES.pancreas] });
     try {
       await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=pancreas`, { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await waitForDatasetReady(page, 3_696, { timeout: 120_000 });
       await whenActionsDone(page);
       const row = await openRow(page, 'cell-types');
@@ -420,7 +421,7 @@ test.describe('PBMCs mapped onto the Pancreas sample by its name', () => {
     /** The PBMCs open, and the reference named in the form: its row, once the form says what the run costs. */
     const named = async () => {
       await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=pbmc10k`, { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await waitForDatasetReady(page, PBMC_CELLS, { timeout: 120_000 });
       await whenActionsDone(page);
       const row = await openRow(page, 'cell-types');
@@ -447,9 +448,11 @@ test.describe('PBMCs mapped onto the Pancreas sample by its name', () => {
       const said = again.locator('.compute-status');
       await expect(said).toHaveText(/^2,627\/2,982 genes · /, { timeout: 60_000 });
       await again.getByRole('button', { name: 'About a run of cell types' }).click();
-      await expect(page.getByRole('dialog', { name: 'About a run of cell types' })).toContainText('Component genes held2,627 of 2,982');
+      const about = page.getByRole('dialog', { name: 'About a run of cell types' });
+      await expect(about).toContainText('Component genes held2,627 of 2,982');
       await look(page, testInfo, 'ingest-genes-held', 'cell-types', { with: '.info-tooltip:not([hidden])' });
       await page.keyboard.press('Escape');
+      await expect(about).toBeHidden();
       const { outcome, refused } = await dispatch(page, 'compute.ingest', { reference: 'pancreas', weigh: 'membership' });
       expect(refused).toBeUndefined();
       expect(outcome).toMatchObject({ cells: PBMC_CELLS, references: 3_696, basis_genes: 2_982, shared: 2_627, left_out: 355, named_twice: 4 });

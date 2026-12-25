@@ -92,8 +92,6 @@ async function startServer(environment = {}) {
     child.once('exit', code => {
       reject(new Error(`server exited with ${code}: ${stderr.join('')}`));
     });
-    setTimeout(() => reject(new Error('server never announced a port')), 20_000)
-      .unref();
   });
   await listening;
   return { child, port, samplePort, stderr };

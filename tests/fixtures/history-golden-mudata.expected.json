@@ -1,6 +1,6 @@
 {
   "about": "What reading and applying history-golden-mudata.cellucid-session must give (scripts/generate-history-golden.mjs).",
-  "sha256": "875c19c71fe131f2ea34d8a5c78c0995fe5a0b3c8d0d9df86b56c35f44e30480",
+  "sha256": "78512c549216f25e3e3564a4c6eed2aebaf231557f92ae9162e8fc2a7e7838cb",
   "dataset": {
     "id": "history_golden_mudata",
     "name": "History golden MuData",
@@ -52221,7 +52221,7 @@
     "created_at": "2026-11-04T12:00:00.000Z",
     "app": {
       "version": "0.9.6",
-      "catalog": "9e6547b1183c36bcf76dcd9f43b4f139bb3071d08d6f33e7685a7fc5f2d7a8cf"
+      "catalog": "af23a6cff916062cd366912aa6f49f9b1286d1bd2088a5697e061aee56880868"
     },
     "scope": {
       "histories": [

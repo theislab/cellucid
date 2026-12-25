@@ -60,7 +60,7 @@ test('the shown analysis lets go of a page of its own that a cleared highlight e
     Object.assign(shown, {
       dataLayer, _chosenPages: chosen, _highlightGate: null, offersPages: () => true,
       _currentConfig: { dataSource: { type: 'gene_expression', variable: 'Gcg' }, plotType: 'violinplot', plotOptions: {} },
-      _pageSelector: { getSelectedPages: () => offered, updateCounts() {} },
+      _pageSelector: { getSelectedPages: () => offered, refresh() {} },
       _renderControls: () => { offered = shown.getSelectedPages(); drawn.push(offered); }, _scheduleUpdate: () => {},
     });
     offered = shown.getSelectedPages();

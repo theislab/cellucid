@@ -273,9 +273,10 @@ export function planPageChrome(chrome, root = globalThis.document) {
  * The stored preference also has a third state, `auto`, that a checkbox cannot
  * express.
  *
- * The app theme (`#theme-select`) is part of how a shared session looks and is
- * restored like any other control: its `change` reaches the ThemeManager, which
- * shows and stores it exactly as a choice made by hand.
+ * The app theme (`#theme-select`) is part of how a shared session looks: its
+ * choice is recorded and handed back to its owner as a preference
+ * (`holdsPreference`), which shows it on this page and leaves the choice this
+ * browser keeps for the next visit.
  */
 const DEVICE_PREFERENCE_CONTROL_IDS = new Set(['hp-antialias']);
 
@@ -383,7 +384,8 @@ function buildCurrentInventory(sidebar, domains = null) {
  * view's dimension, the cells, the machine) is then no change of the setting,
  * and a state is shown by what the default means where it is opened: what the
  * page chose is never recorded as a person's choice. A switch's preference is
- * `on`, `off` or that word. The other is a count
+ * `on`, `off` or that word. Another is the theme's: the choice (`system`),
+ * while the page shows the theme it means here. The third is a count
  * whose slider's range follows data that may not be read when a session is
  * restored (the edge-count slider's, a graph's visible edges), so a range not
  * known yet never refuses the session. The session records the preference;

@@ -2188,11 +2188,12 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
       const fractions = await priceIn(Number.MAX_SAFE_INTEGER, priceOfPlans, entries, counts);
       assert.ok(fractions.residentBytes > 5 * entries && fractions.peakBytes === roomy.peakBytes, `${Object.keys(counts)}: ${fractions.residentBytes} bytes said of ${entries} entries that are fractions, in the room of ${roomy.peakBytes} whole counts are given`);
     }
-    // Each worker's kernels run on a memory of its own: as many workers as a page may have those.
+    // Handed over, each worker's kernels run on a memory of its own: as many workers as a page may have those. On
+    // shared memory the gang has one.
     const machine = heldMachine();
     holdMachine({ ...machine, cores: 256 });
     getWorkerPool().terminate();
-    assert.equal((await priceIn(Number.MAX_SAFE_INTEGER)).workers, (2 * MEMORIES_A_PAGE) / 3);
+    assert.equal((await priceIn(Number.MAX_SAFE_INTEGER)).workers, isolated ? 254 : (2 * MEMORIES_A_PAGE) / 3);
     holdMachine(machine);
     getWorkerPool().terminate();
     // What it is given is room for the most they can take, which the page may use and no more: the peak says so.
@@ -2312,13 +2313,13 @@ test('a run whose second part is sized by what its first finds is priced as a ce
   const asked = await resolver.runPlans(methodOf('scrublet'), { ...methodOf('scrublet').options.defaults(), batch_key: 'cell_type' }, { pricing: true });
   /** The run on `n` of the dataset's cells, each sample its share of them, as the result `id` (the asked one's: undefined). */
   const plansOf = (n, id = undefined) => asked.map(plan => {
-    const entries = Math.round((5 * SLOT_ENTRIES * n) / cells);
+    const [entries, everyEntries] = [Math.round((5 * SLOT_ENTRIES * n) / cells), 5 * SLOT_ENTRIES];
     return {
       ...plan,
       ...(id === undefined ? {} : { id }),
       scope: { ...plan.scope, n, datasetCells: cells },
       shape: { ...plan.shape, cells: n, labelings: { samples: { ...plan.shape.labelings.samples, categories: samples } }, sized: { cells: new Array(samples).fill(n / samples) }, expression: { ...plan.shape.expression, genes, selected: genes, entries } },
-      facts: withEvenMajors({ ...plan.facts, rows: n, storedRows: n, entries, storedEntries: entries, entriesExact: false, geneCount: genes, selected: genes }),
+      facts: withEvenMajors({ ...plan.facts, rows: n, storedRows: n, entries, storedEntries: entries, entriesExact: false, geneCount: genes, selected: genes }, { rows: cells, entries: everyEntries }),
     };
   });
   const plans = plansOf(cells);

@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { openZarrFolder } from './helpers/dataset-drop.mjs';
 import { APP_ORIGIN, appUrl, sampleUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
@@ -122,7 +122,7 @@ test('a cross-origin dataset catalog renders the same dataset', async ({
   url.searchParams.set('sampleCatalog', CROSS_ORIGIN_DEMO_CATALOG);
   url.searchParams.set('dataset', dataset.id);
   await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
 
   await expectRenderedDataset(page, dataset);
@@ -139,7 +139,7 @@ test('the sample-dataset selector switches between datasets', async ({
   url.searchParams.set('sampleCatalog', SAME_ORIGIN_DEMO_CATALOG);
   url.searchParams.set('dataset', first.id);
   await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectRenderedDataset(page, first);
 
@@ -178,7 +178,7 @@ for (const form of ['forms-h5ad', 'forms-zarr-zip', 'forms-zarr']) {
     url.searchParams.set('sampleCatalog', FORMS_CATALOG);
     url.searchParams.set('dataset', form);
     await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     // The trajectory dataset under each form's own id and name.
     await expectRenderedDataset(page, {
@@ -199,7 +199,7 @@ test('a Zarr store folder chosen in the browser renders without a server', async
 }) => {
   const errors = observeProductErrors(page);
   await page.goto(localCatalogUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectRenderedDataset(page, DEMO_DATASETS[1]);
 
@@ -219,7 +219,7 @@ test('a Zarr store folder chosen in the browser renders without a server', async
 test('a direct .h5ad file chosen in the browser renders', async ({ page }) => {
   const errors = observeProductErrors(page);
   await page.goto(localCatalogUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectRenderedDataset(page, DEMO_DATASETS[1]);
 
@@ -249,7 +249,7 @@ test('a portable Zarr ZIP archive chosen in the browser renders', async ({
 }) => {
   const errors = observeProductErrors(page);
   await page.goto(localCatalogUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectRenderedDataset(page, DEMO_DATASETS[1]);
 

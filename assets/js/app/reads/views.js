@@ -36,6 +36,7 @@ import { openViewIds, resolveViewName, viewLabelOf, viewNameOf } from '../action
 import { CENTROID_LABEL_PX } from '../../rendering/centroid-labels.js';
 import { LABEL_LINE_WIDTH } from '../../utils/label-places.js';
 import { runAfterNextFrame } from '../../rendering/frame-phases.js';
+import { pageDrawsFrames, yieldToFrame } from '../../utils/next-frame.js';
 import { prefersReducedMotion } from '../../utils/reduced-motion.js';
 import { pngSidesOf } from '../exports/figure/png-metadata.js';
 import { devicePxOf, figureSizeText, formatMm, mmOfFigurePx } from '../exports/figure/figure-size.js';
@@ -288,8 +289,19 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, g
     if (canvas === null || !(canvas.getBoundingClientRect().width > 0) || !(canvas.width > 0)) {
       throw new ActionRefused('The viewer draws nothing on screen now; take the picture with source "figure".', { code: 'viewer-draws-nothing' });
     }
+    // The page draws no frame while it is hidden or out of sight, so there is no picture of the screen to wait for.
     const nextFrame = async () => {
-      await new Promise(resolve => runAfterNextFrame(resolve));
+      let drawn = false;
+      const framed = new Promise(resolve => { runAfterNextFrame(() => { drawn = true; resolve(undefined); }); });
+      while (!drawn) {
+        if (!pageDrawsFrames()) {
+          throw new ActionRefused(
+            'The viewer is out of sight now (its tab is behind another, or a notebook is scrolled past it), so the browser draws nothing of it. Take the picture with source "figure", which needs no screen.',
+            { code: 'viewer-draws-nothing' },
+          );
+        }
+        await Promise.race([framed, yieldToFrame()]);
+      }
       signal?.throwIfAborted?.();
     };
     // A frame drawn into a target the GPU refused is blank. The viewer finds that out in a later frame
@@ -299,6 +311,8 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, g
     do {
       begun = await takeViewsWhole(viewsChangesBegun, signal);
       await nextFrame();
+      // A backdrop or a vector field just chosen is on screen once the frames that bring it are drawn.
+      while (viewer.getArrivingIn(viewId) !== null) await nextFrame();
       if (unchecked()) {
         while (unchecked()) await nextFrame();
         await nextFrame();

@@ -28,21 +28,34 @@
  *
  * What is run when (`CONTRIBUTING.md`): the two sets after a change; `npm
  * test` and every spec in Chromium when a piece of work is complete; every
- * spec in the three engines before `main` is pushed, where CI runs them too.
+ * spec in the three engines before `main` is pushed.
  *
- * A third set is no shorter: the tests that compare a time with a price or a
+ * Four more sets are the test workflow's, for the systems no Linux machine
+ * stands in for: what only macOS and Windows can answer, with the reason of
+ * each spec (`scripts/lib/system-specs.mjs`). A push asks `mac` and `windows`
+ * there, the smoke specs among them; the nightly `mac-night` and
+ * `windows-night`, which hold for each engine what that push did not ask.
+ *
+ * One more is that workflow's too, and named by a rule, not a list
+ * (`PACKAGES_SET`): the specs that need the real Python and R packages or a
+ * published sample, run where all of it is installed.
+ *
+ * A last set is no shorter: the tests that compare a time with a price or a
  * budget. They declare `BROWSER_ALONE_TAG` and are in no other run, CI's
  * included, since a time taken beside other work measures that work too;
  * `CELLUCID_BROWSER_SET=alone` runs them, one engine a run, on a machine
  * that runs nothing else.
  *
  * `scripts/run-web-tests.mjs --core` and `playwright.config.mjs`
- * (`CELLUCID_BROWSER_SET=smoke` or `alone`) read these lists, and
- * `tests/test-suites-contract.test.mjs` holds them to the tree.
+ * (`CELLUCID_BROWSER_SET`: `browserSetsOf`) read
+ * these lists, and `tests/test-suites-contract.test.mjs` holds them to the tree.
  */
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { packageSpecs } from './lib/package-specs.mjs';
+import { specsOf } from './lib/system-specs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -218,18 +231,75 @@ export const BROWSER_ALONE_TAG = '@alone';
 /**
  * The tag a browser test declares when it opens Suo at full size
  * (`tests/browser/helpers/suo-sample.mjs`, whose opener fails a test without
- * it): CI's viewer job runs those tests in its part `suo` (`--grep`) and
- * every other in one of its two halves (`--grep-invert`).
+ * it): CI's `viewers` job runs those tests in parts of their own (`--grep`),
+ * and the set `PACKAGES_SET` leaves them out.
  */
 export const SUO_TAG = '@suo';
+
+/**
+ * The set (`CELLUCID_BROWSER_SET`) of the specs that need the real packages or
+ * a published sample (`scripts/lib/package-specs.mjs`), without the tests on
+ * Suo (`SUO_TAG`).
+ */
+export const PACKAGES_SET = 'packages';
 
 /** Every core contract test file, as an absolute path, in the order of the list. */
 export function coreTestFiles() {
   return CORE_CONTRACT_TESTS.flatMap(({ files }) => files.map(name => path.join(ROOT, 'tests', `${name}.test.mjs`)));
 }
 
-/** The smoke specs of one engine, as the patterns a Playwright project's `testMatch` takes. */
-export function smokeSpecs(engine) {
+/** A spec's name as the pattern a Playwright project's `testMatch` takes. */
+const patternOf = name => `**/${name}.spec.mjs`;
+
+/** The smoke specs of one engine, by name. */
+export function smokeNames(engine) {
   if (!BROWSER_ENGINES.includes(engine)) throw Object.assign(new RangeError(`"${engine}" is not an engine of the browser specs`), { code: 'browser-engine-unknown' });
-  return [...BROWSER_SMOKE.every, ...BROWSER_SMOKE[engine]].map(name => `**/${name}.spec.mjs`);
+  return [...BROWSER_SMOKE.every, ...BROWSER_SMOKE[engine]];
+}
+
+/** The smoke specs of one engine, as patterns. */
+export const smokeSpecs = engine => smokeNames(engine).map(patternOf);
+
+/** The sets made of what a system decides (`scripts/lib/system-specs.mjs`): the system, and when it is asked. */
+const SYSTEM_SETS = Object.freeze({
+  mac: ['macOS', 'push'],
+  'mac-night': ['macOS', 'night'],
+  windows: ['Windows', 'push'],
+  'windows-night': ['Windows', 'night'],
+});
+
+/** The sets of `CELLUCID_BROWSER_SET` that hold whole spec files: the smoke specs, those a system is asked, and those that need the packages. */
+export const BROWSER_FILE_SETS = Object.freeze(['smoke', ...Object.keys(SYSTEM_SETS), PACKAGES_SET]);
+
+/** The sets that choose tests by a tag, and so go with no other set. */
+const BY_TAG = Object.freeze([PACKAGES_SET, 'alone']);
+
+/** Every set `CELLUCID_BROWSER_SET` names: those, and the tests tagged `BROWSER_ALONE_TAG`. */
+const BROWSER_SETS = Object.freeze([...BROWSER_FILE_SETS, 'alone']);
+
+/**
+ * The sets a value of `CELLUCID_BROWSER_SET` names, joined by `+`: the nightly
+ * asks `mac+mac-night` of a commit no push has asked.
+ *
+ * @param {string} value - Empty: none, which is every spec
+ * @returns {string[]}
+ */
+export function browserSetsOf(value) {
+  const names = value === '' ? [] : value.split('+');
+  const stray = names.find((name, at) => !BROWSER_SETS.includes(name) || names.indexOf(name) !== at || (names.length > 1 && BY_TAG.includes(name)));
+  if (stray !== undefined) {
+    throw Object.assign(new RangeError(`CELLUCID_BROWSER_SET is unset or names sets, joined by "+": ${BROWSER_SETS.join(', ')} (${BY_TAG.join(' and ')} by themselves). Not "${value}".`), { code: 'browser-set-unknown' });
+  }
+  return names;
+}
+
+/** The specs of the sets of `BROWSER_FILE_SETS` that `value` names, in one engine, as the patterns a Playwright project's `testMatch` takes. */
+export function specsOfSet(value, engine) {
+  const smoke = smokeSpecs(engine);
+  const patterns = browserSetsOf(value).flatMap(set => {
+    if (set === PACKAGES_SET) return packageSpecs().map(file => `**/${path.posix.basename(file)}`);
+    if (set === 'smoke') return smoke;
+    return specsOf(...SYSTEM_SETS[set], engine, smokeNames(engine)).map(patternOf);
+  });
+  return [...new Set(patterns)];
 }

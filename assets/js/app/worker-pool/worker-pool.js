@@ -88,6 +88,9 @@ import { KERNEL_PASS, KERNEL_RUN } from './task-types.js';
  */
 const POOL_ERRORS = Object.freeze({ KernelRefusal: record => new KernelRefusal(String(record.code), record.facts ?? {}) });
 
+/** How many words of a run's control block `unanswered` says: where its members meet, which of them have come. */
+const CONTROL_WORDS_SAID = 8;
+
 const POOL_OPTION_KEYS = new Set(['poolSize']);
 
 /**
@@ -1368,7 +1371,7 @@ export class WorkerPool {
     return new Promise((resolve, reject) => {
       const requestId = this._generateRequestId();
       gang.runs.set(slot, { control: start.control ?? null, member: start.member });
-      this.pendingRequests.set(requestId, { gang, workerIndex: slot, onEvent, task: { resolve, reject }, graceTimer: undefined });
+      this.pendingRequests.set(requestId, { gang, workerIndex: slot, onEvent, task: { resolve, reject, startedAt: performance.now() }, graceTimer: undefined });
       this._noteLent(slot);
       try {
         this.workers[slot].postMessage({ type: KERNEL_RUN, payload: start, requestId }, transfer);
@@ -1445,6 +1448,25 @@ export class WorkerPool {
         }])
       )
     };
+  }
+
+  /**
+   * What the workers have been sent and have not answered, in the order it
+   * was sent: which worker, for how long, and the task's type, or of a
+   * member of a gang its place in it and, on shared memory, the first words
+   * of the run's control block (`numerics/engine/control.js`), which say how
+   * far its members are. For whoever looks into a run that does not end.
+   *
+   * @returns {Array<{worker: number, forMs: number, type: string, member?: number, control?: number[]|null}>}
+   */
+  unanswered() {
+    const now = performance.now();
+    return [...this.pendingRequests.values()].map(({ gang, workerIndex, type, task }) => {
+      const sent = { worker: workerIndex, forMs: Math.round(now - task.startedAt), type: type ?? KERNEL_RUN };
+      if (gang === undefined) return sent;
+      const { member, control } = gang.runs.get(workerIndex);
+      return { ...sent, member, control: control === null ? null : Array.from(new Int32Array(control, 0, CONTROL_WORDS_SAID)) };
+    });
   }
 
   terminate() {

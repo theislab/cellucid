@@ -87,8 +87,7 @@
 /* =========================================================================
    Dialog chrome
    One header band, title and close glyph for every dialog and for the
-   expanded analysis view. The title reads like a sidebar panel title. The
-   start's window is the one exception: its header is the logo.
+   expanded analysis view. The title reads like a sidebar panel title.
    ========================================================================= */
 
 .app-dialog-header,
@@ -1029,7 +1028,7 @@
 }
 
 /* A dialog drawn as a layer over the whole screen with its own card centered
-   in it (the start's window, the community annotation dialogs): a press on the
+   in it (the community annotation dialogs): a press on the
    layer around the card is a press on the backdrop, and what is kept above
    dialogs (the notification cards) stands beside the card. */
 .dialog-layer {

@@ -103,6 +103,29 @@ test('an older run\'s failure is not published', async () => {
   assert.deepEqual(ui.renders, ['newer']);
 });
 
+test('a run that still waits for names leaves the one before it in place: its failure is said', async () => {
+  const older = deferred();
+  const newer = deferred();
+  const names = deferred();
+  const { ui } = createHarness([older, newer]);
+  const olderRun = runForm(ui);
+  await turn();
+  const olderJob = ui._shownJob;
+  let naming = { key: 'size', read: names.promise };
+  ui._optionsForm = { naming: () => naming, refused: () => null };
+  const newerRun = runForm(ui);
+  await turn();
+  older.reject(new Error('older failure'));
+  await olderRun;
+  assert.equal(olderJob.state, 'failed', 'nothing had taken its place');
+  naming = null;
+  names.resolve();
+  newer.resolve({ data: { owner: 'newer' } });
+  await newerRun;
+  assert.deepEqual(ui.renders, ['newer']);
+  assert.equal(ui.isLoading(), false);
+});
+
 test('an invalidated render is never adopted as the result', async () => {
   const run = deferred();
   const renderStarted = deferred();

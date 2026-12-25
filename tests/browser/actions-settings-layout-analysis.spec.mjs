@@ -21,8 +21,9 @@ import { expect, test } from './helpers/test.mjs';
 import { applyUndoRedo, recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
@@ -83,7 +84,7 @@ function observeProductErrors(page) {
 async function openFixture(page) {
   await serveDataset(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, CELLS);
   await waitForPageAtRest(page);
@@ -177,7 +178,7 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     expect(summary.embeddings.every(embedding => typeof embedding.key === 'string')).toBe(true);
     // A field's categories are known once it is read: cell_type is read as the
     // dataset opens colored by it (`first-coloring.js`).
-    const byKey = list => [...list.fields].sort((a, b) => a.key.localeCompare(b.key));
+    const byKey = list => [...list.fields].sort((a, b) => a.key.localeCompare(b.key, 'en'));
     const listed = await read(page, 'fields.list');
     expect(byKey(listed)).toEqual([
       { key: 'cell_type', kind: 'categorical', categories: 3, user_defined: false },
@@ -466,15 +467,52 @@ test('sections float, move, dock and open, the sidebar hides and the theme chang
   // The section as its header names it (`sectionStepName`).
   expect((await dispatch(page, 'layout.section.open', { section: 'Compare views', open: false })).outcome).toEqual({ panel: 'Compare views' });
   await expect(page.locator('#compare-views-section')).not.toHaveAttribute('open', '');
+  // One under a row a person presses is closed, the sidebar scrolled to its end: the row stays under the pointer until
+  // its click, and opens.
+  const row = page.locator('#page-analysis-section button.disclosure-header').last();
+  await dispatch(page, 'layout.section.open', { section: 'shortcuts-section', open: true });
+  await expect(page.locator('#shortcuts-section')).toHaveAttribute('open', '');
+  await row.evaluate(element => {
+    const sidebar = element.closest('.sidebar-scroll');
+    sidebar.scrollTop = sidebar.scrollHeight;
+  });
+  // What the press writes on the box of the panels, or on one around it: for that an engine lays out every panel.
+  await page.locator('.sidebar-scroll > .accordion').evaluate(panels => {
+    const written = window.__writtenAroundPanels = [];
+    const watch = new MutationObserver(records => written.push(...records.map(({ target, attributeName }) => `${target.id || target.className || target.tagName}: ${attributeName}`)));
+    for (let box = panels; box !== null; box = box.parentElement) watch.observe(box, { attributes: true, attributeFilter: ['style', 'class'] });
+  });
+  await pressAcross(page, row, async () => {
+    await dispatch(page, 'layout.section.open', { section: 'shortcuts-section', open: false });
+    await expect(page.locator('#shortcuts-section')).not.toHaveAttribute('open', '');
+  });
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  // The room kept for the press is gone with it.
+  await expect.poll(() => page.locator('.sidebar-room').evaluate(element => element.style.height)).toBe('');
+  expect(await page.evaluate(() => window.__writtenAroundPanels)).toEqual([]);
   expect((await dispatch(page, 'layout.theme.set', { theme: 'dark' })).outcome).toEqual({ theme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('#theme-select')).toHaveValue('dark');
   expect((await dispatch(page, 'layout.sidebar.show', { shown: false })).outcome).toEqual({ shown: false });
   await expect(page.locator('#sidebar')).toHaveClass(/hidden/);
   const layout = await read(page, 'layout.get');
-  expect(layout.theme).toBe('dark');
+  expect(layout).toMatchObject({ theme: 'dark', theme_shown: 'dark' });
   expect(layout.sidebar.shown).toBe(false);
   expect((await dispatch(page, 'layout.sidebar.show', { shown: true })).outcome).toEqual({ shown: true });
+
+  // System: the page is as the computer is set, and stays so as it changes, which is no step. An action
+  // shows its theme on this page; the browser keeps no choice of it.
+  await page.emulateMedia({ colorScheme: 'light' });
+  expect((await dispatch(page, 'layout.theme.set', { theme: 'system' })).outcome).toEqual({ theme: 'system' });
+  await expect(page.locator('#theme-select')).toHaveValue('system');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  const stepsOfSystem = (await steps(page)).length;
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('html')).toHaveAttribute('data-viewer-background', 'studio-dark');
+  expect(await read(page, 'layout.get')).toMatchObject({ theme: 'system', theme_shown: 'dark' });
+  expect((await steps(page)).length).toBe(stepsOfSystem);
+  expect(await page.evaluate(() => localStorage.getItem('cellucid_theme'))).toBeNull();
 
   // By hand: the undock button and the theme select are steps of the same actions.
   const recordedBefore = (await steps(page)).length;
@@ -684,8 +722,9 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
   const grouped = detailed.locator('.js-plotly-plot').filter({ visible: true });
   await expect.poll(() => grouped.evaluateAll(plots => plots.flatMap(plot => (plot.data ?? []).map(trace => trace.name)))).toEqual(['T cell', 'B cell', 'Monocyte']);
   await expect(grouped.locator('.legend')).toHaveCount(0);
-  expect(await grouped.evaluate(plot => {
-    const axes = plot.querySelector('.gridlayer').getBoundingClientRect();
+  // The plot holds its data before its boxes are drawn.
+  await expect.poll(() => grouped.evaluate(plot => {
+    const axes = plot.querySelector('.gridlayer')?.getBoundingClientRect();
     return [...plot.querySelectorAll('.boxlayer .trace path.box')].map(box => {
       const at = box.getBoundingClientRect();
       return at.width > 0 && at.left >= axes.left - 1 && at.right <= axes.right + 1;
@@ -703,12 +742,13 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
   const rowsOf = name => expanded.getByRole('table', { name, exact: true }).locator('tr').evaluateAll(rows => rows.map(row => [...row.children].map(cell => cell.textContent)));
   await expect(expanded.getByRole('table', { name: 'Test inside each group', exact: true })).toBeVisible();
   // Ten cells a part, every one of the first, the reference, below every one of the second: r is 1, and p 2 in the 184,756 ways to deal them.
-  expect(await rowsOf('Test inside each group')).toEqual([
+  await expect.poll(() => rowsOf('Test inside each group')).toEqual([
     ['Group', 'Effect', 'Adj. p', 'p'], ...TYPES.map(type => [type, '1.000', '1.1e-5 ***', '1.1e-5']),
   ]);
-  const statistics = await rowsOf('Statistics of each group');
-  expect(statistics[0]).toEqual(['cell_type', 'half', 'Cells', 'Mean', 'Median', 'Min', 'Max', 'Pop. SD']);
-  expect(statistics.slice(1).map(row => row.slice(0, 3))).toEqual(TYPES.flatMap(type => ['early', 'late'].map(half => [type, half, '10'])));
+  await expect.poll(async () => (await rowsOf('Statistics of each group')).map((row, index) => (index === 0 ? row : row.slice(0, 3)))).toEqual([
+    ['cell_type', 'half', 'Cells', 'Mean', 'Median', 'Min', 'Max', 'Pop. SD'],
+    ...TYPES.flatMap(type => ['early', 'late'].map(half => [type, half, '10'])),
+  ]);
   await page.keyboard.press('Escape');
   await expect(expanded).toHaveCount(0);
 

@@ -29,7 +29,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { pressWithoutFocus } from './helpers/press-without-focus.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { rowsOf } from '../../assets/js/app/analysis/options/analysis-rows.js';
 import { ACCORDION_SECTIONS } from '../../assets/js/app/compute/rows.js';
 
@@ -53,7 +53,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );

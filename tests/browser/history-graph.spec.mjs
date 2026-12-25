@@ -22,6 +22,7 @@ import { expect, test } from './helpers/test.mjs';
 import { observeProductErrors } from './helpers/history-hunt.mjs';
 import { openHistoryScenes, showHistoryScene } from './helpers/history-scenes.mjs';
 import { nextFrames, pressAcross } from './helpers/press-across.mjs';
+import { stands } from './helpers/standing-presses.mjs';
 
 async function openWith(page, scene) {
   await openHistoryScenes(page);
@@ -281,6 +282,7 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
       await menuBy(page, await more.boundingBox());
       // Filter in the search box.
       await page.keyboard.press('Escape');
+      await expect(page.locator('#history-branches')).toBeHidden();
       await page.locator('#history-search-btn').click();
       const filter = page.locator('#history-filter-btn');
       await filter.click();
@@ -702,8 +704,10 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await expect(row(page, 'QC')).toHaveAttribute('aria-label', /^Group “QC”, 1 step/);
     // A step on another branch than the group's is not offered.
     await row(page, 'Colored by cell_type').click({ button: 'right' });
+    await expect(page.locator('.popup-menu')).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /^Add to group/ })).toHaveCount(0);
     await page.keyboard.press('Escape');
+    await expect(page.locator('.popup-menu')).toHaveCount(0);
   });
 
   await test.step('the keys and chrome: Discard with “Don’t ask again”, settings, F2, Delete, [ ], Alt+↑/↓, the map\'s row rule', async () => {
@@ -754,8 +758,10 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     // F2 renames a branch; Delete asks before deleting a step.
     await row(page, 'Main').focus();
     await page.keyboard.press('F2');
+    await expect(page.locator('.confirm-dialog')).toBeVisible();
     await expect(page.locator('.confirm-dialog h2')).toHaveText('Rename “Main”');
     await page.keyboard.press('Escape');
+    await expect(page.locator('dialog.confirm-dialog')).toHaveCount(0);
     await row(page, 'Kept a view').focus();
     await page.keyboard.press('Delete');
     await expect(page.locator('.confirm-dialog h2')).toHaveText('Delete step 5 (“Kept a view”)?');
@@ -865,19 +871,49 @@ async function menuBy(page, anchor) {
 test.describe('on a touch screen', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test('a double tap shows the step once; a single tap only selects', async ({ page }) => {
+  test('a double tap shows the step once; a single tap only selects, and has the row\'s buttons shown', async ({ page }) => {
     const errors = observeProductErrors(page);
     await openWith(page, 'forkedAtTip');
     const target = row(page, 'Colored by cell_type');
     await target.locator('.hg-label').tap();
     await expect(target).toHaveAttribute('aria-selected', 'true');
     expect(await head(page)).toBe('s6');
-    const jumpsBefore = await page.evaluate(() => globalThis.__fakeHistory.acted.filter(type => type === 'history.jump').length);
-    await target.locator('.hg-label').tap();
-    await target.locator('.hg-label').tap();
+    const jumps = () => page.evaluate(() => globalThis.__fakeHistory.acted.filter(type => type === 'history.jump').length);
+    const jumpsBefore = await jumps();
+    // Two taps at one place, as a finger makes them: a `tap()` waits for two frames before each, and slow ones would make them two single taps.
+    await stands(target);
+    const label = await target.locator('.hg-label').boundingBox();
+    for (let taps = 0; taps < 2; taps += 1) await page.touchscreen.tap(label.x + label.width / 2, label.y + label.height / 2);
     await expect.poll(() => head(page)).toBe('s1');
     // The dblclick a browser may send for the same taps (dispatched with them) is not a second show.
-    expect(await page.evaluate(() => globalThis.__fakeHistory.acted.filter(type => type === 'history.jump').length) - jumpsBefore).toBe(1);
+    expect(await jumps() - jumpsBefore).toBe(1);
+    // On a busy page too the taps, and the dblclick a browser may send with them, are judged by when they were made, not by when the page hears of them.
+    const tapTwice = (label, { sendsDblclick }) => row(page, label).locator('.hg-label').evaluate((element, withDblclick) => {
+      const busy = () => { for (const until = performance.now() + 600; performance.now() < until;); };
+      const [first, second] = [0, 1].map(() => new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
+      const both = new MouseEvent('dblclick', { bubbles: true, cancelable: true });
+      element.dispatchEvent(first);
+      busy();
+      element.dispatchEvent(second);
+      if (!withDblclick) return;
+      busy();
+      element.dispatchEvent(both);
+    }, sendsDblclick);
+    await tapTwice('Opened', { sendsDblclick: false });
+    await expect.poll(() => head(page)).toBe('s0');
+    await tapTwice('Colored by cell_type', { sendsDblclick: true });
+    await expect.poll(() => head(page)).toBe('s1');
+    // Another step is shown last: whatever that dblclick asked for was asked for before it.
+    await row(page, 'Opened').locator('.hg-label').dblclick();
+    await expect.poll(() => head(page)).toBe('s0');
+    expect(await jumps() - jumpsBefore).toBe(4);
+    // A row's buttons, which a mouse finds by pointing at it, are there on the row tapped, for the next tap.
+    const other = row(page, 'Colored by cell_type');
+    const details = other.locator('.hg-tools').getByRole('button', { name: /^Details/ });
+    await expect(details).toBeHidden();
+    await other.locator('.hg-label').tap();
+    await details.tap();
+    await expect(other.locator('.hg-details')).toBeVisible();
     expect(errors).toEqual([]);
   });
 });

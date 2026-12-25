@@ -23,7 +23,10 @@
  * (`sources/access.js`) is what holds that: a read of what is not kept asks
  * for its address, which first makes the check. The same version: the read
  * goes on, at the address the check answered. No answer: the read fails at
- * once, saying that only a part is held. Another version: no byte of it is
+ * once, saying what is held: a part, nothing, or that the storage does not
+ * say (asked then, never remembered from the opening). A read whose bytes
+ * the storage may still have waits for both, and goes on with the first that
+ * answers (`confirmation`). Another version: no byte of it is
  * read into the dataset shown, which stays as it is until the person opens
  * the new one. So a copy is never of two versions, and what is computed on
  * it, kept and saved is of the version it says.
@@ -52,7 +55,7 @@ import { realmHosts } from '../formats/io/hosts.js';
 import { persistsAcrossVisits } from '../formats/io/identity.js';
 import { publicLink } from '../formats/io/link-credentials.js';
 import { ResponseClock } from '../formats/io/link.js';
-import { cancel, isCancellation, onAbort, throwIfAborted } from '../utils/abort.js';
+import { abortReason, cancel, isCancellation, onAbort, throwIfAborted } from '../utils/abort.js';
 import { createListenerSet } from '../utils/listener-set.js';
 
 /** Refusals of a host nothing was heard from, by their rule (`sources/remote-file.js` `hostRefusal`, `link-source.js`). */
@@ -121,6 +124,9 @@ class CopyGone extends Error {
   }
 }
 
+/** Said where the storage gave no answer to whether a copy is kept (`utils/storage-wait.js`). */
+export const COPY_UNREAD = 'This browser\'s storage gives no answer yet: a copy kept here can be looked for once it does. If that lasts, restart the browser.';
+
 /**
  * @template T
  * @typedef {{answer: Promise<T>, going: AbortController}} Asking - A question under way, which `going` stops
@@ -132,9 +138,9 @@ class CopyGone extends Error {
  *
  * @template T
  * @param {{ask: (signal: AbortSignal) => Promise<T>, unheard?: (answer: T) => boolean,
- *   copy: (request: {why: NoAnswer, asking: Asking<T>|null}) => Promise<T|null>}} question
+ *   copy: (request: {why: NoAnswer, asking: Asking<T>|null}) => Promise<T|null|undefined>}} question
  *   `unheard`: whether an answer is one its asker made without the host's; `copy`: opens the copy kept (null:
- *   none), which owns the question from then on: `asking`, still under way (null: it ended)
+ *   none; undefined: the storage does not say), which owns the question from then on: `asking`, still under way (null: it ended)
  * @param {{signal?: AbortSignal|null}} [options]
  * @returns {Promise<{value: T, copy: boolean}>}
  */
@@ -144,16 +150,19 @@ export async function askOrCopy({ ask, copy, unheard = () => false }, { signal =
   const letGo = onAbort(signal, () => going.abort(signal?.reason));
   const asking = ask(going.signal);
   const outcome = asking.then(value => ({ value, error: null }), error => ({ value: null, error }));
-  /** @type {CopyGone|null} */
-  let gone = null;
+  /** Why no copy opened, for the person: null where none was ever kept. @type {string|null} */
+  let without = null;
   const opened = async (why, still) => {
+    without = null;
     try {
-      return await copy({ why, asking: still });
+      const value = await copy({ why, asking: still });
+      if (value) return value;
+      if (value === undefined) without = COPY_UNREAD;
     } catch (error) {
       if (!(error instanceof CopyGone)) throw error;
-      gone = error;
-      return null;
+      without = error.message;
     }
+    return null;
   };
   try {
     if (await silentWhile(outcome)) {
@@ -177,7 +186,7 @@ export async function askOrCopy({ ask, copy, unheard = () => false }, { signal =
     }
     // What the answer still asks for beside it stops with the opening (`signal`).
     if (error === null) return { value, copy: false };
-    throw gone === null ? error : alsoSaid(error, gone.message);
+    throw without === null ? error : alsoSaid(error, without);
   } catch (error) {
     // So do the requests beside the one that failed.
     cancel(going, 'released', 'What it was asked for could not be opened.', error);
@@ -197,19 +206,18 @@ export async function askOrCopy({ ask, copy, unheard = () => false }, { signal =
  */
 export class UncheckedCopy {
   /**
-   * @param {{name: string, host: string, checkedAt: number, why: NoAnswer, held?: boolean, ask: (signal: AbortSignal) => Promise<Object>,
-   *   compare: (answer: Object) => boolean|null, asking?: Asking<Object>|null,
+   * @param {{name: string, host: string, checkedAt: number, why: NoAnswer, held?: () => Promise<boolean|undefined>,
+   *   ask: (signal: AbortSignal) => Promise<Object>, compare: (answer: Object) => boolean|null, asking?: Asking<Object>|null,
    *   release?: (answer: Object) => void, onSame?: (answer: Object) => void}} copy
    *   `host`: the host or provider, as a person knows it; `checkedAt`: when it last said this version;
-   *   `held`: whether anything of it is kept; `ask`: the question an opening asks, asked again; `compare`: whether its
-   *   answer names the version held (null: it names none); `asking`: the question still under way; `release`: lets go
-   *   of an answer; `onSame`: hears the answer that confirmed the version
+   *   `held`: whether anything of it is kept now, undefined where the storage does not say; `ask`: the question an
+   *   opening asks, asked again; `compare`: whether its answer names the version held (null: it names none); `asking`:
+   *   the question still under way; `release`: lets go of an answer; `onSame`: hears the answer that confirmed the version
    */
-  constructor({ name, host, checkedAt, why, held = true, ask, compare, asking = null, release = () => {}, onSame = () => {} }) {
+  constructor({ name, host, checkedAt, why, held = async () => true, ask, compare, asking = null, release = () => {}, onSame = () => {} }) {
     this.name = name;
     this.host = host;
     this.checkedAt = checkedAt;
-    this.held = held;
     /** @type {'unchecked'|'same'|'changed'} */
     this.state = 'unchecked';
     /**
@@ -221,6 +229,7 @@ export class UncheckedCopy {
     this.refusal = null;
     /** @type {Object|null} The answer that confirmed the version */
     this.confirmed = null;
+    this._held = held;
     this._ask = ask;
     this._compare = compare;
     this._release = release;
@@ -327,11 +336,41 @@ export class UncheckedCopy {
     // One question for every read: each asking its own would keep a slow host's answer from ever coming.
     await this._questionNow()?.heard;
     if (this._question?.overdue === true) this.why = unheardNow();
+    const held = this.state === 'unchecked' ? await this._held() : true;
+    // The host may have answered while the storage was asked.
     if (this.confirmed !== null) return this.confirmed;
-    throw this.state === 'changed'
-      ? new DataSourceError(`${this.name} changed at ${this.host} since this browser kept it. Open the new version to read more of it.`,
-        'link-copy-changed', 'link', { explained: true })
-      : new DataSourceError(`This browser holds ${this.held ? 'only part' : 'no copy'} of ${this.name}${this._whyNotTheRest()}`, 'link-copy-part', 'link', { explained: true });
+    if (this.state === 'changed') throw this._anotherVersion();
+    const [code, holds] = held === undefined ? ['link-copy-unread', "This browser's storage gives no answer yet to what it holds of"]
+      : held ? ['link-copy-part', 'This browser holds only part of'] : ['link-copy-none', 'This browser holds no copy of'];
+    throw new DataSourceError(`${holds} ${this.name}${this._whyNotTheRest()}`, code, 'link', { explained: true });
+  }
+
+  /**
+   * `allow` for a read whose bytes may still come from this browser's storage:
+   * resolves with the answer that confirms the version, however late the host
+   * is asked again (`check`; no more often for this), and rejects only once
+   * none can come (another version, the dataset let go).
+   *
+   * @returns {Promise<Object>}
+   */
+  confirmation() {
+    const { signal } = this._closing;
+    /** @type {Array<() => void>} */
+    const stops = [];
+    return new Promise((resolve, reject) => {
+      const hear = () => {
+        if (this.confirmed !== null) resolve(this.confirmed);
+        else if (this.state === 'changed') reject(this._anotherVersion());
+      };
+      stops.push(this.subscribe(hear), onAbort(signal, () => reject(abortReason(signal))));
+      this._questionNow();
+      hear();
+    }).finally(() => { for (const stop of stops) stop(); });
+  }
+
+  _anotherVersion() {
+    return new DataSourceError(`${this.name} changed at ${this.host} since this browser kept it. Open the new version to read more of it.`,
+      'link-copy-changed', 'link', { explained: true });
   }
 
   _whyNotTheRest() {
@@ -371,8 +410,9 @@ export function copyAccess(copy, kept, now) {
     changed: kept?.changed ?? [],
     limited: kept?.limited ?? null,
     signedIn: kept?.signedIn === true,
+    copy: true,
     target: async request => {
-      const file = now(await copy.allow());
+      const file = now(await (request.patient ? copy.confirmation() : copy.allow()));
       return file.access == null ? { url: file.url } : resolveSourceAccess(file.access.ref, request);
     },
     // What is kept is of the version the copy is, whatever its host says now.
@@ -484,22 +524,28 @@ export function sourcesOfOpening(opening) {
   return { file: opening?.file?.resource ?? null, files: opening?.files?.files ?? null, access: opening?.store?.access ?? null };
 }
 
-/** Whether a file an opening may not download is here whole. */
-const heldWhole = async (file, format) => (await keptCopyOf(file, { format })) !== null;
+/** Whether a file an opening may not download is here whole; undefined where the storage does not say. */
+async function heldWhole(file, format) {
+  const kept = await keptCopyOf(file, { format });
+  return kept === undefined ? undefined : kept !== null;
+}
 
 /**
  * Whether anything of a kept opening is here to open it from. A file read
  * in parts may turn out to hold too few of them, which its first read says;
- * one its host serves only whole is there or not.
+ * one its host serves only whole is there or not. Undefined where the storage
+ * does not say.
  */
 async function isHeld(opening, beside) {
   if (!beside) return false;
   if (opening.file?.transport === 'download') return heldWhole(opening.file.resource, opening.file.format?.format ?? null);
   if (opening.files) {
     const store = await keptStoreManifest(/** @type {Object} */ (matrixMarketSetIdentity(opening.files)));
-    if (store !== null && store.whole !== false) return true;
+    if (store && store.whole !== false) return true;
     const coded = [...opening.files.files.values()].filter(file => file.contentCoded === true);
-    return (await Promise.all(coded.map(file => heldWhole(file, null)))).every(Boolean);
+    const held = await Promise.all(coded.map(file => heldWhole(file, null)));
+    if (held.every(Boolean)) return true;
+    return store === undefined || held.includes(undefined) ? undefined : false;
   }
   return true;
 }
@@ -540,10 +586,13 @@ export async function openingOrCopy({ provider, locator, ask }, { signal = null,
     unheard: answer => Boolean(answer.store) && identityOfOpening(answer) === null,
     async copy({ why, asking }) {
       const kept = await keptLinkCopy(locator);
-      if (kept === null || (kept.connection !== null && kept.connection !== connectionNow())) return null;
+      if (!kept) return kept;
+      if (kept.connection !== null && kept.connection !== connectionNow()) return null;
       const data = kept.opening.file ?? kept.opening.store ?? kept.opening.files ?? null;
       if (data === null) return kept.opening;
-      if (!(await isHeld(kept.opening, kept.beside))) throw new CopyGone(data.title);
+      const here = await isHeld(kept.opening, kept.beside);
+      if (here === undefined) return undefined;
+      if (!here) throw new CopyGone(data.title);
       held = kept;
       const version = canonicalJson(identityOfOpening(kept.opening));
       return openingOfCopy(kept.opening, new UncheckedCopy({

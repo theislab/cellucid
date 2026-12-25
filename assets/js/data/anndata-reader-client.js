@@ -571,6 +571,10 @@ export class AnnDataReaderClient {
     this._mountRequests = [];
     /** Who has a result made when a read of it finds its values not here (`setNotMadeHandler`). */
     this._notMadeHandler = null;
+    /** Who hears of a computed result that no longer waits for the browser's storage (`setSettledHandler`). */
+    this._settledHandler = null;
+    /** Who looks again for computed results not found while the browser's storage gave no answer (`setAnsweredHandler`). */
+    this._answeredHandler = null;
     /**
      * Gene column reads asked for in the current task, sent together on the
      * next one (`_sendGeneReads`).
@@ -932,7 +936,7 @@ export class AnnDataReaderClient {
       const claims = this._reference || this._snapshot === null
         ? this._personWaits.list()
         : [...this._personWaits.list(), ...datasetReadClaims()];
-      resolveSourceAccess(message.ref, { refresh: message.refresh === true, claims }).then(
+      resolveSourceAccess(message.ref, { refresh: message.refresh === true, claims, patient: message.patient === true }).then(
         target => worker?.postMessage({ sourceAccess: message.request, target }),
         error => worker?.postMessage({ sourceAccess: message.request, error: toWire(error, { thread: PAGE_THREAD, request: 'access to the source' }) })
       );
@@ -963,6 +967,17 @@ export class AnnDataReaderClient {
       // What one read operation fetched and decoded.
       const { event: _event, ...activity } = message;
       reads?.record(activity);
+      return;
+    }
+    if (message?.event === 'computed-settled') {
+      if (this._worker !== worker) return;
+      const { event: _event, ...result } = message;
+      this._noteComputedHeld(result);
+      this._settledHandler?.(result);
+      return;
+    }
+    if (message?.event === 'computed-answered') {
+      if (this._worker === worker) this._answeredHandler?.();
       return;
     }
     if (message?.event === 'link') {
@@ -2876,15 +2891,18 @@ export class AnnDataReaderClient {
    * Whether the values of `code` of the computed result `id` (null: any)
    * are kept for this dataset, asked with no claim: nothing is held, locked
    * or written (a price asks it of a result the state does not show). Each
-   * element with the digest of its values.
+   * element with the digest of its values. Null where they are not kept,
+   * undefined while the browser's storage gives no answer: nobody knows then
+   * (`utils/storage-wait.js`).
    *
    * @param {string} id
    * @param {string|null} [code]
-   * @returns {Promise<{id: string, code: string, method: string, elements: Array<{slot: string, key: string, modality: string|null, digest: string}>}|null>}
+   * @param {{pressed?: boolean}} [options] - `pressed`: for what a person pressed and what ends without an answer
+   * @returns {Promise<{id: string, code: string, method: string, elements: Array<{slot: string, key: string, modality: string|null, digest: string}>}|null|undefined>}
    */
-  computedRecord(id, code = null) {
+  computedRecord(id, code = null, { pressed = false } = {}) {
     this._requireOpen();
-    return this._call('computedRecord', id, code);
+    return this._call('computedRecord', id, code, { pressed });
   }
 
   /**
@@ -3301,6 +3319,27 @@ export class AnnDataReaderClient {
   setNotMadeHandler(handler) {
     if (handler !== null && typeof handler !== 'function') throw new ContractError('reader-unmade-handler', 'The handler of a result that is not made is a function, or null.');
     this._notMadeHandler = handler;
+  }
+
+  /**
+   * Name who is told of each computed result that waited for the browser's
+   * storage, once it no longer does (`kept/computed-store.js` `keep`).
+   *
+   * @param {((result: {id: string, code: string, path: string|null, noRoom: boolean, waits: boolean, againMs: number}) => void)|null} handler
+   */
+  setSettledHandler(handler) {
+    this._settledHandler = handler;
+  }
+
+  /**
+   * Name who is told that the browser's storage answers, after computed
+   * results were looked for while it did not: one a mount found not made may
+   * be there (`kept/computed-store.js`).
+   *
+   * @param {(() => void)|null} handler
+   */
+  setAnsweredHandler(handler) {
+    this._answeredHandler = handler;
   }
 
   /**

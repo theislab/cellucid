@@ -16,6 +16,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const BROWSER_TESTS = fileURLToPath(new URL('./browser/', import.meta.url));
 const HELPER = path.join(BROWSER_TESTS, 'helpers', 'plot-harness.mjs');
 
@@ -39,7 +41,7 @@ test('only the plot-harness helper names the analysis plot harness', async () =>
   for (const file of await sourceFiles(BROWSER_TESTS)) {
     const source = await readFile(file, 'utf8');
     if (file !== HELPER && source.includes('analysis-plot-harness')) {
-      offenders.push(path.relative(BROWSER_TESTS, file));
+      offenders.push(relativePath(BROWSER_TESTS, file));
     }
     if (source.includes('openPlotHarness(page')) users.push(file);
   }

@@ -17,6 +17,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { webStorage, webStorageKeeps } from '../assets/js/utils/web-storage.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JS = path.join(ROOT, 'assets/js');
@@ -51,7 +52,7 @@ function codeOf(text) {
 test('no module but utils/web-storage.js reads localStorage or sessionStorage itself', async () => {
   const offenders = [];
   for (const file of await sources(JS)) {
-    const rel = path.relative(JS, file).split(path.sep).join('/');
+    const rel = relativePath(JS, file);
     if (rel === 'utils/web-storage.js' || CLASSIC_SCRIPTS.has(rel)) continue;
     const code = codeOf(await readFile(file, 'utf8'));
     const lines = code.split('\n');
@@ -126,7 +127,7 @@ test('the analysis debug switch reads as off where the browser keeps nothing', a
   const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const windowBefore = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('denied'); } });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'https://www.cellucid.com/' } } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'https://app.cellucid.com/' } } });
   try {
     const { debug, isDebugMode } = await import(`../assets/js/app/analysis/shared/debug-utils.js?blocked=${Date.now()}`);
     assert.equal(isDebugMode(), false);

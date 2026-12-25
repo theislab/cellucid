@@ -94,6 +94,66 @@ test('a card retired to make room keeps its follow-up in the earlier messages; i
   assert.deepEqual(runs, ['first']);
 });
 
+test('a card that stays until dismissed comes back once what it made room for has gone', t => {
+  const center = fakeCenter(t);
+  center.maxNotifications = 2;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // A card that was dismissed has left its place.
+  const left = id => { center.dismiss(id); t.mock.timers.tick(300); };
+  const listed = () => center.overflowMessages.map(({ id }) => id);
+  const runs = [];
+  const guess = center.info('This file has no default UMAP.', { duration: 0, action: { label: 'Show', run: () => runs.push('show') } });
+  const work = title => { const id = center.loading(title); center.reveal(id); return id; };
+
+  // An opening on a phone: two jobs take both places, and end.
+  const opening = work('Opening the file');
+  const field = work('Load field: cell_type');
+  assert.equal(center.hasNotification(guess), false);
+  assert.deepEqual(listed(), [guess]);
+  left(field);
+  assert.equal(center.hasNotification(guess), true);
+  assert.deepEqual(listed(), [], 'said in one place');
+  center.notifications.get(guess).element.querySelector('.notification-action').click();
+  assert.deepEqual(runs, ['show'], 'it still offers what it offered');
+  left(opening);
+  assert.deepEqual([...center.notifications.keys()], [], 'answered, it is over');
+
+  // Its owner takes it back meanwhile (the dataset it is about is closed), as it takes back an error with nothing to press.
+  for (const publish of [
+    () => center.info('This file has no default UMAP.', { duration: 0, action: { label: 'Show', run: () => {} } }),
+    () => center.error('The file could not be read.'),
+  ]) {
+    const taken = publish();
+    const jobs = [work('Opening the file'), work('Load field: cell_type')];
+    assert.equal(center.hasNotification(taken), false);
+    center.dismiss(taken);
+    jobs.forEach(left);
+    assert.deepEqual([...center.notifications.keys()], []);
+  }
+
+  // For a card that stays as it does it made room for good, and so does news that goes by itself.
+  const first = center.error('The first failure.');
+  const news = center.success('Saved.');
+  const second = center.error('The second failure.');
+  assert.equal(center.hasNotification(first), false);
+  const third = center.error('The third failure.');
+  assert.equal(center.hasNotification(news), false);
+  left(second);
+  left(third);
+  assert.deepEqual([...center.notifications.keys()], []);
+
+  // Not under a person who reads the earlier messages, whose rows would move.
+  const failed = center.error('Another failure.');
+  const jobs = [work('Opening the file'), work('Load field: cell_type')];
+  assert.equal(center.hasNotification(failed), false);
+  center._overflowExpanded = true;
+  left(jobs[0]);
+  assert.equal(center.hasNotification(failed), false);
+  center._overflowExpanded = false;
+  left(jobs[1]);
+  assert.equal(center.hasNotification(failed), true);
+});
+
 test('a card retired to make room keeps its Details in the earlier messages, folded as on the card', t => {
   const center = fakeCenter(t);
   center.maxNotifications = 1;

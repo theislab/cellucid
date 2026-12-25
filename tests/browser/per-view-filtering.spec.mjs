@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { comparePixels, pixelParityVerdict } from './helpers/pixel-parity.mjs';
@@ -36,13 +36,14 @@ function observeProductErrors(page) {
 test('side-by-side filters stay with one view and survive coloring changes', async ({ page }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
 
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   await expect(page.locator('#active-filter-scope-title')).toHaveText('Filters');
   await page.locator('#active-filter-scope-btn').click();
+  await expect(page.locator('#active-filter-scope-tooltip')).toBeVisible();
   await expect(page.locator('#active-filter-scope-tooltip')).toContainText(
     'Filters belong to the view they were set in',
   );
@@ -50,6 +51,7 @@ test('side-by-side filters stay with one view and survive coloring changes', asy
   await expect(page.locator('#active-filter-scope-tooltip')).toBeHidden();
 
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
   await page.locator('#split-keep-view-btn').click();
   await expect(page.locator('.split-badge')).toHaveCount(2);
@@ -120,7 +122,7 @@ test('side-by-side filters stay with one view and survive coloring changes', asy
 test('Viewer host visibility replay stays isolated across live and snapshot views', async ({ page }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.locator('#split-keep-view-btn').click();
@@ -368,11 +370,12 @@ test('a kept view shares per-cell memory until it writes, and its writes never r
   test.setTimeout(240_000);
   const productErrors = observeProductErrors(page);
   await page.goto(MEMORY_OWNERSHIP_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
 
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
   const legendRow = name => page.locator('.legend-item', {
     has: page.locator('.legend-label-main', { hasText: new RegExp(`^${name}$`) }),
@@ -416,6 +419,7 @@ test('a kept view shares per-cell memory until it writes, and its writes never r
     }).click();
     await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
     await page.locator('#view-layout-mode').selectOption('single');
+    await whenActionsDone(page);
   };
 
   await keepView();

@@ -232,7 +232,7 @@ test('a card retired to make room is kept in the overflow list, never lost', () 
   });
   center._evictNonActiveUntil(center.maxNotifications);
   assert.deepEqual(center.overflowMessages, [
-    { id: 'first-error', type: NotificationType.ERROR, title: 'Load failed', message: 'Disk full', details: '', action: null, secondaryAction: null },
+    { id: 'first-error', type: NotificationType.ERROR, title: 'Load failed', message: 'Disk full', details: '', action: null, secondaryAction: null, card: null },
   ]);
   assert.equal(center.hasNotification('second'), true);
 });

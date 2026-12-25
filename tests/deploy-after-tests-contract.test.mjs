@@ -1,5 +1,5 @@
 /**
- * www.cellucid.com goes live after its tests, never with a push:
+ * app.cellucid.com goes live after its tests, never with a push:
  * `scripts/deploy-decision.mjs` says which commit goes live, and
  * `.github/workflows/deploy.yml` puts exactly that one there. The decision runs
  * here on a repository of its own, against stand-ins of the three hosts it reads
@@ -59,6 +59,8 @@ git('checkout', '-q', '--detach', live);
 const amended = commit('amended', 5);
 git('checkout', '-q', 'main');
 
+/** What GitHub lists of a test run somebody started, who asked for `ask`. */
+const byHand = ask => ({ event: 'workflow_dispatch', display_title: expand(readWorkflow('test.yml')['run-name'], { github: { event_name: 'workflow_dispatch', event: {} }, inputs: { ask } }) });
 const passedRun = (sha, more = {}) => ({ head_sha: sha, conclusion: 'success', event: 'push', head_branch: 'main', ...more });
 /** What the site says of itself: `commit`, and how far along main it has gone. */
 const serves = (sha, protocol, newest = sha) => ({ commit: sha, newest, viewer_protocol: protocol });
@@ -87,14 +89,16 @@ test('the newest commit of main whose tests passed goes live, and the site then 
   assert.deepEqual(record, serves(fix, 5));
   // Listed late: the run whose end started this one counts.
   assert.equal((await decide({ testRun: passedRun(fix) })).commit, fix);
-  // Tested by the nightly run or by hand, main is tested too.
-  for (const event of ['schedule', 'workflow_dispatch']) assert.equal((await decide({ runs: [passedRun(fix, { event })] })).commit, fix, event);
+  // Asked everything by hand, main is tested too.
+  assert.equal((await decide({ runs: [passedRun(fix, byHand('everything'))] })).commit, fix);
 });
 
 test('only main\'s own passed tests count, and the site never goes back by itself', async () => {
   for (const [why, options] of Object.entries({
     'no run passed': {},
     'the run failed': { testRun: passedRun(fix, { conclusion: 'failure' }) },
+    'a night, which does not ask again what turned the push red': { runs: [passedRun(fix, { event: 'schedule' }), passedRun(fix, { conclusion: 'failure' })] },
+    'a run by hand in a night\'s shape': { runs: [passedRun(fix, byHand('night')), passedRun(fix, { conclusion: 'failure' })] },
     'a pull request of a fork\'s main': { runs: [passedRun(fix, { event: 'pull_request' })] },
     'a commit of another branch': { runs: [passedRun(hotfix)] },
     'only older commits passed': { runs: [passedRun(live), passedRun(old)] },

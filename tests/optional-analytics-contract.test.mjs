@@ -14,6 +14,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JS_ROOT = path.join(ROOT, 'assets', 'js');
 
@@ -30,8 +32,8 @@ async function listModules(directory) {
 test('no application module imports the analytics modules statically', async () => {
   const offenders = [];
   for (const file of await listModules(JS_ROOT)) {
-    const relative = path.relative(JS_ROOT, file);
-    if (relative.startsWith(`analytics${path.sep}`)) continue;
+    const relative = relativePath(JS_ROOT, file);
+    if (relative.startsWith('analytics/')) continue;
     const source = await readFile(file, 'utf8');
     const staticImport = /(?:^|\n)\s*(?:import|export)\b[^;]*?\bfrom\s*['"][^'"]*\/analytics\/[^'"]*['"]/;
     if (staticImport.test(source)) offenders.push(relative);

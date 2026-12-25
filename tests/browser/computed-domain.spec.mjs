@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
@@ -38,7 +38,7 @@ import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs'
 import { waitForHistory } from './helpers/state-history.mjs';
 import { act, headOf, installComputed, move, moveTo } from './helpers/computed.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { clickLoadSession, whenSessionWhole } from './helpers/session-buttons.mjs';
 
 // A file a person picks (300 cells; it stores a latent space `X_scVI` and a neighbor graph `connectivities`):
 // its results are kept for later visits.
@@ -58,7 +58,7 @@ function collectBrowserErrors(page) {
 async function openApp(page) {
   await openSessionSectionsOnLoad(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await keptCollected(page);
   await openCollapsedPanels(page);
@@ -413,8 +413,10 @@ test.describe('in a window whose storage lasts', () => {
     const chooser = page.waitForEvent('filechooser');
     await clickLoadSession(page);
     await (await chooser).setFiles({ name: 'on-the-copy.cellucid-session', mimeType: 'application/octet-stream', buffer: session });
-    await expect.poll(() => listed(page)).toEqual(named);
+    // The results are listed before the view they color is back: both are read once the session is whole.
+    await whenSessionWhole(page);
     await settled(page);
+    expect(await listed(page)).toEqual(named);
     const presented = await page.evaluate(() => window.computedSpec.presented());
     expect(presented).not.toContain('obs/leiden');
     expect(presented).not.toContain(`obsm/${embedding}`);

@@ -43,7 +43,8 @@ test('a table of every gene makes the rows one scrolls to, and sorts them all', 
   await test.step('the next rows are there when one scrolls to the last', async () => {
     await toEnd();
     await expect.poll(() => lines.count()).toBeGreaterThan(first);
-    expect(await names()).toEqual(Array.from({ length: await lines.count() }, (_, at) => `G${at}`));
+    const listed = await names();
+    expect(listed).toEqual(listed.map((_, at) => `G${at}`));
     await expect(lines.nth(first)).toHaveAttribute('aria-rowindex', String(first + 2));
   });
 

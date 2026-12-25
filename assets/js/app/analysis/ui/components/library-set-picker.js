@@ -14,11 +14,12 @@ import { createWindowedListbox } from '../../../ui/components/windowed-listbox.j
 import { focusField } from '../../../ui/core/focus-field.js';
 import { createDomId } from '../../../utils/dom-id.js';
 import { geneSetsFound } from '../../../../data/library/gene-sets.js';
-import { LibraryRefused, isOutOfReach } from '../../../../data/library/library-refused.js';
+import { LIBRARY_REFUSALS, LibraryRefused, isOutOfReach } from '../../../../data/library/library-refused.js';
 import { downloadingText } from '../../../../data/library/library-words.js';
 import { getLibraryFile } from '../../../../data/library/store.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
+import { NO_ANSWER } from '../../../../utils/storage-wait.js';
 import { OUT_OF_REACH_LINE } from '../../shared/library-options.js';
 import { libraryFileMenu } from './library-list.js';
 
@@ -128,7 +129,7 @@ export function createLibrarySetPicker({ button, organism, onSet, once, signal }
     } catch (error) {
       if (isCancellation(error) || signal.aborted || mine !== turn) return;
       if (!(error instanceof LibraryRefused)) throw error;
-      status.set(isOutOfReach(error) ? 'It cannot be downloaded now' : 'It cannot be read', error.message, 'warning');
+      status.set(error.code === LIBRARY_REFUSALS.silent ? NO_ANSWER : isOutOfReach(error) ? 'It cannot be downloaded now' : 'It cannot be read', error.message, 'warning');
     }
   }
 

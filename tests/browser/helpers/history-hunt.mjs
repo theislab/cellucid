@@ -13,7 +13,7 @@
  * was shown when the step was made, `shrinkRun` cuts a failing run to its
  * shortest (`history-hunt-random.spec.mjs`).
  */
-import { continueWhereLeftOff, dismissWelcome } from './welcome.mjs';
+import { continueWhereLeftOff, expectStarted } from './start.mjs';
 import { waitForHistory, whenHistoryKept } from './state-history.mjs';
 
 /**
@@ -382,7 +382,7 @@ export async function playRun(page, next, { untilWrong = false } = {}) {
       await whenHistoryKept(page);
       const steps = await page.evaluate(() => window._cellucidHistories.current().active.steps.size);
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await waitForHistory(page);
       await continueWhereLeftOff(page);
       await page.waitForFunction(count => window._cellucidHistories.current()?.active?.steps.size === count, steps);

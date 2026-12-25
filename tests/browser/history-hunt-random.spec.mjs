@@ -10,7 +10,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { savedStatesOnceSaid, waitForHistory } from './helpers/state-history.mjs';
 import { givenRun, observeProductErrors, playRun, randomRun, shrinkRun } from './helpers/history-hunt.mjs';
 
@@ -21,7 +21,7 @@ const ACTIONS = Number(process.env.CELLUCID_HUNT_ACTIONS ?? 40);
 /** The dataset opened with no history kept of a run before. */
 async function open(page) {
   await page.goto(PAGE, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForHistory(page);
   const before = (await savedStatesOnceSaid(page)).filter(({ current }) => current !== true).map(({ id }) => id);
   await page.evaluate(async ids => { for (const id of ids) await window._cellucidHistories.savedStates.remove(id); }, before);

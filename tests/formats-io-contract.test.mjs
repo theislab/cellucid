@@ -907,6 +907,16 @@ test('a time left is said once its pace holds, and a read that goes over its byt
   assert.ok(Math.abs(left - 3010) < 150, `3 s at the pace it came to, not ${left} ms`);
   now += 20_000;
   assert.equal(link.snapshot().remainingMs, null, 'nothing arrives any more: no time is said');
+  // A host that stops in the middle of its first answer: what came is taken back, and the request goes out again.
+  const again = new ReadActivity({ kind: 'genes', label: 'a gene', clock });
+  again.planned(100_000);
+  now += 100;
+  again.fetched(4000, 0);
+  now += 6500;
+  again.fetched(-4000, 0);
+  now += 7000;
+  assert.equal(again.snapshot().bytesFetched, 0);
+  assert.equal(again.snapshot().remainingMs, null, 'nothing has come: no time is said, never one without end');
 
   // A matrix read in 2 s, then gone over four times, each pass 3 s.
   const matrix = new ReadActivity({ kind: 'transcode', label: 'matrix.mtx.gz', clock });

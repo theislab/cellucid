@@ -20,7 +20,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { callsOfChat, installScriptedModel, openChat, queueReplies, say } from './helpers/agent-chat.mjs';
 import { resultFacts } from './helpers/result-line.mjs';
@@ -84,7 +84,7 @@ async function openFixture(page) {
   await serveDataset(page);
   await page.addInitScript(installScriptedModel);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, CELLS);
   await waitForPageAtRest(page);

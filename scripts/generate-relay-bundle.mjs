@@ -45,6 +45,7 @@ import {
   VIEW_APP,
 } from '../assets/js/app/agent/bridge/relay-protocol.js';
 import { MCP_PROTOCOL } from '../assets/js/app/agent/bridge/mcp-protocol.js';
+import { relativePath } from './lib/relative-path.mjs';
 import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -106,7 +107,7 @@ async function main() {
   // Strict: an argument it does not know stops it, where a misspelt --check would write.
   const { check } = parseArgs({ options: { check: { type: 'boolean' } } }).values;
   const text = await renderRelayBundle();
-  const relative = path.relative(ROOT, RELAY_BUNDLE_PATH);
+  const relative = relativePath(ROOT, RELAY_BUNDLE_PATH);
   if (check) {
     let current = null;
     try {

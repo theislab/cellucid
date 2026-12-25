@@ -7,8 +7,9 @@
  * them; a person's change is recorded by observation of the event it causes,
  * so the restore paths (a session, a history jump) that set the same controls
  * need nothing here. An agent's or a replay's change is applied through the
- * same controls: a section's `open`, the select's value and its `change`, the
- * path a session restore takes. Floating, docking and placing a section are
+ * same controls: a section's `open`, the select's preference
+ * (`session-preference`), the path a session restore takes, which shows the
+ * theme on this page and keeps no choice in the browser. Floating, docking and placing a section are
  * the dockable panels' (`app/dockable-accordions.js`); showing and resizing
  * the sidebar are the sidebar's (`ui/modules/sidebar-controls.js`).
  *
@@ -17,7 +18,7 @@
 
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { ThemeManager } from '../../../utils/theme-manager.js';
-import { isApplyingControls, sectionStepName } from '../../state-serializer/ui-controls.js';
+import { sectionStepName } from '../../state-serializer/ui-controls.js';
 
 /**
  * @param {{
@@ -39,9 +40,6 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
   if (!(themeSelect instanceof HTMLSelectElement)) throw new TypeError('Layout actions need the Theme select.');
   const ownerDocument = themeSelect.ownerDocument;
 
-  /** Whether `layout.theme.set` is dispatching the select's change (not a person's). */
-  let applying = false;
-
   const removers = [
     actions.provide('layout.section.open', ({ section, open }) => {
       const details = dockable.resolveSection(section);
@@ -50,15 +48,10 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
       return { panel: sectionStepName(details) };
     }),
     actions.provide('layout.theme.set', ({ theme }) => {
-      if (themeSelect.value === theme && ThemeManager.getTheme() === theme) return null;
-      themeSelect.value = theme;
-      applying = true;
-      try {
-        themeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-      } finally {
-        applying = false;
-      }
-      if (ThemeManager.getTheme() !== theme) {
+      if (ThemeManager.getChoice() === theme) return null;
+      themeSelect.dataset.sessionPreference = theme;
+      themeSelect.dispatchEvent(new Event('session-preference', { bubbles: true }));
+      if (ThemeManager.getChoice() !== theme) {
         throw new ActionRefused(`The ${theme} theme could not be shown.`, { code: 'theme-not-shown', type: 'layout.theme.set' });
       }
       return { theme };
@@ -66,7 +59,8 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
     actions.provide('layout.get', () => ({
       panels: dockable.describeSections(),
       sidebar: describeSidebar(),
-      theme: ThemeManager.getTheme(),
+      theme: ThemeManager.getChoice(),
+      theme_shown: ThemeManager.getTheme(),
     })),
   ];
 
@@ -96,9 +90,7 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
   }
 
   function onThemeChange() {
-    if (applying || isApplyingControls()) return;
-    const theme = themeSelect.value;
-    if (theme !== 'light' && theme !== 'dark') return;
+    const theme = ThemeManager.getChoice();
     record('layout.theme.set', { theme }, { theme });
   }
 

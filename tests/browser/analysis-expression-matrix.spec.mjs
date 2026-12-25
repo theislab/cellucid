@@ -27,7 +27,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { openDataMapping } from './helpers/panels.mjs';
@@ -114,7 +114,7 @@ function observeProductErrors(page) {
 async function openFromLink(page, bytes) {
   await serve(page, bytes);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // Its genes are named through the data layer: once they are read.
   await waitForDatasetReady(page, CELLS);
   await whenStartupCodeLoaded(page);

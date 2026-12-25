@@ -19,6 +19,8 @@
  * - a write the browser refuses makes room and is made once more; refused
  *   again, the result is kept in memory for the tab; a realm without
  *   storage keeps every result that way;
+ * - a result made while the storage gives no answer is kept in memory, says
+ *   that it waits, and is in the storage as soon as that answers;
  * - a damaged page, a shortened file and a result laid out by other code
  *   are never read: the result is forgotten and made again;
  * - the values of one result by two versions of a method are kept beside
@@ -49,7 +51,7 @@ import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { COMPUTED_DIRECTORY, sharingArrays, specOfRead } from '../assets/js/data/kept/computed-format.js';
 import { ELEMENT_FORMS, ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
-import { listComputedResults, removeComputedResults } from '../assets/js/data/kept/computed-results.js';
+import { RESULT_ID, listComputedResults, removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { INLINE_RESULT_BYTES, RUN_SCRATCH_DIRECTORY, SPILL_REFUSED, createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { openTarget, readSource } from '../assets/js/data/kept/handoff.js';
 import { notMadeOf } from '../assets/js/data/kept/not-made.js';
@@ -68,6 +70,7 @@ import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { countingStorage } from './helpers/storage-calls.mjs';
 import { readsStream } from './helpers/stream-reading.mjs';
+import { storageWaitOf } from '../assets/js/utils/storage-wait.js';
 import { until } from './helpers/until.mjs';
 
 /** A file whose identity names its version (kept for later visits), and one whose does not. */
@@ -86,8 +89,8 @@ function storage(t, options) {
   t.after(async () => {
     for (const store of stores) await store.close();
   });
-  const open = (identity = FILE, opening = 'tab-1:a') => {
-    const store = createComputedStore({ identity, opening, about: { name: identity?.name ?? 'atlas.h5ad', host: null }, environment: disk.environment, betweenPieces: async () => {} });
+  const open = (identity = FILE, opening = 'tab-1:a', more = {}) => {
+    const store = createComputedStore({ identity, opening, about: { name: identity?.name ?? 'atlas.h5ad', host: null }, environment: disk.environment, betweenPieces: async () => {}, ...more });
     stores.push(store);
     return store;
   };
@@ -764,6 +767,186 @@ test('a realm without storage keeps every result in memory, and reads it the sam
   const anonymous = createComputedStore({ identity: null, opening: 'tab-1:b', environment: {} });
   assert.equal((await make(anonymous, recipeOf('x'), [{ slot: 'uns', key: 'x', role: 'final', value: 1 }])).record.memory, true);
   await anonymous.close();
+});
+
+/** The storage of `environment` answers nothing, and no more of it is waited for, until `answer()`. */
+function silence(environment) {
+  const { storage: files } = environment.navigator;
+  const asked = files.getDirectory;
+  const gate = Promise.withResolvers();
+  files.getDirectory = async () => {
+    await gate.promise;
+    return asked();
+  };
+  storageWaitOf(environment).startFrom(0);
+  return () => {
+    files.getDirectory = asked;
+    gate.resolve();
+  };
+}
+
+test('a result made while the storage gives no answer waits in memory, and is kept as soon as it answers, whoever reads it meanwhile', async t => {
+  const { open, catalog, environment, files } = storage(t);
+  const answer = silence(environment);
+  const settled = [];
+  const store = open(FILE, 'tab-1:a', { onSettled: record => settled.push(record) });
+  const elements = values => [{ slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values } }];
+  const given = { small: range(Float32Array, 200), big: range(Float32Array, 700_000) };
+  const made = {};
+  for (const [name, values] of Object.entries(given)) {
+    made[name] = await make(store, recipeOf(name), elements(values));
+    const { memory, waits, noRoom, path: at, persist } = made[name].record;
+    assert.deepEqual([memory, waits, noRoom, at, persist], [true, true, undefined, null, false], name);
+  }
+  assert.deepEqual([files(), settled], [[], []]);
+  const opened = await store.open(made.big.id);
+  const lines = [];
+  const activity = { readFrom: place => lines.push(place) };
+  assert.deepEqual(await nodeOf(opened.root, 'obs', 'a').read(undefined, { activity }), given.big);
+  assert.deepEqual([...new Set(lines.splice(0))], ['this tab\'s memory']);
+
+  answer();
+  await until(() => settled.length === 2, 'both results are kept');
+  assert.deepEqual((await catalog.list()).map(record => record.id).sort(), [made.small.id, made.big.id].sort());
+  assert.equal(files().length, 1, 'the large one has a file');
+  for (const [name, { id, record }] of Object.entries(made)) {
+    const kept = settled.find(each => each.id === id);
+    assert.deepEqual([kept.memory, kept.waits, kept.persist, kept.path === null], [undefined, undefined, true, false], name);
+    assert.deepEqual([kept.elements, kept.bytes, kept.summary, kept.made], [record.elements, record.bytes, record.summary, record.made], name);
+    assert.equal((await store.claim(id, CODE)).record?.path, kept.path);
+  }
+  // What was open goes on, from the file now; this tab holds it as any result it made.
+  assert.deepEqual(await nodeOf(opened.root, 'obs', 'a').read(undefined, { activity }), given.big);
+  assert.deepEqual([...new Set(lines)], ['this browser\'s storage']);
+  const [big] = settled.filter(({ id }) => id === made.big.id);
+  assert.deepEqual(await removeComputedResults([`${RESULT_ID}${big.path}`], environment), { removed: 0, held: 1 });
+  assert.equal(files().length, 1, 'held here: not removed under what shows it');
+  opened.root.close?.();
+  await store.close();
+
+  // A later visit finds both, whole.
+  const later = open(FILE, 'tab-2:b');
+  for (const [name, { id }] of Object.entries(made)) assert.deepEqual((await later.read(id, { slot: 'obs', key: 'a' })).parts.values, given[name], name);
+});
+
+test('one result made by two tabs while the storage is silent is kept once, and a run the storage answers during ends with its result kept', async t => {
+  const { open, catalog, environment, files } = storage(t);
+  const answer = silence(environment);
+  const values = range(Float32Array, 700_000);
+  const element = { slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values } };
+  const settled = [];
+  const tabs = ['tab-1:a', 'tab-2:b'].map(opening => open(FILE, opening, { onSettled: record => settled.push(record) }));
+  for (const tab of tabs) assert.equal((await make(tab, recipeOf('umap'), [element])).record.waits, true);
+  const umap = await idOf(recipeOf('umap'));
+  const opened = await Promise.all(tabs.map(tab => tab.open(umap)));
+  const late = recipeOf('leiden');
+  const { write } = await tabs[0].claim(await idOf(late), CODE);
+  await tabs[0].put(write, element);
+  answer();
+  await until(() => settled.length === 2, 'each tab was told');
+  assert.equal(settled[0].path, settled[1].path);
+  // The tab that wrote it reads its file from now on; the other goes on from its memory, and each read says which.
+  const from = [];
+  for (const { root } of opened) {
+    const places = new Set();
+    assert.deepEqual(await nodeOf(root, 'obs', 'a').read(undefined, { activity: { readFrom: place => places.add(place) } }), values);
+    from.push(...places);
+  }
+  assert.deepEqual(from.sort(), ['this browser\'s storage', 'this tab\'s memory']);
+  const record = await tabs[0].finish(write, { recipe: late, method: 'leiden' });
+  assert.deepEqual([record.memory, record.waits, record.persist], [undefined, undefined, true]);
+  assert.equal(files().length, 2);
+  assert.equal((await catalog.list()).length, 2);
+  for (const tab of tabs) assert.deepEqual((await tab.read(settled[0].id, element)).parts.values, values);
+});
+
+test('a result kept earlier and looked for while the storage is silent is not found, and whoever looked is told once it answers', async t => {
+  const { open, environment } = storage(t);
+  const recipe = recipeOf('umap');
+  const element = { slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values: range(Float32Array, 700) } };
+  const { id } = await make(open(FILE), recipe, [element]);
+  const answer = silence(environment);
+  let told = 0;
+  const later = open(FILE, 'tab-2:b', { onAnswered: () => { told++; } });
+  const closed = open(FILE, 'tab-3:c', { onAnswered: () => assert.fail('a dataset that is closed looks for nothing') });
+  const visit = open(UNVERSIONED, 'tab-4:d', { onAnswered: () => assert.fail('a dataset without a version has nothing of an earlier visit') });
+  assert.deepEqual([await later.open(id), await later.records(id), await later.open(id, { code: CODE })], [null, [], null]);
+  // Asked whether it is kept, nobody says that it is not.
+  assert.deepEqual([await later.record(id), await later.record(id, CODE)], [undefined, undefined]);
+  assert.deepEqual([await closed.open(id), await visit.open(id)], [null, null]);
+  await closed.close();
+  assert.equal(told, 0);
+  answer();
+  await until(() => told > 0, 'who looked is told');
+  assert.equal((await later.open(id)).record.id, id);
+  const nowhere = await idOf(recipeOf('leiden'));
+  assert.deepEqual([await later.open(nowhere), await later.record(nowhere), await later.record(nowhere, CODE)], [null, null, null], 'one that is nowhere is not here');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(told, 1, 'told once, and never for what the storage said');
+});
+
+test('what a tab holds it knows of also while a question of another keeps the storage silent, and looks for the rest once that is answered', async t => {
+  const { open, environment } = storage(t);
+  const element = { slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values: range(Float32Array, 700_000) } };
+  const before = open(FILE);
+  const { id: umap } = await make(before, recipeOf('umap'), [element]);
+  const { id: leiden } = await make(before, recipeOf('leiden'), [element]);
+  await before.close();
+  let told = 0;
+  const store = open(FILE, 'tab-2:b', { onAnswered: () => { told++; } });
+  const { record } = await store.open(umap);
+  // The storage answers this store; another's question of it hangs.
+  const wait = storageWaitOf(environment);
+  const hangs = Promise.withResolvers();
+  wait.startFrom(1);
+  await wait.ask(() => hangs.promise, null);
+  assert.equal(wait.remaining(), 0);
+  assert.equal((await store.record(umap)).path, record.path);
+  assert.equal((await store.claim(umap, CODE)).record.path, record.path);
+  assert.deepEqual((await store.read(umap, element)).parts.values, element.column.values);
+  assert.deepEqual([await store.open(leiden), await store.record(leiden)], [null, undefined]);
+  assert.equal((await store.record(leiden, null, { pressed: true })).id, leiden, 'what a person pressed waits by itself');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(told, 0, 'the storage is silent still: looked for again now, nothing would be found');
+  hangs.resolve();
+  await until(() => told > 0, 'who looked is told');
+  assert.equal((await store.open(leiden)).record.id, leiden);
+  // Let go, it is asked for again: another tab may have removed it.
+  await store.release(umap, CODE);
+  assert.deepEqual(await removeComputedResults([`${RESULT_ID}${record.path}`], environment), { removed: 1, held: 0 });
+  assert.equal(await store.record(umap), null);
+});
+
+test('a result that waits for the storage is held in memory for good where there is no room, and goes with its dataset where that closes first', async t => {
+  const elements = [{ slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values: range(Float32Array, 700_000) } }];
+  // Read from a file whose version cannot be told, it is of no later visit: nothing waits.
+  const unversioned = storage(t);
+  const answered = silence(unversioned.environment);
+  const { record: visit } = await make(unversioned.open(UNVERSIONED), recipeOf('umap'), elements);
+  assert.deepEqual([visit.memory, visit.waits], [true, undefined]);
+  answered();
+
+  const full = storage(t);
+  const answer = silence(full.environment);
+  const settled = [];
+  const store = full.open(FILE, 'tab-1:a', { onSettled: record => settled.push(record) });
+  const { id } = await make(store, recipeOf('umap'), elements);
+  full.environment.indexedDB.refusePuts(() => new DOMException('', 'QuotaExceededError'));
+  answer();
+  await until(() => settled.length === 1, 'the storage said it has no room');
+  assert.deepEqual([settled[0].memory, settled[0].waits, settled[0].noRoom, full.files()], [true, undefined, true, []]);
+  assert.deepEqual(await store.claim(id, CODE), { record: settled[0] });
+  full.environment.indexedDB.refusePuts(() => null);
+
+  const closed = storage(t);
+  const late = silence(closed.environment);
+  const gone = closed.open(FILE, 'tab-1:a', { onSettled: () => assert.fail('the dataset is closed') });
+  await make(gone, recipeOf('umap'), elements);
+  storageWaitOf(closed.environment).startFrom(0);
+  await gone.close();
+  late();
+  await collectKept(closed.environment);
+  assert.deepEqual([closed.files(), await closed.catalog.list(), await closed.catalog.pending()], [[], [], []]);
 });
 
 test('whether a result is kept is one read of the catalog; a store\'s first question also files it, once, for every later question and write', async t => {

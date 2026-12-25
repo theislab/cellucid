@@ -79,6 +79,7 @@ import { createButton, createDetailedStatusLine, createStatusLine } from '../../
 import { createRunLine } from '../../../../ui/components/run-line.js';
 import { createCellsLine } from '../../components/cells-line.js';
 import { REFUSED_VALUE_LINE, renderOptionsForm } from '../../components/render-options-form.js';
+import { READING_NAMES_LINE } from '../../../../ui/components/common-names-lookup.js';
 import { analysisModeNamed, analysisModeOfOptions } from '../../../options/analysis-modes.js';
 import { COMPARED_ANALYSES } from '../../../options/compare-options.js';
 import { resultShown, resultsIn, withAnother } from '../../../compare/held-comparisons.js';
@@ -353,8 +354,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     /** What stops a run the person started whose steps run first, from the press until it ends (`_pressRun`). @type {AbortController|null} */
     this._stepsRun = null;
 
-    /** The gene loader last asked for highly variable genes, and its answer. */
-    this._highlyVariable = { loader: null, marked: false };
+    /** The gene loader last asked for highly variable genes, its answer, and the read of it while it is not there yet. @type {{loader: any, marked: boolean, read: Promise<void>|null}} */
+    this._highlyVariable = { loader: null, marked: false, read: null };
     // Genes read for more of the open cells (Genes read for): a result
     // that read genes for fewer is stale (`getChanges`), as is one of the
     // values before genes were read again (`otherVersion`), and once they are
@@ -865,13 +866,15 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * Read the categories the options `partial` sets name some of, so that
-   * `setOptions` holds each name to those there are.
+   * Read what the options `partial` sets are judged by, so that `setOptions`
+   * holds each to what there is: the categories they name some of, and, where
+   * they choose the highly variable genes, whether the data mapping marks any.
    * @param {Object} partial
    * @param {{signal?: AbortSignal|null}} [how]
    */
   async readCategoriesNamed(partial, { signal = null } = {}) {
     await this._groups.readNamed({ ...this._requireOptions(), ...partial }, Object.keys(partial), { signal });
+    if (partial.onlyGenes === ONLY_HIGHLY_VARIABLE) await this._whenHighlyVariableKnown(signal);
   }
 
   /** Read the groups `_groupsListed` does not know yet. @protected */
@@ -1160,29 +1163,40 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    * Whether the data mapping marks highly variable genes (the "Only genes
    * in: Highly variable" choice). Asked of each gene loader once, and again
    * when the column it reads is another one (`'highly-variable:changed'`):
-   * the call that asks starts the read and answers what was last known
-   * (false at first); an answer that differs redraws the form. A changed
-   * mapping makes a new loader, which is asked again.
+   * the call that asks starts the read and answers what was last known, or
+   * null where none was marked and that may change with the read: the choice a
+   * session or a step holds stays meanwhile. An answer that differs redraws
+   * the form. A changed mapping makes a new loader, which is asked again.
    * @protected
+   * @returns {boolean|null}
    */
   _highlyVariableAvailable() {
     const loader = this.dataLayer.state?.varFieldLoader ?? null;
     if (loader !== this._highlyVariable.loader) {
-      this._highlyVariable = { loader, marked: loader === null ? false : this._highlyVariable.marked };
+      const asked = this._highlyVariable = { loader, marked: loader === null ? false : this._highlyVariable.marked, read: null };
       if (loader !== null) {
-        void loader.highlyVariableGenes().then(genes => {
-          if (this._isDestroyed || this._highlyVariable.loader !== loader) return;
+        asked.read = loader.highlyVariableGenes().then(genes => {
+          if (this._isDestroyed || this._highlyVariable !== asked) return;
           const marked = Array.isArray(genes) && genes.length > 0;
-          const changed = marked !== this._highlyVariable.marked;
-          this._highlyVariable = { loader, marked };
+          // None marked after all, the choice kept meanwhile goes.
+          const changed = marked !== asked.marked || (!marked && this._options?.onlyGenes === ONLY_HIGHLY_VARIABLE);
+          this._highlyVariable = { loader, marked, read: null };
           if (changed) this._refreshOptionsContext();
         }, error => {
-          if (this._isDestroyed || this._highlyVariable.loader !== loader) return;
+          if (this._isDestroyed || this._highlyVariable !== asked) return;
+          asked.read = null;
           this._notifications.error(`${joinFailure(`Highly variable genes could not be read`, sayFailure(error))}`, { ...failureDetails(error), category: 'analysis' });
         });
       }
     }
-    return this._highlyVariable.marked;
+    return this._highlyVariable.marked || (this._highlyVariable.read === null ? false : null);
+  }
+
+  /** Once it is known whether the data mapping marks highly variable genes (`_highlyVariableAvailable`), or that this cannot be read. @private */
+  async _whenHighlyVariableKnown(signal) {
+    for (this._highlyVariableAvailable(); !this._isDestroyed && this._highlyVariable.read !== null; this._highlyVariableAvailable()) {
+      await awaitWithSignal(this._highlyVariable.read, signal);
+    }
   }
 
   /**
@@ -1437,11 +1451,26 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
+   * The read of the names of the genes that what a person gave in the form waits for (`renderOptionsForm` `naming`), or
+   * null: Run waits with it, for the options are not what the form shows until then. @private
+   */
+  _namesGiven() {
+    return this._optionsForm?.naming()?.read ?? null;
+  }
+
+  /** What Run's reason is waiting for, the form's own names with it, or null. */
+  inputsBeingRead() {
+    return this._namesGiven() ?? this._runInputsRead();
+  }
+
+  /**
    * Why Run is refused (`runBlocker`), once what says so has been read: what
    * the matrices hold (in which values it would read its genes), and what is
    * being read for its options (`form`; the form's as it is by then, when not given).
    */
   async readyToRun(signal = null, form = undefined) {
+    const named = form === undefined ? this._whenNamesGiven(signal) : null;
+    if (named !== null) await named;
     const known = this._whenMatricesKnown(form ?? this._requireOptions(), signal);
     if (known !== null) await awaitWithSignal(known, signal);
     for (;;) {
@@ -1453,6 +1482,17 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       // Unmade meanwhile (made for a read alone, or closed), it keeps nothing of what was read: nothing known stops the run.
       if (this._isDestroyed) return null;
     }
+  }
+
+  /**
+   * Once what a person gave in the form is taken by the names of the genes (`_namesGiven`); null when nothing waits, so
+   * that a run takes the place of the one before it no later than it must.
+   * @private
+   * @returns {Promise<void>|null}
+   */
+  _whenNamesGiven(signal) {
+    const read = this._namesGiven();
+    return read === null ? null : awaitWithSignal(read, signal).then(() => this._whenNamesGiven(signal) ?? undefined);
   }
 
   /** Whether the form ends in a Run button. @protected */
@@ -1946,6 +1986,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
   /** Why Run is refused now, as the Run row says it, or null. */
   runBlocker() {
+    if (this._namesGiven() !== null) return READING_NAMES_LINE;
     return this._runBlockerNow(this._optionsTaken())?.sentence ?? null;
   }
 
@@ -2213,7 +2254,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     const goes = this._runGoes();
     const options = this._optionsTaken();
     this._runRow.cells.set(this.cellsLines());
-    const refusal = this._isLoading ? null : this._runBlockerNow(options);
+    const refusal = this._isLoading ? null : this._namesGiven() !== null ? { sentence: READING_NAMES_LINE, asSet: false } : this._runBlockerNow(options);
     const blocker = refusal?.sentence ?? null;
     const gone = this._isLoading ? null : this._goneOption(this._options);
     // A box that shows what its option refuses holds Run once pressed (`_pressRun`), which takes the person there.
@@ -2457,7 +2498,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     this._groups.restore(validated.groupsOf);
     this._importViewState(viewState);
     this._choosePages(validated.selectedPages ?? null);
-    this.showPages();
+    this._renderControls();
+    this._updateStale();
   }
 
   /**
@@ -3507,8 +3549,12 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    * @override
    */
   _renderControls() {
+    // Before the form goes: what a person gave stays theirs.
+    this._optionsForm?.handOn();
     this._optionsForm?.destroy();
     this._optionsForm = null;
+    this._pageSelector?.destroy();
+    this._pageSelector = null;
     this._dropRunRow();
     this._formContainer.innerHTML = '';
 
@@ -3548,6 +3594,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         });
       },
       onRefused: () => this._updateRunRow(),
+      onNaming: () => this._updateRunRow(),
       onViewChange: view => {
         // What the person opened or folded (`analysis.view.set`), the keys that changed.
         const before = this._folds;
@@ -3928,6 +3975,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    */
   async takeRun({ signal = null, again = null, given = null } = {}) {
     const refused = why => Object.assign(new RangeError(why), { code: 'analysis-run-blocked' });
+    const named = this._whenNamesGiven(signal);
+    if (named !== null) await named;
     const form = { ...structuredClone(this._requireOptions()), ...given };
     const waiting = await this.readyToRun(signal, form);
     if (waiting !== null) throw refused(waiting);
@@ -4304,8 +4353,25 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
   /** The shown result is kept, and marked stale where it is of other pages; nothing runs. @override */
   showPages() {
-    this._renderControls();
+    this._renewControls();
     this._updateStale();
+  }
+
+  /**
+   * The form is of the pages and the genes there are now. It follows them
+   * where it stands, its elements the same, so that a press in it, the focus
+   * and a word half typed hold; it is built only where it opens or closes
+   * (`validateRequirements`), and where its pages come or go.
+   * @override
+   */
+  _renewControls() {
+    const leads = this.offersPages() && this.dataLayer.getPages().length > 0;
+    if (this._optionsForm === null || leads !== (this._pageSelector != null) || !this.validateRequirements(this.getSelectedPages()).valid) {
+      this._renderControls();
+      return;
+    }
+    this._pageSelector?.showChoice(this.getSelectedPages());
+    this._refreshOptionsContext();
   }
 
   /** @override */
@@ -4399,14 +4465,13 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * The gene list was read after the first view (or could not be): the form
-   * is built again -- every choice kept -- so a form that waited for the
-   * genes opens, and every gene choice lists them.
+   * The gene list was read after the first view (or could not be): a form
+   * that waited for the genes opens, and every gene choice lists them.
    * @override
    */
   onGenesListed() {
     if (this._isDestroyed || this._formContainer === null) return;
-    this._renderControls();
+    this._renewControls();
   }
 
   /**

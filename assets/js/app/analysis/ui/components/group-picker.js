@@ -20,6 +20,11 @@
  * a bottom sheet. It lists any number of groups: only the rows in view are
  * built.
  *
+ * The form shows the picker its groups and its value again after every change,
+ * also of what a person did not do (a price, the browser's storage). A row
+ * stays the same element for as long as it offers the same group, ticked or
+ * not, and what moves a row waits for a press on one, so a tick is never lost.
+ *
  * Value: `{ mode: 'all' }` or `{ mode: 'subset', ids: [...] }` (the
  * `groups` option kind of `options/option-schema.js`). Every group checked
  * is `all`.
@@ -37,6 +42,8 @@ import { buttonClassName, createGroupSwatch } from '../../../ui/components/contr
 import { createControlMark, missingMark } from '../../../ui/components/control-mark.js';
 import { bindListKeys } from '../../../ui/components/list-keys.js';
 import { nameList } from '../../../ui/components/name-list.js';
+import { createPressHold } from '../../../ui/core/press-hold.js';
+import { placeChildren, writeText } from '../../../utils/dom-utils.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 
 /** A row's height until one is laid out: the stylesheet sets it. */
@@ -74,7 +81,7 @@ const OVERSCAN_ROWS = 8;
  *   has closed with another choice than it opened with, where a choice costs
  *   too much to be taken at every tick
  * @returns {{ root: HTMLDivElement, toggle: HTMLButtonElement, getValue: () => object,
- *   setValue: (value: object) => void, setGroups: (groups: object[], minCells?: number|null, gone?: ReadonlyArray<string>) => void,
+ *   setValue: (value: object, gone?: ReadonlyArray<string>) => void, setGroups: (groups: object[], minCells?: number|null, gone?: ReadonlyArray<string>) => void,
  *   open: () => void, close: () => void, destroy: () => void }}
  */
 export function createGroupPicker({
@@ -213,29 +220,28 @@ export function createGroupPicker({
     mark.set(missing === 0 ? null : missingMark(count === 1 ? undefined : `${formatCount(missing)} missing`));
     // One or two groups are named; more are counted, and all of them said as such. A list is what was chosen, never "all".
     const every = there.length === total && gone.length === 0 && !asList;
-    if (every && total !== 1) state.textContent = allText ?? (total === 0 ? `All ${noun}` : total === 2 ? `Both ${noun}` : `All ${formatCount(total)} ${noun}`);
-    else if (count > 0 && count <= 2) state.textContent = chosen.join(', ');
-    else state.textContent = count === 0 && asList ? 'None' : `${formatCount(there.length)} of ${formatCount(total)} ${noun}`;
+    let said = count === 0 && asList ? 'None' : `${formatCount(there.length)} of ${formatCount(total)} ${noun}`;
+    if (every && total !== 1) said = allText ?? (total === 0 ? `All ${noun}` : total === 2 ? `Both ${noun}` : `All ${formatCount(total)} ${noun}`);
+    else if (count > 0 && count <= 2) said = chosen.join(', ');
+    writeText(state, said);
     toggle.title = ownToggle !== null
-      ? `${label}: ${state.textContent}`
+      ? `${label}: ${said}`
       : count > 2 && !every ? chosen.join(', ') : '';
     const small = minCells === null ? 0 : groups.filter(isSmall).length;
     const smallText = small > 0 ? ` · ${formatCount(small)} small` : '';
     const goneText = gone.length > 0 ? ` · ${formatCount(gone.length)} missing` : '';
-    summary.textContent = `${formatCount(there.length)} of ${formatCount(total)} selected${smallText}${goneText}`;
+    writeText(summary, `${formatCount(there.length)} of ${formatCount(total)} selected${smallText}${goneText}`);
   };
 
   /** A change made here is a choice among the groups there are: what was gone is let go. */
   const emit = () => {
     if (gone.length > 0) {
       const inList = rows.contains(document.activeElement);
-      const at = inList ? /** @type {HTMLElement} */ (document.activeElement).dataset.groupId : undefined;
       gone = [];
       filterGroups();
       renderWindow(true);
-      // The rows are drawn again: the keyboard stays on the one it was on.
-      const boxes = [...rows.querySelectorAll('input')];
-      if (inList) (boxes.find(box => box.dataset.groupId === at) ?? boxes[0])?.focus({ preventScroll: true });
+      // The row the keyboard was on is one of those let go: it goes on from the first.
+      if (inList && !rows.contains(document.activeElement)) rows.querySelector('input')?.focus({ preventScroll: true });
     }
     settleAll();
     updateSummary();
@@ -250,6 +256,11 @@ export function createGroupPicker({
     row.appendChild(flag);
   };
 
+  /** What each row offers, and its parts. @type {WeakMap<Element, {group: object, small: boolean, box: HTMLInputElement, name: HTMLElement}>} */
+  const offers = new WeakMap();
+  const keyOf = group => (group.gone === true ? `gone ${group.name}` : `group ${group.id}`);
+  const isTicked = group => group.gone === true || checked.has(group.id);
+
   const buildRow = group => {
     const row = document.createElement('label');
     row.className = 'group-picker-row';
@@ -258,6 +269,7 @@ export function createGroupPicker({
     const name = document.createElement('span');
     name.className = 'group-picker-name';
     names.write(name, group.name);
+    offers.set(row, { group, small: isSmall(group), box, name });
     if (group.gone === true) {
       box.checked = true;
       box.dataset.gone = group.name;
@@ -281,15 +293,26 @@ export function createGroupPicker({
     return row;
   };
 
+  /** The groups' rows: the ones there already where they offer the same, their ticks set. */
+  const rowsOf = groupsInView => {
+    const there = new Map([...rows.children].filter(row => offers.has(row)).map(row => [keyOf(offers.get(row).group), row]));
+    return groupsInView.map(group => {
+      const row = there.get(keyOf(group));
+      const offered = row === undefined ? null : offers.get(row);
+      const same = offered !== null && offered.small === isSmall(group)
+        && ['name', 'count', 'color', 'missing'].every(part => offered.group[part] === group[part]);
+      if (!same) return buildRow(group);
+      names.write(offered.name, group.name);
+      offered.box.checked = isTicked(group);
+      return row;
+    });
+  };
+
   let renderedStart = 0;
   let renderedEnd = 0;
-  const buildRows = (from, to) => {
-    const fragment = document.createDocumentFragment();
-    for (let index = from; index < to; index++) fragment.appendChild(buildRow(filtered[index]));
-    return fragment;
-  };
-  // A scroll keeps the rows that stay in view, the focused one with them;
-  // `force` draws every row again, for other groups or other ticks.
+  // Rows that stay are the same elements, the focused one with them; `force`
+  // draws also where the same stretch of the list is in view: other groups or
+  // other ticks.
   const renderWindow = (force = false) => {
     const rowHeight = rows.querySelector('.group-picker-row')?.offsetHeight || ESTIMATED_ROW_HEIGHT_PX;
     const viewport = list.clientHeight || rowHeight * 10;
@@ -298,23 +321,20 @@ export function createGroupPicker({
     if (!force && start === renderedStart && end === renderedEnd) return;
     topSpacer.style.height = `${start * rowHeight}px`;
     bottomSpacer.style.height = `${(filtered.length - end) * rowHeight}px`;
-    if (force || start >= renderedEnd || end <= renderedStart) {
-      rows.replaceChildren(buildRows(start, end));
-    } else {
-      for (let index = renderedStart; index < start; index++) rows.firstElementChild?.remove();
-      for (let index = end; index < renderedEnd; index++) rows.lastElementChild?.remove();
-      if (start < renderedStart) rows.prepend(buildRows(start, renderedStart));
-      if (end > renderedEnd) rows.append(buildRows(renderedEnd, end));
-    }
     renderedStart = start;
     renderedEnd = end;
-    if (filtered.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'empty-state';
-      empty.textContent = groups.length === 0 ? `No ${noun}.` : 'No matches.';
-      rows.appendChild(empty);
+    if (filtered.length > 0) {
+      placeChildren(rows, rowsOf(filtered.slice(start, end)));
+      names.keep(rows.querySelectorAll('.group-picker-name'));
+      return;
     }
+    names.keep([]);
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = groups.length === 0 ? `No ${noun}.` : 'No matches.';
+    rows.replaceChildren(empty);
   };
+  const redraw = createPressHold(rows, signal);
 
   const filterGroups = () => {
     const query = search.value.trim().toLowerCase();
@@ -336,6 +356,8 @@ export function createGroupPicker({
     const box = event.target;
     if (!(box instanceof HTMLInputElement)) return;
     if (box.dataset.groupId !== undefined) {
+      // A group that went while its row was pressed is no choice any more.
+      if (!groups.some(group => group.id === box.dataset.groupId)) return;
       if (box.checked) checked.add(box.dataset.groupId);
       else checked.delete(box.dataset.groupId);
     } else if (box.dataset.gone === undefined) {
@@ -455,24 +477,21 @@ export function createGroupPicker({
       checked = new Set(chosen.filter(id => !lost.has(id) && (groups.length === 0 || known.has(id))));
     }
     filterGroups();
-    renderWindow(true);
     updateSummary();
+    redraw(() => renderWindow(true));
   };
 
-  const setValue = value => {
-    gone = [];
-    if (value?.mode === 'all') {
-      all = true;
-      checked = new Set(groups.map(group => group.id));
-    } else if (value?.mode === 'subset' && Array.isArray(value.ids)) {
-      all = false;
-      checked = new Set(value.ids);
-    } else {
+  /** Show a value; `nextGone`: the names of it that no group has now, as for `setGroups`. */
+  const setValue = (value, nextGone = []) => {
+    if (value?.mode !== 'all' && !(value?.mode === 'subset' && Array.isArray(value.ids))) {
       throw new TypeError('Group picker value must be { mode: "all" } or { mode: "subset", ids }');
     }
+    gone = [...nextGone];
+    all = value.mode === 'all';
+    checked = new Set(all ? groups.map(group => group.id) : value.ids.filter(id => !gone.includes(id)));
     filterGroups();
-    renderWindow(true);
     updateSummary();
+    redraw(() => renderWindow(true));
   };
 
   setGroups(initialGroups ?? [], initialMinCells);

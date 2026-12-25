@@ -13,10 +13,11 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
 import { chooseNavigationMode, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 // Every test here draws a multiview grid frame by frame, some at pixel ratio
 // 2 (four times the pixels). The macOS Firefox runners render in software,
@@ -86,7 +87,7 @@ async function waitForViewerSettled(page) {
 
 async function openGrid(page, viewCount) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -115,6 +116,8 @@ async function growGrid(page, viewCount) {
     window._cellucidViewer.setViewLayout('grid', 'live');
   });
   await waitForViewerSettled(page);
+  // A notice over the lower right pane would take the click meant for it.
+  await clearNotices(page);
 }
 
 /**
@@ -263,16 +266,19 @@ function expectGridFillsUncoveredWidth(measured, label) {
  * canvas size is the canvas's own. The viewer learns a new canvas size from
  * the canvas's resize observer, which reports in a rendering update after the
  * window changed; until then its frame loop can be settled on the old size.
+ * After a drag or a change of the window the layout agrees with both before
+ * the page has taken either, so the caller names the change it waits for.
  */
-async function waitForSettledLayout(page) {
+async function waitForSettledLayout(page, changed = () => true) {
   await expect.poll(async () => {
     const measured = await measure(page);
     return {
+      changed: changed(measured),
       leftAtSidebar: Math.abs(measured.presentedLeft - measured.coveredRight) <= 1,
       sizeAtCanvas: measured.layoutSize.width === measured.canvas.right - measured.canvas.left
         && measured.layoutSize.height === measured.canvas.bottom - measured.canvas.top,
     };
-  }).toEqual({ leftAtSidebar: true, sizeAtCanvas: true });
+  }).toEqual({ changed: true, leftAtSidebar: true, sizeAtCanvas: true });
   await waitForViewerSettled(page);
   return measure(page);
 }
@@ -374,13 +380,13 @@ test('grid cells stay equal and uncovered through every sidebar and window chang
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width / 2 + 70, box.y + 40, { steps: 4 });
-      const midDrag = await waitForSettledLayout(page);
+      const midDrag = await waitForSettledLayout(page, now => now.coveredRight > open.coveredRight + 50);
       expect(midDrag.coveredRight).toBeGreaterThan(open.coveredRight + 50);
       expectEqualUncoveredCells(midDrag, 'mid resize drag');
       expectGridFillsUncoveredWidth(midDrag, 'mid resize drag');
       await page.mouse.move(box.x + box.width / 2 + 140, box.y + 40, { steps: 4 });
       await page.mouse.up();
-      const dragged = await waitForSettledLayout(page);
+      const dragged = await waitForSettledLayout(page, now => now.coveredRight > midDrag.coveredRight + 50);
       expect(dragged.coveredRight).toBeGreaterThan(midDrag.coveredRight + 50);
       expectEqualUncoveredCells(dragged, 'after resize drag');
       expectGridFillsUncoveredWidth(dragged, 'after resize drag');
@@ -406,7 +412,7 @@ test('grid cells stay equal and uncovered through every sidebar and window chang
 
       // Window resize while closed, then the open slide.
       await page.setViewportSize({ width: 1280, height: 720 });
-      const resizedClosed = await waitForSettledLayout(page);
+      const resizedClosed = await waitForSettledLayout(page, now => now.canvas.right === 1280);
       expect(resizedClosed.canvas.right).toBe(1280);
       expectEqualUncoveredCells(resizedClosed, 'window resized, closed');
       expectGridFillsUncoveredWidth(resizedClosed, 'window resized, closed');
@@ -424,7 +430,7 @@ test('grid cells stay equal and uncovered through every sidebar and window chang
       expectGridFillsUncoveredWidth(reopened, 'reopened');
 
       await page.setViewportSize({ width: 1440, height: 900 });
-      const resizedOpen = await waitForSettledLayout(page);
+      const resizedOpen = await waitForSettledLayout(page, now => now.canvas.right === 1440);
       expectEqualUncoveredCells(resizedOpen, 'window resized, open');
       expectGridFillsUncoveredWidth(resizedOpen, 'window resized, open');
 
@@ -452,7 +458,7 @@ test('grid cells stay equal and uncovered through every sidebar and window chang
       await page.mouse.down();
       await page.mouse.move(widened.x + widened.width / 2 - 140, widened.y + 40, { steps: 4 });
       await page.mouse.up();
-      const narrowed = await waitForSettledLayout(page);
+      const narrowed = await waitForSettledLayout(page, now => Math.abs(now.coveredRight - open.coveredRight) <= 1);
       expect(Math.abs(narrowed.coveredRight - open.coveredRight)).toBeLessThanOrEqual(1);
     });
   }

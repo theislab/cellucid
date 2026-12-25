@@ -19,6 +19,7 @@ import { defaultHistoryStore } from '../history/autosave-store.js';
 import { getActionCatalog, getStateDomains } from '../actions/index.js';
 import { staleOfRecords } from '../history/provenance.js';
 import { pageVersion } from '../utils/page-version.js';
+import { throwIfAborted } from '../../utils/abort.js';
 
 /**
  * What each history of a library file holds: all of what its saved state
@@ -42,17 +43,20 @@ function branchOrder(a, b) {
  *
  * @param {string} id
  * @param {{store?: ReturnType<typeof defaultHistoryStore>, app?: {version: string, catalog: string}|null, version?: string|null,
- *   catalog?: ReturnType<typeof getActionCatalog>, domains?: ReturnType<typeof getStateDomains>}} [options] - `app`: the stamp of
- *   what writes it (made here for `version` when null)
+ *   catalog?: ReturnType<typeof getActionCatalog>, domains?: ReturnType<typeof getStateDomains>, signal?: AbortSignal|null}} [options] -
+ *   `app`: the stamp of what writes it (made here for `version` when null); `signal`: ends it, between its reads and while it writes
  * @returns {Promise<{blob: Blob, paused: boolean, updatedAt: number}>} `paused`: changes made while recording was
  *   paused were left out; `updatedAt`: when what was written had last changed (`autosave.js` `markInFile`)
  */
 export async function savedStateAsSessionFile(id, {
-  store = defaultHistoryStore(), app = null, version = pageVersion(), catalog = getActionCatalog(), domains = getStateDomains(),
+  store = defaultHistoryStore(), app = null, version = pageVersion(), catalog = getActionCatalog(), domains = getStateDomains(), signal = null,
 } = {}) {
   const source = await openSavedState(id, store);
+  throwIfAborted(signal);
   const eager = await source.readEager();
+  throwIfAborted(signal);
   const rest = await source.readRest();
+  throwIfAborted(signal);
   const values = new Map([...eager.values, ...rest.values]);
   const paused = eager.history.histories.some(history => history.paused?.draft != null);
   // A file holds no paused draft (a page squashes it into a step first; a
@@ -93,6 +97,7 @@ export async function savedStateAsSessionFile(id, {
     },
     library: await carriedLibrary(ownLibraryNamed(histories, hash => values.get(hash))),
     chrome: source.chrome,
+    signal,
   });
   return { blob, paused, updatedAt: source.entry.updatedAt };
 }

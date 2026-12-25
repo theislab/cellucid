@@ -221,16 +221,27 @@ export function createComputedRefs({ refer, forget, onError = () => {} }) {
      *
      * @param {object} history - `createHistoryController`'s
      * @param {{savedId?: () => string|null|Promise<string|null>}} [options]
-     * @returns {{sync: () => Promise<unknown>, stop: () => void}} `sync`: tell now (the saved state was first written)
+     * @returns {{sync: () => Promise<unknown>, namedBy: (id: string|null) => boolean, stop: () => void}} `sync`: tell now
+     *   (the saved state was first written); `namedBy(id)`: whether the saved state `id` names all it keeps, or keeps
+     *   nothing: what only the tab names is removed once the tab is gone (`data/kept/room.js` `collectKept`)
      */
     follow(history, { savedId = () => null } = {}) {
       told.clear();
+      let telling = 0;
+      let namedIn = null;
       const sync = async () => {
         if (history.destroyed) return;
-        const { tab, kept, scopes } = resultsOf(history);
-        const tabTold = tell({ kind: 'tab' }, tab, scopes);
-        const id = await savedId();
-        await (id === null || history.destroyed ? tabTold : tell({ kind: 'history', id }, kept, scopes));
+        telling++;
+        try {
+          const { tab, kept, scopes } = resultsOf(history);
+          const tabTold = tell({ kind: 'tab' }, tab, scopes);
+          const id = await savedId();
+          if (id === null || history.destroyed) return await tabTold;
+          await tell({ kind: 'history', id }, kept, scopes);
+          namedIn = id;
+        } finally {
+          telling--;
+        }
       };
       const touches = (history, ids) => (ids ?? []).some(id => {
         const step = history?.steps.get(id);
@@ -247,7 +258,11 @@ export function createComputedRefs({ refer, forget, onError = () => {} }) {
         void sync().catch(onError);
       });
       void sync().catch(onError);
-      return { sync, stop };
+      return {
+        sync,
+        namedBy: id => (id !== null && namedIn === id && telling === 0) || history.destroyed || resultsOf(history).kept.length === 0,
+        stop,
+      };
     },
     /**
      * A saved state was made of `history` as it is now (a named save): it

@@ -67,6 +67,20 @@
   overflow-anchor: none;
 }
 
+/* How far the sidebar scrolls while a press in it is held
+   (app/ui/core/sidebar-anchor.js), whatever goes away meanwhile: nothing to
+   see, to press or to hear, and out of the panels' flow, so no panel is laid
+   out for it. A box with no width would not count as something to scroll to. */
+.sidebar-room {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 #sidebar.hidden {
   transform: translateX(calc(-1 * (var(--sidebar-width) + var(--space-5))));
   opacity: 0;
@@ -189,18 +203,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
   padding: var(--space-2) var(--space-1-5) var(--space-2);
-  border: 0;
-  background: none;
-  cursor: pointer;
 }
 
-.sidebar-brand-link:hover:not(:disabled) {
+.sidebar-brand-link:hover {
   background: var(--color-surface-tertiary);
 }
 
-.sidebar-brand-link:active:not(:disabled) {
+.sidebar-brand-link:active {
   background: var(--color-border-light);
 }
 
@@ -209,19 +219,13 @@
   outline-offset: 2px;
 }
 
+/* Its file for the dark theme: components/_brand-card.css. */
 .sidebar-logo {
-  width: 100%;
-  max-width: 220px;
-  height: auto;
   display: block;
-}
-
-/* The wordmark is gray-scale ink drawn for a light surface. In the dark theme
-   it is inverted (the hue rotation keeps any tint where it was), so the brand
-   card follows the theme like every other surface instead of staying a white
-   block. The brand card's wordmark does the same (components/_welcome.css). */
-:root[data-theme="dark"] .sidebar-logo {
-  filter: invert(1) hue-rotate(180deg);
+  width: auto;
+  max-width: 100%;
+  height: 38px;
+  object-fit: contain;
 }
 
 /* The find field (app/ui/find/find-field.js): under the logo, joined to its

@@ -68,7 +68,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
@@ -165,7 +165,7 @@ function pbmcReference() {
 async function pickSynthetic(page) {
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=compute-workflow-counts`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), SYNTHETIC_FILE);
@@ -182,7 +182,7 @@ async function openPbmc(page) {
   await openSessionSectionsOnLoad(page);
   const catalog = `http://127.0.0.1:${server.address().port}/`;
   await page.goto(`${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=pbmc10k`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(PBMC_NAME, { timeout: 120_000 });
   await openCollapsedPanels(page);
   return { file: PBMC_FILE, close: () => stopServing(server) };
@@ -365,7 +365,7 @@ for (const workflow of WORKFLOWS) {
           const label = leiden.get(cell);
           if (label !== null && label !== undefined) held.set(label, (held.get(label) ?? 0) + 1);
         }
-        const [cluster] = [...held].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))[0];
+        const [cluster] = [...held].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]), 'en'))[0];
         const top = topOf.get(String(cluster)) ?? [];
         expect(top.some(gene => population.markers.includes(gene)), `${population.name}: cluster ${cluster}'s first ${MARKER_TOP} genes ${top.join(', ')} hold one of ${population.markers.join(', ')}`).toBe(true);
         if (!renames.has(String(cluster))) renames.set(String(cluster), population.name);

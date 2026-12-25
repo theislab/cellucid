@@ -24,6 +24,7 @@ import {
 } from '../../components/controls.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { namedCellCount } from '../../../state/domains/cell-positions.js';
 
@@ -210,7 +211,7 @@ export function initHighlightSummaryUI(options) {
       countText = `${formatCount(visibleCount)} of ${formatCount(totalCount)} highlighted cells visible`;
     }
     for (const countEl of highlightCountEls) {
-      if (countEl.textContent !== countText) countEl.textContent = countText;
+      writeText(countEl, countText);
     }
     // Clear hides itself once nothing is highlighted: the focus it had
     // moves to the list, not to the page.

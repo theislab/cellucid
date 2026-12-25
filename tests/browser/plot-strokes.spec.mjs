@@ -20,7 +20,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
@@ -55,7 +55,7 @@ async function openDataset(page) {
     root: ROOT, datasetId: DATASET_ID, name: 'Plot strokes fixture', cellCount: CELL_COUNT,
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Plot strokes fixture');
   await act(page, 'view.embedding.set', { view: 'View 1', embedding: { key: 'X_umap_2d', columns: [0, 1] } });

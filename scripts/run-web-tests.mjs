@@ -5,9 +5,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Worker, setEnvironmentData } from 'node:worker_threads';
 
+import { filesOfPart } from './lib/contract-parts.mjs';
+import { machineContracts } from './lib/machine-contracts.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 import {
   makeRunScratch, removeScratch as removeScratchFolder, runScratchFolder, scratchEnvironment, sweepEndedRuns,
 } from './lib/run-scratch.mjs';
+import { CONTRACT_TRIES, RED_FOR_CERTAIN, SECOND_TRIES_VARIABLE, inShort, openRecord, triesAgain } from './lib/second-tries.mjs';
 import { durationsFile, longestFirst, readDurations, recordDurations, recordOf } from './lib/test-durations.mjs';
 import { SPARE_MB, UNMEASURED_MB, plannedMb, usableMemory, watchGroup, watchThread } from './lib/test-memory.mjs';
 import { coreTestFiles } from './test-suites.mjs';
@@ -19,19 +23,34 @@ const testsDirectory = path.join(repositoryRoot, 'tests');
 
 // `--core`: the core contract tests (`scripts/test-suites.mjs`, `npm run
 // test:core`). Else the files named on the command line, else every contract
-// test.
+// test, or of them with `--of-the-machine` those that ask something of the
+// machine itself (`scripts/lib/machine-contracts.mjs`), and with `--part=k/n`
+// one part (`scripts/lib/contract-parts.mjs`).
 const named = process.argv.slice(2);
 if (named.includes('--core') && named.length > 1) {
   throw new Error('--core runs the core contract tests and takes no file.');
 }
-const testFiles = named[0] === '--core'
-  ? coreTestFiles()
-  : named.length > 0
-    ? named.map(file => path.resolve(file))
-    : readdirSync(testsDirectory, { withFileTypes: true })
-      .filter(entry => entry.isFile() && entry.name.endsWith('.test.mjs'))
-      .map(entry => path.join(testsDirectory, entry.name))
-      .sort();
+const PART = '--part=';
+const OF_THE_MACHINE = '--of-the-machine';
+const part = named.find(argument => argument.startsWith(PART))?.slice(PART.length) ?? null;
+const ofTheMachine = named.includes(OF_THE_MACHINE);
+if ((part !== null || ofTheMachine) && named.length > Number(part !== null) + Number(ofTheMachine)) {
+  throw new Error(`${PART}k/n runs one part of every contract test, or with ${OF_THE_MACHINE} of those that ask something of the machine, and takes no file.`);
+}
+const everyTestFile = () => readdirSync(testsDirectory, { withFileTypes: true })
+  .filter(entry => entry.isFile() && entry.name.endsWith('.test.mjs'))
+  .map(entry => path.join(testsDirectory, entry.name))
+  .sort();
+function chosenTestFiles() {
+  if (named[0] === '--core') return coreTestFiles();
+  if (named.length > 0 && part === null && !ofTheMachine) return named.map(file => path.resolve(file));
+  const every = everyTestFile();
+  const chosen = ofTheMachine ? machineContracts(every) : every;
+  const own = part === null ? chosen : filesOfPart(chosen, part);
+  if (ofTheMachine) process.stdout.write(`ℹ ${chosen.length} of ${every.length} files ask something of the machine itself${part === null ? '' : `; ${own.length} of them are part ${part}`}\n`);
+  return own;
+}
+const testFiles = chosenTestFiles();
 
 if (testFiles.length === 0) {
   throw new Error(`No web contract tests found in ${testsDirectory}`);
@@ -56,6 +75,12 @@ const PARALLEL = wholeNumber('CELLUCID_TEST_FILES_AT_ONCE', 'files') ?? Math.max
 // states it.
 const namedMemory = wholeNumber('CELLUCID_TEST_MEMORY_MB', 'MB');
 const MEMORY = namedMemory === null ? usableMemory() : { limitMb: namedMemory, freeMb: namedMemory };
+
+/** How many of its slowest files a run names at its end. */
+const SLOWEST_SAID = 10;
+
+/** Whether a file that failed runs again (`tryFailedAgain`); read before anything runs, so a wrong value ends the run at once. */
+const TRIES_AGAIN = triesAgain(process.env);
 
 /** The setting `name`, a whole number from 1 (of `unit`), or null when it is not set. */
 function wholeNumber(name, unit) {
@@ -115,6 +140,12 @@ makeRunScratch(runScratch);
 process.on('exit', () => removeScratch(runScratch));
 /** How many files have had a scratch folder: each its own, by its number. */
 let scratches = 0;
+/**
+ * Where Node keeps the compiled code of the modules this run's files load (`NODE_COMPILE_CACHE`): hundreds of files and
+ * the workers they start each load the same modules in a thread or process of their own, and all but the first take
+ * them compiled. A caller's own setting stands.
+ */
+const COMPILED = path.join(runScratch, 'compiled');
 
 /** Stop `child` and every process it started (a subprocess one of its tests left running). */
 function stopTree(child) {
@@ -170,7 +201,9 @@ function runFile(file, run) {
     const inProcess = runsInOwnProcess(file);
     const scratch = path.join(runScratch, String(scratches++));
     mkdirSync(scratch);
-    const env = { ...process.env, ...scratchEnvironment(scratch) };
+    // Second tries are this run's: a test that starts a runner of its own says itself whether that one has any.
+    const { [SECOND_TRIES_VARIABLE]: _again, ...inherited } = process.env;
+    const env = { NODE_COMPILE_CACHE: COMPILED, ...inherited, ...scratchEnvironment(scratch) };
     let output = '';
     let pending = '';
     // A monotonic clock: a wall clock the host steps (NTP on a CI machine
@@ -299,13 +332,15 @@ const sized = mb => (mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${Ma
 const largest = queue.reduce((most, file) => (heldMb(file) > heldMb(most) ? file : most));
 if (heldMb(largest) > MEMORY.freeMb) {
   const needs = `${measuredMb(largest) === null ? 'may need' : 'needs'} ${sized(heldMb(largest))}`;
-  const refusal = `✖ not enough memory: ${path.relative(repositoryRoot, largest)} ${needs}, `
+  const refusal = `✖ not enough memory: ${relativePath(repositoryRoot, largest)} ${needs}, `
     + `and these tests may use ${sized(MEMORY.freeMb)} (${sized(MEMORY.limitMb)} less what is in use)\n`;
   await new Promise(resolve => { process.stdout.write(refusal, resolve); });
   process.exit(1);
 }
 
 const results = [];
+/** When the first file started, on `performance.now()`'s clock. */
+const begun = performance.now();
 /** Each file's wall time and memory in this run, from its start to its end, however it ended. */
 const measured = new Map();
 
@@ -358,6 +393,7 @@ function startFiles() {
         void runFile(file, run).then(result => {
           measured.set(file, { ms: performance.now() - started, mb: result.mb });
           underWay.delete(run);
+          results.push(result);
           tell(result);
           next();
         });
@@ -370,8 +406,7 @@ function startFiles() {
 
 /** Say one file's result as it ends. */
 function tell(result) {
-  results.push(result);
-  const name = path.relative(repositoryRoot, result.file);
+  const name = relativePath(repositoryRoot, result.file);
   process.stdout.write(`# ${result.ok ? 'ok' : 'not ok'} ${name}\n${result.output}`);
   if (result.stalled !== null) {
     process.stdout.write(`# ${name}: no test finished for ${result.stalled.seconds} s, so it was stopped; the last finished: ${result.stalled.lastTest ?? 'none'}\n`);
@@ -380,7 +415,96 @@ function tell(result) {
   }
 }
 
+/** The first failure a file's TAP names: its test, its line in the file, what it says; or how the file ended. */
+function firstFailure({ file, output, stalled, ended }) {
+  if (stalled !== null) {
+    return { title: `after "${stalled.lastTest ?? 'its start'}"`, line: null, error: `no test finished for ${stalled.seconds} s` };
+  }
+  for (const [, title, details] of output.matchAll(/^\s*not ok \d+ - (.*)\n\s*---\n([\s\S]*?)^\s*\.\.\.$/gm)) {
+    // A test whose subtests failed says nothing of its own.
+    if (details.includes("failureType: 'subtestsFailed'")) continue;
+    const line = /^\s*location: '.*:(\d+):\d+'$/m.exec(details);
+    // Its text is on the same line, or below it (`|-`) and indented deeper than the key.
+    const said = /^(?<indent> *)error: (?:\|-?\n(?<below>(?:\k<indent> +.*\n|[ \t]*\n)*)|(?<inline>.*))/m.exec(details)?.groups;
+    return { title, line: line === null ? null : Number(line[1]), error: said?.below ?? said?.inline?.replace(/^(['"])(.*)\1$/, '$2') ?? 'failed' };
+  }
+  const uncaught = /^# the file's (?:thread|process) .*$/m.exec(output);
+  return { title: path.basename(file), line: null, error: uncaught?.[0].slice(2) ?? ended ?? 'it failed outside its tests' };
+}
+
+/**
+ * Where the workflow asks for it (`scripts/lib/second-tries.mjs`), run each
+ * file that failed again, once the others have ended and with none beside it:
+ * a file that then passes is unstable, and only one that failed every time
+ * fails the run.
+ */
+async function tryFailedAgain() {
+  const record = openRecord(repositoryRoot, 'contract', process.env);
+  record.ran(null, results.map(({ file }) => relativePath(repositoryRoot, file)));
+  let red = 0;
+  for (const [index, first] of results.entries()) {
+    if (first.ok) continue;
+    const name = relativePath(repositoryRoot, first.file);
+    let last = first;
+    let tries = 1;
+    while (!last.ok && tries < CONTRACT_TRIES && red < RED_FOR_CERTAIN) {
+      tries += 1;
+      process.stdout.write(`# ${name} failed; it runs again alone, run ${tries} of ${CONTRACT_TRIES}\n`);
+      last = await runFile(first.file, { memory: null });
+      tell(last);
+    }
+    results[index] = last;
+    if (last.ok) unstable.push(name);
+    else red += 1;
+    const { title, line, error } = firstFailure(first);
+    record.add({
+      outcome: last.ok ? 'unstable' : 'red',
+      file: name.split(path.sep).join('/'),
+      line,
+      spec: null,
+      title,
+      engine: null,
+      error: inShort(error),
+      tries,
+      why: last.ok || tries === CONTRACT_TRIES ? null : `${red - 1} files had failed every time, so the run was red already`,
+      evidence: [],
+    });
+  }
+}
+
+/**
+ * What the run took: its wall time and processor seconds, and where it ran more files than it names, its slowest ones.
+ * A file's seconds are those it took beside the others, so they say which files to look at and not what each costs
+ * (`scripts/list-heavy-contract-tests.py` measures that). Nothing fails by them.
+ */
+function costLines() {
+  const seconds = ms => (ms / 1000).toFixed(1);
+  const processor = processorSeconds();
+  const lines = [`took ${seconds(performance.now() - begun)} s on ${os.availableParallelism()} processors${processor === null ? '' : `, ${processor.toFixed(1)} processor seconds`}`];
+  if (measured.size <= SLOWEST_SAID) return lines;
+  const slowest = [...measured].sort(([, one], [, other]) => other.ms - one.ms).slice(0, SLOWEST_SAID);
+  const whole = [...measured.values()].reduce((sum, { ms }) => sum + ms, 0);
+  const share = slowest.reduce((sum, [, { ms }]) => sum + ms, 0) / whole;
+  return [...lines, `slowest ${SLOWEST_SAID} of ${measured.size} files, ${Math.round(100 * share)}% of the seconds of all:`, ...slowest.map(([file, { ms }]) => `  ${seconds(ms).padStart(6)} s ${relativePath(repositoryRoot, file)}`)];
+}
+
+/**
+ * The processor seconds of this process, its files' threads with it, and of every process its files ran in or started;
+ * null where the system does not say what a process's children took (Linux says it in `/proc/self/stat`, in hundredths
+ * of a second).
+ */
+function processorSeconds() {
+  if (process.platform !== 'linux') return null;
+  // After the command's name, which is in parentheses and may hold any character: utime, stime, cutime and cstime are the
+  // line's fields 14 to 17, the state after the name its third.
+  const fields = readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1).split(' ');
+  return fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) / 100;
+}
+
 await startFiles();
+/** The files that failed and then passed alone. */
+const unstable = [];
+if (TRIES_AGAIN) await tryFailedAgain();
 
 const unwrittenDurations = recordDurations(DURATIONS, repositoryRoot, measured);
 if (unwrittenDurations !== null) {
@@ -394,10 +518,14 @@ for (const { counts, ok } of results) {
   // ended, its exit code, a stall, a signal) is a failure the TAP counts miss.
   if (!ok && !(counts.fail > 0)) totals.fail = (totals.fail ?? 0) + 1;
 }
-const failed = results.filter(result => !result.ok).map(result => path.relative(repositoryRoot, result.file)).sort();
+const failed = results.filter(result => !result.ok).map(result => relativePath(repositoryRoot, result.file)).sort();
 process.stdout.write(`\nℹ files ${results.length}\n`);
 for (const key of ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) {
   process.stdout.write(`ℹ ${key} ${totals[key] ?? 0}\n`);
+}
+for (const line of costLines()) process.stdout.write(`ℹ ${line}\n`);
+if (unstable.length > 0) {
+  process.stdout.write(`⚠ unstable files, which failed and then passed alone:\n${unstable.map(file => `⚠ ${file}`).join('\n')}\n`);
 }
 if (failed.length > 0) {
   process.stdout.write(`✖ failing files:\n${failed.map(file => `✖ ${file}`).join('\n')}\n`);

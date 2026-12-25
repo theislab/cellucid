@@ -21,6 +21,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { brotliDecompressSync } from 'node:zlib';
 
+import { relativePath } from './lib/relative-path.mjs';
+
 /** The stylesheet that declares the interface's font faces. */
 export const FONT_FACES_CSS = 'assets/css/base/_fonts.css';
 
@@ -230,7 +232,7 @@ function walk(directory, keep, into) {
  */
 export function* interfaceTexts(rootDir, holding) {
   const ts = createRequire(path.join(rootDir, 'package.json'))('typescript');
-  const relative = file => path.relative(rootDir, file).split(path.sep).join('/');
+  const relative = file => relativePath(rootDir, file);
   for (const file of walk(path.join(rootDir, 'assets', 'js'), name => name.endsWith('.js'), [])) {
     const source = readFileSync(file, 'utf8');
     if (!holding.test(source)) continue;

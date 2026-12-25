@@ -22,17 +22,12 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import v8 from 'node:v8';
-import vm from 'node:vm';
 
 import {
   WARM_UP_FAILED, expectNoFailedWarmUp, forgetFailedWarmUps, nameWhatPagesSaid, notificationsMark, notificationsShown, watchWhatPagesSay, whenNotified,
 } from './browser/helpers/what-pages-said.mjs';
+import { letGo } from './helpers/collect-garbage.mjs';
 import { standInContext, standInPage } from './helpers/stand-in-page.mjs';
-
-// A full collection on demand, to show what the record lets go is gone.
-v8.setFlagsFromString('--expose-gc');
-const collectGarbage = vm.runInNewContext('gc');
 
 /**
  * A document of the stand-in DOM, as `notification-center.js` changes it: notifications added (each, or inside an
@@ -182,10 +177,7 @@ test('a notification taken off the page is let go: its last state is kept, its o
   ]);
   assert.deepEqual(notices[0].states.map(state => state.message), ['Saving…', 'Saved', 'Saved to my-session.cellucid-session']);
 
-  // Past the job that made the references: then a collection takes what nothing holds.
-  await new Promise(resolve => setImmediate(resolve));
-  collectGarbage();
-  assert.deepEqual(gone.map(({ held }) => held.deref() === undefined), [true, true, true], 'the record holds no element it let go');
+  await letGo(gone.map(({ held }) => held), 'the notices off the page');
 });
 
 test('a notification moved within the page stays watched; one put back on the page is the notice it was', async () => {

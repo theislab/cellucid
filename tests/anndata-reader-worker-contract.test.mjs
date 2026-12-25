@@ -319,9 +319,9 @@ test('the read activity log keeps the open dataset\'s operations and describes t
   const debugCalls = [];
   console.debug = (...args) => debugCalls.push(args);
   try {
-    log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'running', requests: 1, bytesFetched: 100, cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 5, progress: null, detail: null });
-    log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'done', requests: 3, bytesFetched: 4096, cacheHits: 1, chunks: 2, decodedBytes: 8192, elapsedMs: 12, progress: null, detail: null });
-    log.record({ id: 2, kind: 'genes', label: '1 gene of X', status: 'done', requests: 1, bytesFetched: 10, cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 3, progress: null, detail: null });
+    log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'running', requests: 1, bytesFetched: 100, from: [], cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 5, progress: null, detail: null });
+    log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'done', requests: 3, bytesFetched: 4096, from: [], cacheHits: 1, chunks: 2, decodedBytes: 8192, elapsedMs: 12, progress: null, detail: null });
+    log.record({ id: 2, kind: 'genes', label: '1 gene of X', status: 'done', requests: 1, bytesFetched: 10, from: [], cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 3, progress: null, detail: null });
     assert.deepEqual(seen, [], 'reports are acted on once per frame, not as they arrive');
     log.flush();
   } finally {
@@ -337,10 +337,10 @@ test('the read activity log keeps the open dataset\'s operations and describes t
   log.clear();
   const told = [];
   const listen = log.subscribe(activity => told.push(activity));
-  log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'running', requests: 1, bytesFetched: 100, cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 5, progress: null, detail: null });
+  log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'running', requests: 1, bytesFetched: 100, from: [], cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 5, progress: null, detail: null });
   log.flush();
   assert.equal(log.entries().length, 1, 'an operation under way is kept');
-  log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'done', requests: 3, bytesFetched: 4096, cacheHits: 1, chunks: 2, decodedBytes: 8192, elapsedMs: 12, progress: null, detail: null });
+  log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'done', requests: 3, bytesFetched: 4096, from: [], cacheHits: 1, chunks: 2, decodedBytes: 8192, elapsedMs: 12, progress: null, detail: null });
   console.debug = () => {};
   try {
     log.flush();

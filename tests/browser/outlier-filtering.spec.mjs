@@ -1,7 +1,8 @@
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -38,7 +39,7 @@ function observeProductErrors(page) {
 test('latent-space outlier filtering uses the active field raw quantiles', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
 
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
@@ -74,9 +75,11 @@ test('latent-space outlier filtering uses the active field raw quantiles', async
   // outlier filter keeps hiding its cells, and is listed, while the view is
   // colored by another field.
   await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await whenActionsDone(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing 60 of 120 cells');
   await expect(page.locator('#active-filters')).toContainText('cell_type: outlier ≤ 50%');
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing 60 of 120 cells');
   await expect(page.locator('#active-filters')).toContainText('cell_type: outlier ≤ 50%');
 
@@ -97,6 +100,7 @@ test('stored quantiles filter at once, one field read at a time; a field too sma
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Outliers stored');
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('#outlier-filter-container')).toBeVisible();
   await expect(page.locator('#outlier-filter')).toBeEnabled();
   await expect(page.locator('#outlier-filter-note')).toBeHidden();

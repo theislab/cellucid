@@ -14,6 +14,7 @@
 
 import { createButton, createInfoTip, createStatusLine, renderFactList } from '../../../ui/components/controls.js';
 import { createFittedWords } from '../../../ui/components/fitted-words.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 /**
  * The tones a fact of a result takes, least pressing first. The line takes
@@ -106,7 +107,7 @@ export function createResultLine({ tip }) {
     }
     press.run = action.onClick;
     // Said again at each step of a run: a press under way keeps its click.
-    if (press.button.textContent !== action.label) press.button.textContent = action.label;
+    writeText(press.button, action.label);
     press.button.hidden = false;
   }
   function showActions(list) {

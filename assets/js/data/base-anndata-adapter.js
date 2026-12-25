@@ -4080,9 +4080,9 @@ export class BaseAnnDataAdapter {
     return this._loader.computedDropSpill(spill);
   }
 
-  /** Whether the values of `code` of a result (null: any) are kept: `{id, code, method, elements}`, or null. */
-  computedRecord(id, code) {
-    return this._loader.computedRecord(id, code);
+  /** Whether the values of `code` of a result (null: any) are kept: `{id, code, method, elements}`, null, or undefined while the browser's storage gives no answer. */
+  computedRecord(id, code, options) {
+    return this._loader.computedRecord(id, code, options);
   }
 
   /** One element of a kept result, whole: `{parts, literals}`. */
@@ -4329,6 +4329,16 @@ export class BaseAnnDataAdapter {
   /** Name who has a computed result made when a read finds its values not here (the reader's `setNotMadeHandler`). */
   setNotMadeHandler(handler) {
     this._loader.setNotMadeHandler(handler);
+  }
+
+  /** Name who is told of each computed result that no longer waits for the browser's storage (the reader's `setSettledHandler`). */
+  setSettledHandler(handler) {
+    this._loader.setSettledHandler(handler);
+  }
+
+  /** Name who looks again for computed results once the browser's storage answers (the reader's `setAnsweredHandler`). */
+  setAnsweredHandler(handler) {
+    this._loader.setAnsweredHandler(handler);
   }
 
   /**

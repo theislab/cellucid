@@ -26,7 +26,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 
@@ -46,7 +46,7 @@ function productErrors(page) {
 async function openDataset(page) {
   await recordLayoutSteps(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   await waitForPageAtRest(page);
@@ -154,13 +154,20 @@ test.describe('keys and chrome in the history', () => {
       expect(verdict(moved, zoomed)).toBe('one step');
 
       // O pressed while the glide W left goes on: the gesture ends there and is
-      // recorded first, then the navigation mode is one step of its own.
+      // recorded first, then the navigation mode is one step of its own. Both
+      // keys reach the page in one task: a glide does not wait for the next one.
       const gliding = await camera();
       await page.keyboard.down('w');
       await expect.poll(camera).not.toBe(gliding);
+      expect(await page.evaluate(() => {
+        const key = (type, name, code) => document.activeElement.dispatchEvent(new KeyboardEvent(type, { key: name, code, bubbles: true, cancelable: true }));
+        key('keyup', 'w', 'KeyW');
+        const glides = window._cellucidViewer.isCameraInMotion();
+        key('keydown', 'o', 'KeyO');
+        key('keyup', 'o', 'KeyO');
+        return glides;
+      })).toBe(true);
       await page.keyboard.up('w');
-      expect(await page.evaluate(() => window._cellucidViewer.isCameraInMotion())).toBe(true);
-      await page.keyboard.press('o');
       const switched = await settle(page);
       expect(outsideSteps(switched)).toEqual([]);
       expect(drifted(switched)).toEqual([]);

@@ -30,9 +30,10 @@
  */
 
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
@@ -121,7 +122,7 @@ test('a saved session restores to the exact state it recorded', async (
   });
 
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -133,6 +134,7 @@ test('a saved session restores to the exact state it recorded', async (
   const categorical = page.locator('#categorical-field');
   await categorical.selectOption({ label: 'cell_type' });
   await expect(categorical.locator('option:checked')).toHaveText('cell_type');
+  await whenActionsDone(page);
 
   // Two highlight pages, with real cell membership on each. `addHighlightFrom*`
   // are the same DataState entry points the legend and the range controls call;
@@ -293,12 +295,12 @@ test('a saved session restores to the exact state it recorded', async (
     .toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#categorical-field option:checked'))
     .toHaveText('cell_type');
-  // The restored theme goes through the same owner as a choice made by hand:
-  // the page shows it and the stored preference agrees.
+  // The page shows the session's theme; the one the person picked last stays
+  // the one this browser keeps for the next visit.
   await expect(page.locator('#theme-select')).toHaveValue('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await page.evaluate(() => localStorage.getItem('cellucid_theme')))
-    .toBe('dark');
+    .toBe('light');
 
   // ---------------------------------------------------------------------
   // Compare the two captures whole, domain by domain.

@@ -2,7 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL, sampleUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { expectPerformance, recordFrameCost } from './helpers/frame-cost-log.mjs';
@@ -31,7 +31,7 @@ const DATASET_URL =
 
 async function openWithKeptViewAndHighlights(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());
@@ -183,8 +183,9 @@ function notice(page) {
   return page.evaluate(() => {
     const dialog = document.getElementById('graphics-reset-dialog');
     if (dialog === null || !dialog.open || !dialog.matches(':modal')) return null;
+    // Its own: an open dialog holds the notices on screen, whose buttons are in it too.
     const buttons = [...dialog.querySelectorAll('button')]
-      .filter(button => button.checkVisibility({ visibilityProperty: true }))
+      .filter(button => button.closest('#notification-center') === null && button.checkVisibility({ visibilityProperty: true }))
       .map(button => button.textContent);
     return { text: dialog.innerText, buttons, focused: document.activeElement?.textContent ?? null };
   });
@@ -334,7 +335,7 @@ test.describe('on a GPU that takes 500 ms a frame of every cell and 100 ms a cul
     // What the viewer reports, with the culling box once the page acted on it.
     const reports = await recordFrameCost(page);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     // The opening done, its published view applied: a camera set before
     // it is undone by the sample's own view, and the zoomed framing is

@@ -20,6 +20,8 @@
 import * as disk from 'node:fs';
 import path from 'node:path';
 
+import { relativePath } from '../../scripts/lib/relative-path.mjs';
+
 /**
  * The memory volume's root: no folder of this disk is there. A path of this
  * system (on Windows, at the root of the current drive), so the folder
@@ -47,7 +49,7 @@ function failure(code, syscall, target) {
 
 /** The names of `target` below the memory root. */
 function namesOf(target) {
-  return path.relative(MEMORY_ROOT, path.resolve(target)).split(path.sep).filter(Boolean);
+  return relativePath(MEMORY_ROOT, path.resolve(target)).split('/').filter(Boolean);
 }
 
 /** The entry at `target`, or null. */

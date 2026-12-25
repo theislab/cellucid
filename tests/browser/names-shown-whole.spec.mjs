@@ -11,7 +11,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { chooseCategoricalField, waitForPageAtRest, whenActionsShown } from './helpers/dataset-ready.mjs';
@@ -45,7 +45,7 @@ async function open(page) {
   // Voting is offered as with a repository connected; no request is made.
   await page.addInitScript(() => { window._simulate_repo_connected = true; });
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=names-shown-whole`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openPhoneSheet(page);
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), FILE);
@@ -136,7 +136,7 @@ async function walk(page, at) {
     expect(await isCut()).toBe(false);
     const height = (await shorter.boundingBox()).height;
     await label.hover();
-    expect(await isCut()).toBe(true);
+    await expect.poll(isCut).toBe(true);
     await expectWhole(page, SHORTER);
     await look(page, `${at}-legend-pointer`);
     expect((await shorter.boundingBox()).height).toBe(height);

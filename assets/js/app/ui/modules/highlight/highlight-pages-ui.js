@@ -26,6 +26,7 @@ import { createShape } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
 import { focusField, refuseEntry } from '../../core/focus-field.js';
 import { throwCombined } from '../../../../utils/errors.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 /**
  * @param {object} options
@@ -396,7 +397,7 @@ export function initHighlightPagesUI(options) {
             `Highlight page "${pageId}" is missing its name element.`
           );
         }
-        if (nameSpan.textContent !== page.name) nameSpan.textContent = page.name;
+        writeText(nameSpan, page.name);
 
         const countSpan = tab.querySelector('.highlight-page-tab-count');
         if (countSpan === null) {
@@ -406,7 +407,7 @@ export function initHighlightPagesUI(options) {
         }
         const count = pageCounts.get(pageId);
         const next = formatCompactCount(count);
-        if (countSpan.textContent !== next) countSpan.textContent = next;
+        writeText(countSpan, next);
         activation.setAttribute(
           'aria-label',
           `${page.name}, ${count} highlighted ` +

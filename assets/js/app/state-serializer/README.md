@@ -102,7 +102,7 @@ it shows. The owner writes the preference into the attribute whenever it changes
 attribute; validation checks the record in full, whatever the control shows now; restore (and
 `setting.set`) writes the attribute and dispatches `session-preference`, and the owner shows what
 the preference means now. An owner that does not take the preference fails the restore, as for
-every other control. Six are in the interface today:
+every other control. Seven are in the interface today:
 
 - `#connectivity-limit` (Max edges), a slider: its range follows the visible edges of the graph,
   which is read only when edges are switched on. Its preference is a positive whole number a person
@@ -114,6 +114,9 @@ every other control. Six are in the interface today:
   (`ui/modules/render-controls.js`). So a theme change, which moves that background, changes no
   setting and is a step of the layout alone. `settings.list` offers the word first among the
   choices, and a history step names it by its label.
+- `#theme-select` (Theme), a select: its preference is the choice (`light`, `dark` or `system`), while
+  the page shows the theme it means here (`utils/theme-manager.js`). So `system` opens as the computer
+  it is opened on is set, and the choice this browser keeps for the next visit stays the person's.
 - `#lighting-strength` (3D lighting) and `#fog-density` (Atmospheric fog), sliders: the preference is
   the position the person chose, for every view, or, while none is chosen, its word (`dimension`,
   "Automatic"), when each view is drawn as its dimension opens (`rendering/opening-depth-cues.js`:

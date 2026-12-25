@@ -321,6 +321,8 @@ export class SmokeRenderer {
     this.noiseGenerationError = null;
     this.noiseGenerationToken = 0;
     this._noiseGenerationTransaction = null;
+    /** Resolves as the last generation started ends, however it ends. @type {Promise<void>|null} */
+    this._noiseMade = null;
     // Told when a noise generation settles (its textures published, or its
     // failure recorded), so the next frame shows it: the generation runs on
     // its own schedule and needs no viewer frames meanwhile.
@@ -1211,6 +1213,129 @@ export class SmokeRenderer {
     return (this._noiseGenerationTransaction ?? null)?.progress ?? 0;
   }
 
+  /**
+   * Make the noise of the cloud that is shown now, rather than from its first
+   * frame: a page that is hidden draws none. The generation itself runs there
+   * too (`utils/next-frame.js` `inNextFrame`).
+   *
+   * @returns {Promise<void>|null} Resolves once the noise is made, failed (the
+   *   next frame says so) or was given up; null when nothing is to be made
+   */
+  prepareNoise() {
+    if (this.contextLost || this.disposed || this._disposeStarted) return null;
+    if (this.textureInfo === null || this.noiseTextures !== null || this.noiseGenerationError !== null) return null;
+    if ((this._noiseGenerationTransaction ?? null) === null) {
+      try {
+        this._startNoiseGeneration();
+      } catch (error) {
+        this.noiseGenerationError = error;
+        return null;
+      }
+    }
+    return this._noiseMade;
+  }
+
+  /** @private */
+  _startNoiseGeneration() {
+    const { gl } = this;
+    const generationToken = ++this.noiseGenerationToken;
+    const generationResolution = this.noiseResolution;
+    console.log('[SmokeRenderer] Generating cloud noise textures...');
+
+    let transaction;
+    try {
+      transaction = startCloudNoiseTextureGeneration(
+        gl,
+        generationResolution,
+        generationResolution
+      );
+    } catch (error) {
+      this.noiseGenerationInProgress = false;
+      throw asError(
+        error,
+        'Smoke noise generation failed with a non-Error value.'
+      );
+    }
+    this._noiseGenerationTransaction = transaction;
+    this.noiseGenerationInProgress = transaction.running;
+    this._noiseMade = transaction.completion.then((completedTransaction) => {
+      if (
+        generationToken !== this.noiseGenerationToken
+        || completedTransaction !== this._noiseGenerationTransaction
+        || this.disposed
+        || this.contextLost
+      ) {
+        return;
+      }
+      let textures = null;
+      try {
+        textures = completedTransaction.takeTextures();
+        if (
+          !textures?.shape
+          || !textures.detail
+          || !textures.blueNoise
+          || textures.shapeSize !== generationResolution
+          || textures.detailSize !== generationResolution
+          || textures.blueNoiseSize !== 128
+        ) {
+          throw Object.assign(new Error(
+            'Smoke noise generation did not publish the complete exact-resolution GPU texture set.'
+          ), { code: 'smoke-noise-textures' });
+        }
+      } catch (error) {
+        const failures = [asError(
+          error,
+          'Smoke noise publication failed with a non-Error value.'
+        )];
+        try {
+          if (textures !== null) {
+            releaseNoiseTextures(
+              gl,
+              textures,
+              'Incomplete smoke noise generation',
+              this._pendingTextureDeletes
+            );
+          } else {
+            completedTransaction.dispose();
+          }
+        } catch (cleanupError) {
+          failures.push(asError(
+            cleanupError,
+            'Incomplete smoke noise cleanup failed with a non-Error value.'
+          ));
+        }
+        throwFailures(
+          failures,
+          'Smoke noise publication and cleanup failed.'
+        );
+      }
+      this.noiseTextures = textures;
+      this._noiseGenerationTransaction = null;
+      this.noiseGenerationInProgress = false;
+      console.log('[SmokeRenderer] Cloud noise textures ready');
+      this._noiseSettled();
+    }).catch((error) => {
+      if (
+        generationToken !== this.noiseGenerationToken
+        || transaction !== this._noiseGenerationTransaction
+        || this.disposed
+        || this.contextLost
+      ) {
+        return;
+      }
+      this.noiseGenerationInProgress = false;
+      if (transaction.cleanupComplete) {
+        this._noiseGenerationTransaction = null;
+      }
+      if (transaction.cancelled) return;
+      this.noiseGenerationError = asError(
+        error,
+        'Smoke noise generation failed with a non-Error value.'
+      );
+      this._noiseSettled();
+    });
+  }
+
   cancelNoiseGeneration() {
     this._assertMutableLifecycle('cancel noise generation');
     this._convergePendingDirectResources(
@@ -1484,8 +1609,6 @@ export class SmokeRenderer {
     height,
     sceneFramebuffer = null,
   }) {
-    const gl = this.gl;
-
     if (this.contextLost) {
       throw new InternalError('smoke-context-lost', 'SmokeRenderer cannot render after WebGL context loss.');
     }
@@ -1507,107 +1630,12 @@ export class SmokeRenderer {
       throw error;
     }
 
-    // Generate noise textures on first use.
+    // Made on first use, unless `prepareNoise` began it.
     if (
       !this.noiseTextures
       && (this._noiseGenerationTransaction ?? null) === null
     ) {
-      const generationToken = ++this.noiseGenerationToken;
-      const generationResolution = this.noiseResolution;
-      console.log('[SmokeRenderer] Generating cloud noise textures...');
-
-      let transaction;
-      try {
-        transaction = startCloudNoiseTextureGeneration(
-          gl,
-          generationResolution,
-          generationResolution
-        );
-      } catch (error) {
-        this.noiseGenerationInProgress = false;
-        throw asError(
-          error,
-          'Smoke noise generation failed with a non-Error value.'
-        );
-      }
-      this._noiseGenerationTransaction = transaction;
-      this.noiseGenerationInProgress = transaction.running;
-      transaction.completion.then((completedTransaction) => {
-        if (
-          generationToken !== this.noiseGenerationToken
-          || completedTransaction !== this._noiseGenerationTransaction
-          || this.disposed
-          || this.contextLost
-        ) {
-          return;
-        }
-        let textures = null;
-        try {
-          textures = completedTransaction.takeTextures();
-          if (
-            !textures?.shape
-            || !textures.detail
-            || !textures.blueNoise
-            || textures.shapeSize !== generationResolution
-            || textures.detailSize !== generationResolution
-            || textures.blueNoiseSize !== 128
-          ) {
-            throw Object.assign(new Error(
-              'Smoke noise generation did not publish the complete exact-resolution GPU texture set.'
-            ), { code: 'smoke-noise-textures' });
-          }
-        } catch (error) {
-          const failures = [asError(
-            error,
-            'Smoke noise publication failed with a non-Error value.'
-          )];
-          try {
-            if (textures !== null) {
-              releaseNoiseTextures(
-                gl,
-                textures,
-                'Incomplete smoke noise generation',
-                this._pendingTextureDeletes
-              );
-            } else {
-              completedTransaction.dispose();
-            }
-          } catch (cleanupError) {
-            failures.push(asError(
-              cleanupError,
-              'Incomplete smoke noise cleanup failed with a non-Error value.'
-            ));
-          }
-          throwFailures(
-            failures,
-            'Smoke noise publication and cleanup failed.'
-          );
-        }
-        this.noiseTextures = textures;
-        this._noiseGenerationTransaction = null;
-        this.noiseGenerationInProgress = false;
-        console.log('[SmokeRenderer] Cloud noise textures ready');
-        this._noiseSettled();
-      }).catch((error) => {
-        if (
-          generationToken !== this.noiseGenerationToken
-          || transaction !== this._noiseGenerationTransaction
-          || this.disposed
-          || this.contextLost
-        ) {
-          return;
-        }
-        this.noiseGenerationInProgress = false;
-        if (transaction.cleanupComplete) {
-          this._noiseGenerationTransaction = null;
-        }
-        if (transaction.cancelled) return;
-        this.noiseGenerationError = asError(
-          error,
-          'Smoke noise generation failed with a non-Error value.'
-        );
-        this._noiseSettled();
-      });
+      this._startNoiseGeneration();
       return;
     }
 

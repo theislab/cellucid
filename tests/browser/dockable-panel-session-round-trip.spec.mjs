@@ -1,6 +1,6 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 
 /* The floating panels in the `layout` state domain's value
@@ -33,7 +33,7 @@ const THIRD_PANEL = 'compare-views-section';
 
 async function openPreparedDataset(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );

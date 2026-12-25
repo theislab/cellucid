@@ -3,7 +3,8 @@
  * (`assets/js/formats/io/wasm-module.js`): a request that stays silent is
  * aborted and made again, one that answers later compiles, and one that
  * never answers ends with the failure a dataset read ends with (`STALLED`,
- * naming the file), never a wait with nothing said. A host's refusal is
+ * naming the file), never a wait with nothing said. Once it is here, the module
+ * waits for nothing: an engine's compiler that finishes unheard holds up no read. A host's refusal is
  * the read's refusal (`HTTP` with its status). A failure that crosses the
  * workers' wire is said to the person as on the thread that raised it.
  */
@@ -40,6 +41,19 @@ test('a module whose request stalls is asked again and compiles from the answer 
   assert.ok(module instanceof WebAssembly.Module);
   assert.equal(asked.length, 2, 'the silent request was aborted and made again');
   assert.ok(time.now() >= 1000, 'after a whole stall timeout, not at once');
+});
+
+test('a module is there once its bytes are, where the engine\'s compiler never says that it finished', async t => {
+  // What a worker in WebKit can meet: the module is compiled, and the worker that waits for the promise is not woken.
+  const { promise: unheard, resolve } = Promise.withResolvers();
+  for (const promised of ['compile', 'compileStreaming', 'instantiate', 'instantiateStreaming']) {
+    t.mock.method(WebAssembly, promised, () => { resolve(`waits for WebAssembly.${promised}`); return new Promise(() => {}); });
+  }
+  const { fetchImpl } = fetchSilentFirst(0, () => new Response(BYTES, { headers: { 'Content-Type': 'application/wasm' } }));
+  for (const [url, options] of [[new URL('https://wasm-unheard.test/assets/wasm/numerics.wasm?v=1'), { fetchImpl }], [new URL('../assets/wasm/codecs.wasm', import.meta.url)]]) {
+    const module = await Promise.race([compileWasmModule(url, options), unheard]);
+    assert.ok(module instanceof WebAssembly.Module, `${module}`);
+  }
 });
 
 test('a module whose host never answers fails as a dataset read does: stalled, naming the file', async () => {

@@ -18,7 +18,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=analysis-accordion-rows-ci`;
@@ -29,7 +29,7 @@ test('a row that is not an analysis: drawn from the registry, opened by click an
   page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
 
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.waitForFunction(() => window._comparisonModule?.getAnalysisWindowManager?.() != null);
 

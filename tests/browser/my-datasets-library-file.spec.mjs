@@ -4,9 +4,13 @@
  * go into one `.cellucid-library` file; another browser (a fresh context,
  * its own IndexedDB) imports it beside what it keeps.
  *
- * - Export… shows every dataset ticked with its saved states under it (left
- *   out, a dataset takes them with it), says that conversations go too, and
+ * - Export… shows every dataset ticked with its saved states under it, also
+ *   when it is pressed before the dialog has read them (left out, a dataset
+ *   takes them with it), says that conversations go too, and
  *   downloads the file.
+ * - An export left before its file is written (its Cancel, Escape, ×, a
+ *   library file dropped on the page) gives none and says so; the next one is
+ *   written.
  * - Import… adds the datasets that browser does not list (one it lists
  *   stays), keeps each saved state as "<name> (imported)", and says what was
  *   added and what was already there; Continue opens an imported history.
@@ -23,6 +27,8 @@ import {
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { datasetIdOf, listedDatasets } from './helpers/my-datasets.mjs';
 import { createDrag, dragAndDrop, filePayload } from './helpers/dataset-drop.mjs';
+import { whenHistoryKept } from './helpers/state-history.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 const button = page => page.locator('#my-datasets-btn');
 const menu = page => page.locator('#my-datasets-menu');
@@ -55,6 +61,7 @@ async function takeAStep(page, datasetId) {
   await page.locator('#categorical-field').selectOption(field.value);
   await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.key ?? null)).toBe(field.key);
   await page.evaluate(() => window._cellucidHistories.current().reconcile());
+  await whenHistoryKept(page);
   await expect.poll(async () => (await savedStates(page)).filter(state => state.dataset === datasetId).reduce((sum, state) => sum + state.steps, 0)).toBeGreaterThan(0);
   return field.key;
 }
@@ -72,11 +79,23 @@ test('Export… writes the datasets and saved states ticked; Import… in anothe
   await openLink(page, currentUi);
   await expect.poll(() => listedDatasets(page)).toEqual([currentUi.name, forms.name, START.name]);
   // Every saved state of this browser: the link's two, and the start's autosave when its panels opening made steps there.
+  await whenHistoryKept(page);
   const kept = (await savedStates(page)).length;
 
+  // Export… is pressed before the dialog has read what is kept: which tabs hold it, which the reading asks, is held until then.
+  await page.evaluate(() => {
+    const { query } = LockManager.prototype;
+    const answer = new Promise(resolve => { window.__locksAnswer = resolve; });
+    LockManager.prototype.query = async function queryInTime() {
+      await answer;
+      return query.call(this);
+    };
+  });
   await openAll(page);
   const exportButton = page.locator('#my-datasets-export-btn');
   await exportButton.click();
+  await expect(page.locator('#my-datasets-list')).toHaveAttribute('aria-busy', 'true');
+  await page.evaluate(() => window.__locksAnswer());
   await expect(exportButton).toHaveAttribute('aria-expanded', 'true');
   await expect(exportPanel(page)).toBeVisible();
   await expect(page.locator('#my-datasets-list')).toBeHidden();
@@ -118,6 +137,7 @@ test('Export… writes the datasets and saved states ticked; Import… in anothe
   await openCollapsedPanels(other);
   await openLink(other, currentUi);
   await expect.poll(() => listedDatasets(other)).toEqual([currentUi.name, START.name]);
+  await whenHistoryKept(other);
   const before = await savedStates(other);
 
   // Not a library file: refused, nothing added.
@@ -160,4 +180,88 @@ test('Export… writes the datasets and saved states ticked; Import… in anothe
   expect(otherErrors).toEqual([]);
 
   await closeContextWithApplicationRetirement(context);
+});
+
+test('An export left before its file is written gives none, whichever way it is left, and says so; the next one is written', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { forms } = LINKS;
+  const errors = await openStarted(page);
+  await openCollapsedPanels(page);
+  await openLink(page, forms);
+  await takeAStep(page, await datasetIdOf(page, forms.name));
+  // The export asks which tabs hold the saved states: held there, it is under way for as long as the test wants.
+  await page.evaluate(() => {
+    const { query } = LockManager.prototype;
+    let answer = Promise.resolve();
+    window.__holdLocks = () => { answer = new Promise(resolve => { window.__answerLocks = resolve; }); };
+    LockManager.prototype.query = async function queryOnceAnswered() {
+      await answer;
+      return query.call(this);
+    };
+  });
+  /** The files the page handed over (`utils/download.js` `FILE_MARK`). */
+  const files = () => page.evaluate(() => performance.getEntriesByName('cellucid-file').length);
+  const confirm = exportPanel(page).locator('[data-export-action="confirm"]');
+  const choose = async () => {
+    if (await dialog(page).isHidden()) await openAll(page);
+    await page.locator('#my-datasets-export-btn').click();
+    await expect(confirm).toBeEnabled();
+  };
+  const exportHeld = async () => {
+    await choose();
+    await page.evaluate(() => window.__holdLocks());
+    await confirm.click();
+    await expect(status(page)).toHaveText('Exporting…');
+  };
+  const answered = () => page.evaluate(() => window.__answerLocks());
+  /** Export with nothing held: one made before it would have given its file by the time this one has. */
+  const exportWhole = async () => {
+    await choose();
+    const [file] = await Promise.all([page.waitForEvent('download'), confirm.click()]);
+    await expect(status(page)).toHaveText(/^Exported \d+ datasets? and \d+ saved states?\.$/);
+    return file;
+  };
+  const said = 'Export canceled: no file was written.';
+  const toldSince = async mark => (await notificationsShown(page, { since: mark })).map(notice => notice.message);
+
+  let written = 0;
+  const path = testInfo.outputPath('next.cellucid-library');
+  // Its Cancel: the rows are back, and the status line says it.
+  await exportHeld();
+  await exportPanel(page).locator('[data-export-action="cancel"]').click();
+  await expect(exportPanel(page)).toBeHidden();
+  await expect(page.locator('#my-datasets-export-btn')).toBeFocused();
+  await answered();
+  await expect(status(page)).toHaveText(said);
+  await (await exportWhole()).saveAs(path);
+  expect(await files()).toBe(written += 1);
+
+  // The dialog closed: the page says it.
+  for (const leave of [
+    () => page.keyboard.press('Escape'),
+    () => dialog(page).locator('[data-dialog-close]').first().click(),
+  ]) {
+    await exportHeld();
+    const mark = await notificationsMark(page);
+    await leave();
+    await expect(dialog(page)).toBeHidden();
+    await answered();
+    await expect.poll(() => toldSince(mark)).toContain(said);
+    await exportWhole();
+    expect(await files()).toBe(written += 1);
+  }
+
+  // A library file dropped on the page: its import takes the dialog.
+  await exportHeld();
+  const mark = await notificationsMark(page);
+  await dragAndDrop(page, await createDrag(page, { files: [await filePayload(path, 'next.cellucid-library')] }));
+  await expect(exportPanel(page)).toBeHidden();
+  await answered();
+  await expect.poll(() => toldSince(mark)).toContain(said);
+  await expect(status(page)).toHaveText(/^Added \d+ saved states?; \d+ datasets? (was|were) already in My datasets\.$/);
+  await exportWhole();
+  expect(await files()).toBe(written += 1);
+
+  await expectNoFailureAnnounced(page);
+  expect(errors).toEqual([]);
 });

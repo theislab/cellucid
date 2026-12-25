@@ -29,7 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { createDrag, dragAndDrop, folderPayload } from './helpers/dataset-drop.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
@@ -43,6 +43,7 @@ import { tabKey } from './helpers/dialog-keys.mjs';
 import { expectPositionsOff, expectPositionsOn } from './helpers/positions.mjs';
 import { MAKE_ONE, NO_EMBEDDING_ON, NO_EMBEDDING_YET, noEmbeddingTo, showStored } from '../../assets/js/app/compute/no-embedding.js';
 import { embeddingHintOf } from '../../assets/js/data/anndata/views/refusal.js';
+import { whenRecorded } from './helpers/dataset-ready.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -68,7 +69,7 @@ function collectBrowserErrors(page) {
 
 async function openStart(page) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
 }
@@ -366,6 +367,8 @@ test('a file whose coordinates are a table offers them on the empty view: one pr
   });
   await expect.poll(async () => (await frameIsBackground(page)).other).toBeGreaterThan(0);
 
+  // The press's step is there to undo once it is recorded, after the plot shows it.
+  await whenRecorded(page);
   await page.keyboard.press('ControlOrMeta+z');
   await expect(show).toBeVisible();
   await expect(show).toHaveText(showStored('coords'));
@@ -401,6 +404,7 @@ test('a 10x .h5 linked at startup opens to the empty view, saying it was opened 
   await expectEmptyView(page, testInfo, 'empty-view-link');
   await page.locator('#empty-view-info-btn').click();
   // From a link, which brings one file and no folder: the outs/ folder is downloaded first.
+  await expect(page.locator('#empty-view-notes')).toBeVisible();
   await expect(page.locator('#empty-view-notes')).toHaveText(embeddingHintOf({ format: 'tenx-h5', fromLink: true }));
   await page.keyboard.press('Escape');
 

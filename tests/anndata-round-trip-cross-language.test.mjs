@@ -53,6 +53,7 @@ import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { storeRootPrefix } from '../assets/js/formats/zarr/stores/common.js';
 import { entryMap } from '../assets/js/formats/zip/archive.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { PYTHON_ROOT, SKIP, python } from './helpers/anndata-copy-python.mjs';
 import { dumpRows } from './helpers/anndata-dump.mjs';
 import {
@@ -133,8 +134,10 @@ object <- if (grepl("\\.rds$", input)) readRDS(input) else if (grepl("\\.(rda|RD
   if (!requireNamespace("anndataR", quietly = TRUE)) stop("anndataR is not installed, so this R reads no AnnData file")
   if (grepl("\\.h5ad$", input)) anndataR::read_h5ad(input, as = "SingleCellExperiment") else anndataR::read_zarr(input, as = "SingleCellExperiment")
 }
+# Read once for every entry: checking the whole session takes longer than applying a step of it.
+if (length(job$entries) > 0L) session <- cellucid_read_session(job$session)
 for (entry in job$entries) {
-  object <- cellucid_apply_session(object, job$session, history = entry$history, branch = entry$branch, step = entry$step,
+  object <- cellucid_apply_session(object, session, history = entry$history, branch = entry$branch, step = entry$step,
                                    dry_run = FALSE, overwrite = isTRUE(entry$overwrite))
 }
 if (isTRUE(job$prepare)) {
@@ -216,11 +219,11 @@ async function runSteps(t, kase, scratch) {
 
 /** cellucid-python's reader of the matrix (`tests/round_trip_dump.py`): its functions, or why there are none. */
 const PYTHON_READER = path.join(PYTHON_ROOT, 'tests', 'round_trip_dump.py');
-const SKIP_PYTHON_READER = SKIP || (existsSync(PYTHON_READER) ? false : `cellucid-python has no ${path.relative(PYTHON_ROOT, PYTHON_READER)}`);
+const SKIP_PYTHON_READER = SKIP || (existsSync(PYTHON_READER) ? false : `cellucid-python has no ${relativePath(PYTHON_ROOT, PYTHON_READER)}`);
 /** cellucid-r's reader of the matrix (`tests/testthat/helper-round-trip-dump.R`) over anndataR. */
 const R_READER = path.join(R_ROOT, 'tests', 'testthat', 'helper-round-trip-dump.R');
 const HAS_ANNDATA_R = RSCRIPT !== undefined && runChild(RSCRIPT, ['-e', 'quit(status = if (requireNamespace("anndataR", quietly = TRUE)) 0 else 1)'], { env: R_ENV }).status === 0;
-const SKIP_R_READER = SKIP_R || (!HAS_ANNDATA_R ? 'anndataR is not installed in this R' : existsSync(R_READER) ? false : `cellucid-r has no ${path.relative(R_ROOT, R_READER)}`);
+const SKIP_R_READER = SKIP_R || (!HAS_ANNDATA_R ? 'anndataR is not installed in this R' : existsSync(R_READER) ? false : `cellucid-r has no ${relativePath(R_ROOT, R_READER)}`);
 const SKIP_READER = { web: false, anndata: SKIP_PYTHON_READER, mudata: SKIP_PYTHON_READER, zarr: SKIP_PYTHON_READER, scanpy: SKIP_PYTHON_READER, anndataR: SKIP_R_READER };
 if (REQUIRED) {
   for (const [reader, why] of Object.entries(SKIP_READER)) if (why !== false) throw new Error(`The ${reader} reader cannot run: ${why}, and CELLUCID_REQUIRE_VIEWERS=1 asks for it`);

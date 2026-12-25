@@ -4,24 +4,31 @@
  * is torn down through its own owner (`window._cellucidDispose`) before the
  * page closes, and a page a test opens itself is held to that: closing it
  * first is noted (`holdPagesToRetirement`), and the test fails on it
- * (`test.mjs`).
+ * (`test.mjs`). So is a closing that fails, and never thrown there: a spec
+ * closes in a `finally`, where an error thrown takes the place of the one that
+ * ended the test.
  */
 
 /** The pages whose application was retired (`retirePageApplication`), or that a test ended as a crash ends one (`closePageAsCrash`): what may close. */
 const retiredPages = new WeakSet();
+/** Where each context held to retirement, and each page opened in it, has its notes (`holdPagesToRetirement`). */
+const notesOf = new WeakMap();
 
 /**
  * Hold a context's pages to retirement: a page opened in it that closes on a
  * document of a server before its application is retired is noted in
- * `unretired`. A page that stays on `about:blank` (a probe of what the browser
- * does) runs no application.
+ * `unretired`, and so is what fails while the context or a page of it closes. A
+ * page that stays on `about:blank` (a probe of what the browser does) runs no
+ * application.
  * @param {import('@playwright/test').BrowserContext} context
  * @param {string[]} unretired
  */
 export function holdPagesToRetirement(context, unretired) {
+  notesOf.set(context, unretired);
   const newPage = context.newPage;
   context.newPage = async function newRetiredPage(...options) {
     const page = await newPage.apply(this, options);
+    notesOf.set(page, unretired);
     page.once('close', () => {
       if (!retiredPages.has(page) && /^https?:/.test(page.url())) unretired.push(`a page (${page.url()}) closed with its application running`);
     });
@@ -121,6 +128,15 @@ export async function retireContextApplications(context) {
   }
 }
 
+/** Say what failed while `closed` closed: in its notes, or by throwing where nobody holds it. */
+function sayWhatFailed(closed, what, failures) {
+  if (failures.length === 0) return;
+  const notes = notesOf.get(closed);
+  if (notes !== undefined) notes.push(...failures.map(error => `${what} that did not close as it should (${error.message})`));
+  else if (failures.length === 1) throw failures[0];
+  else throw new AggregateError(failures, `The application's retirement and the closing of ${what} both failed.`);
+}
+
 export async function closePageWithApplicationRetirement(page) {
   const failures = [];
   try {
@@ -133,13 +149,7 @@ export async function closePageWithApplicationRetirement(page) {
   } catch (error) {
     failures.push(error);
   }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      'Application retirement and page closure both failed.',
-    );
-  }
+  sayWhatFailed(page, 'a page', failures);
 }
 
 export async function closeContextWithApplicationRetirement(context) {
@@ -154,11 +164,5 @@ export async function closeContextWithApplicationRetirement(context) {
   } catch (error) {
     failures.push(error);
   }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      'Application retirement and browser-context closure both failed.',
-    );
-  }
+  sayWhatFailed(context, 'a context', failures);
 }

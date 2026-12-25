@@ -32,7 +32,7 @@ import { fieldRef, findField } from '../state/domains/fields.js';
 import { viewIdsOf, viewOwner } from '../state/domains/view-list.js';
 import { textMeasureIn, wrapWords } from '../../utils/text-measure.js';
 import { fieldCategoryCss } from '../utils/category-state.js';
-import { downloadBlob, safeFileName } from '../utils/download.js';
+import { safeFileName } from '../utils/download.js';
 import { registerResidentHolder } from '../../data/memory-budget.js';
 import { formatCount, formatCountOf, formatPercent } from '../../utils/format-units.js';
 import { createListenerSet } from '../../utils/listener-set.js';
@@ -484,8 +484,7 @@ export function createFigurePage({ actions, state, viewer, getHistory, getFigure
       requireSome('figure.page.export');
       const { blob, title, width, height } = await fileOf({ format: params.format, dpi: params.dpi, signal });
       const file = `${safeFileName(title)}.${params.format}`;
-      if (saveFile === null) downloadBlob(blob, file, { signal });
-      else saveFile(blob, file);
+      saveFile(blob, file);
       return { file, bytes: blob.size, format: params.format, width: Number(width.toFixed(1)), height: Number(height.toFixed(1)), panels: panelsOf(page).length };
     },
   };

@@ -8,7 +8,7 @@
  */
 import { closePageAsCrash, closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import { savedStatesOnceSaid, stepsKept, takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { observeProductErrors } from './helpers/history-hunt.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
@@ -21,7 +21,7 @@ const show = categories => ['filter.category.visibility', { field: CELL_TYPE, ca
 
 async function open(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
 }

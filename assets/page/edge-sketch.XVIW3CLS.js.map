@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": ["../js/app/ui/modules/figure-export/renderers/edge-sketch.js"],
+  "mappings": "2UAmCA,eAAsBA,EAAkB,CAAE,MAAAC,EAAO,UAAAC,EAAW,YAAAC,EAAa,OAAAC,EAAS,KAAM,GAAGC,CAAK,EAAG,CACjG,IAAMC,EAAUC,EAA8B,CAAE,OAAAH,CAAO,CAAC,EACxD,GAAI,CACF,IAAMI,EAAS,MAAMF,EAAQ,QAAQ,aAAc,CACjD,GAAGD,EACH,MAAOI,EAAWH,EAASL,CAAK,EAChC,UAAWK,EAAQ,MAAMJ,CAAS,EAClC,YAAaQ,EAAqBP,CAAW,CAC/C,CAAC,EACD,OAAAQ,EAA2BP,CAAM,EAC1B,MAAM,kBAAkBI,CAAM,CACvC,QAAE,CACAF,EAAQ,MAAM,CAChB,CACF,CAdsBM,EAAAZ,EAAA",
+  "names": ["requestEdgeSketch", "edges", "positions", "renderState", "signal", "rest", "session", "openFigureExportWorkerSession", "pixels", "shareEdges", "pointPassRenderState", "throwIfFigureExportAborted", "__name"]
+}

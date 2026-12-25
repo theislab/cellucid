@@ -284,7 +284,7 @@ export async function handleAuthorizeWait(request, site, env) {
  * page (`Origin`) and carry the approver cookie of the browser that shows
  * the code's waiting page; the browser sends it only with
  * `credentials: 'include'` from the relay's own site (`SameSite=Strict`:
- * www.cellucid.com and mcp.cellucid.com are one site). The approval's
+ * app.cellucid.com and mcp.cellucid.com are one site). The approval's
  * answer is the body of a 200, as a socket reply's is: `{ok: true, value:
  * {client, expiresAt}}`, or `{ok: false, error: {code, message}}` (unknown,
  * started in another browser, claimed elsewhere, answered): an answer the

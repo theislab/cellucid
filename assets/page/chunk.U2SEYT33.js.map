@@ -1,6 +1,0 @@
-{
-  "version": 3,
-  "sources": ["../js/numerics/refusal.js"],
-  "mappings": "wCAiBO,IAAMA,EAAN,cAA4B,UAAW,CAjB9C,MAiB8C,CAAAC,EAAA,sBAK5C,YAAYC,EAAMC,EAAQ,CAAC,EAAG,CAC5B,MAAMD,CAAI,EACV,KAAK,KAAO,gBACZ,KAAK,KAAOA,EACZ,KAAK,MAAQ,OAAO,OAAO,CAAE,GAAGC,CAAM,CAAC,CACzC,CACF",
-  "names": ["KernelRefusal", "__name", "code", "facts"]
-}

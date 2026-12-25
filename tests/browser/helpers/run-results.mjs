@@ -19,9 +19,9 @@
  * and those are never a run's to remove): a folder that
  * holds what Playwright writes of a failure (its screenshot, error context or
  * trace, `FAILURE_EVIDENCE`) is kept whole, and everything else goes (the
- * passing tests' outputs, WebKit's persistent profiles, a run left empty), so
- * the slot holds the failures still to be read and nothing more. A failure's
- * folder is removed by hand once it has been read.
+ * passing tests' outputs, a run left empty), so the slot holds the failures
+ * still to be read and nothing more. A failure's folder is removed by hand
+ * once it has been read.
  *
  * Each run has a scratch folder of its own as well
  * (`scripts/lib/run-scratch.mjs`: `cellucid-p` and five random letters or
@@ -29,12 +29,14 @@
  * runner), named with the run and inherited the same
  * way (`CELLUCID_BROWSER_TEST_SCRATCH`). The setup makes it the `TMPDIR` of
  * the workers, so what they and the programs they start write there (each
- * browser's profile and downloads, a spec's own folders, R's and Python's
- * temporary files) goes with it when the run ends, and WebKit keeps its
- * website data in it (`webkitEnvironment`). A run killed outright cannot
- * remove its folder; the next browser run removes every one whose runner has
- * ended on this computer and in this process-id namespace, and leaves a
- * running run's, another computer's and another container's alone.
+ * browser's profile and downloads, `browser-profile.mjs`, a spec's own
+ * folders, R's and Python's temporary files) goes with it when the run ends,
+ * and WebKit keeps its website data in it (`webkitEnvironment`). The software
+ * GL of WebKit and Firefox on Linux keeps no compiled shaders in files. A run killed
+ * outright cannot remove its folder; the next browser run removes every one
+ * whose runner has ended on this computer and in this process-id namespace,
+ * and leaves a running run's, another computer's and another container's
+ * alone.
  *
  * @module tests/browser/helpers/run-results
  */
@@ -45,6 +47,7 @@ import path from 'node:path';
 import {
   makeRunScratch, removeScratch, runScratchFolder, scratchEnvironment, sweepEndedRuns,
 } from '../../../scripts/lib/run-scratch.mjs';
+import { macWebkitEnvironment } from './mac-webkit.mjs';
 
 const RUN_VARIABLE = 'CELLUCID_BROWSER_TEST_RUN';
 const SCRATCH_VARIABLE = 'CELLUCID_BROWSER_TEST_SCRATCH';
@@ -93,11 +96,12 @@ export function browserTestScratch() {
  * keeps its data in the run's scratch folder, and it goes with the folder.
  * Only WebKit is given it, since Firefox does not start with it (it finds no
  * profile folder). Elsewhere than macOS the variable is read by nothing.
+ * A run that stands in for a Mac adds what draws its letters (`macWebkitEnvironment`).
  *
  * @returns {NodeJS.ProcessEnv}
  */
 export function webkitEnvironment() {
-  return { ...process.env, CFFIXED_USER_HOME: path.join(browserTestScratch(), 'webkit-home') };
+  return { ...process.env, ...macWebkitEnvironment(), CFFIXED_USER_HOME: path.join(browserTestScratch(), 'webkit-home') };
 }
 
 /**
@@ -113,7 +117,9 @@ export function webkitEnvironment() {
 function openRunScratch(scratch) {
   const unswept = sweepEndedRuns(path.dirname(scratch), RUN_SCRATCH_PREFIX);
   makeRunScratch(scratch);
-  Object.assign(process.env, scratchEnvironment(scratch));
+  // Mesa opens a file for each shader in the page's own thread, which then waits for the disk (developer page 38/02).
+  // Compiling them anew takes no longer.
+  Object.assign(process.env, scratchEnvironment(scratch), { MESA_SHADER_CACHE_DISABLE: 'true' });
   return { unswept, close: () => removeScratch(scratch) };
 }
 

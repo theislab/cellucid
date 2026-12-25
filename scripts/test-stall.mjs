@@ -8,15 +8,16 @@
  * finished no test for `TEST_STALL_MS`: a machine slower than expected is not
  * a hang. A bound on a file's whole time (`--test-timeout`) would fail files
  * on a runner several times slower than its peers while every one of them was
- * making progress (measured: 38_decisions_testing_and_hosted_runners/measurements.md). No
- * contract test takes more than seconds on a runner of the usual speed.
+ * making progress (measured: 38_decisions_testing_and_hosted_runners/measurements.md). The
+ * longest contract tests take about two minutes on a runner of the usual speed.
  * `CELLUCID_TEST_STALL_MS` sets the bound (`tests/web-test-runner-contract.test.mjs`).
  *
  * A synchronous child process a test starts (`tests/helpers/sync-child.mjs`)
  * holds its thread until it ends, so nothing can stop the file around it: it
  * is stopped by itself at `CHILD_PROCESS_TIMEOUT_MS`, half the stall bound, so
  * the test that started it fails naming the command before the runner would
- * stop the file.
+ * stop the file. A child that takes a minute of one processor (the type check)
+ * is started without holding the thread, and has the whole stall bound.
  */
 
 const stall = Number(process.env.CELLUCID_TEST_STALL_MS ?? 300_000);

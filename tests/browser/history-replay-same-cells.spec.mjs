@@ -16,11 +16,11 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
-import { continueOffer, dismissWelcome } from './helpers/welcome.mjs';
+import { continueOffer, expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
+import { takeSteps, waitForHistory, whenHistoryKept, savedStatesOnceSaid } from './helpers/state-history.mjs';
 
 const N = 600;
 const ID = 'cells-of-one-file';
@@ -84,7 +84,9 @@ function selected(page) {
 }
 
 /** Whether each saved state is told as one of the dataset shown, by the name it was kept under. */
-function ofThisDataset(page) {
+async function ofThisDataset(page) {
+  // A list asked of a storage that has not answered yet is refused.
+  await savedStatesOnceSaid(page);
   return page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     const { saved } = (await getActions().dispatch('history.saved.list', {})).outcome;
@@ -95,7 +97,7 @@ function ofThisDataset(page) {
 test('a selection and a pushed column replay on the cells they were made on, whatever the dataset is called, and nowhere else', async ({ page }) => {
   test.setTimeout(240_000);
   await page.goto('/?acceptance=browser-ci', { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   const whole = fileOf('Whole file', EVERY);
   await open(page, 'Whole file', whole, N);
   await openCollapsedPanels(page);
@@ -124,6 +126,7 @@ test('a selection and a pushed column replay on the cells they were made on, wha
     expect(reasons, name).toHaveLength(2);
     for (const reason of reasons) expect(reason, name).toMatch(differs);
     expect(await selected(page), name).toEqual({ cells: [], pushed: false });
+    await whenHistoryKept(page);
   }
 
   // The cells and the genes are the first file's: it is the same dataset, and its work is offered whatever it is called.
@@ -135,7 +138,7 @@ test('a selection and a pushed column replay on the cells they were made on, wha
   // The file itself, in a new visit, half of its cells open: the cells it was saved on are read from the file to compare.
   await whenHistoryKept(page);
   await page.goto('/?acceptance=browser-ci', { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await open(page, 'Whole file', whole, N);
   await expect(continueOffer(page)).toContainText('on this dataset');
   await continueOffer(page).getByRole('button', { name: 'Start fresh', exact: true }).click();

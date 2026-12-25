@@ -14,10 +14,10 @@
  * computes a reader's `var()` from the property's initial value there
  * (both measured: developer doc 40, the page's frames).
  *
- * A reader that joins the page after a length was published (the opening's
- * panel, the history tour's bar, the camera path's transport and caption,
- * the notification cards) is given what is published when it is added to `<body>`, where
- * each of them is made.
+ * A reader that joins the page after a length was published (the history
+ * tour's bar, the camera path's transport and caption, the notification
+ * cards) is given what is published when it is added to `<body>`, where each
+ * of them is made.
  *
  * @module ui/core/published-lengths
  */

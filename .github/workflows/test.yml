@@ -1,10 +1,31 @@
 name: Web app tests
-# Each run says what it is in the Actions list: the nightly and manual runs
-# test every engine on every operating system, a push or pull request Linux
-# (every engine) plus WebKit on macOS.
+# Three tiers. A push is answered within about 20 minutes: it runs what only
+# GitHub's machines show (the contracts on Linux and Windows, and on macOS those
+# that ask something of the machine, the specs about what macOS and Windows do
+# their own way, the real Python and R packages, an install from nothing) and
+# every spec in Chromium on Linux. Before a push, our own cluster has run every
+# spec in every engine on Linux, and every contract as each other system. A pull
+# request, which that cluster has not seen, runs the push's parts, every contract
+# on macOS and every spec in every engine on Linux.
+#
+# A night asks what the push of its commit was not asked: every spec in Firefox
+# and WebKit on Linux, on macOS and Windows the specs about what that system
+# alone decides (the sets `mac-night` and `windows-night`), the tests on Suo,
+# and again what reads the siblings, whose `main` moves without a push here. It
+# holds two Macs and 18 other machines at most, and is planned to end within 90
+# minutes (`scripts/lib/night.mjs`; `browser-listings-contract` holds it). A run
+# by hand asks the same, or everything. That and Sunday's night run the whole
+# matrix: every engine on every system, but for Firefox on macOS
+# (`browsers-macos`). On the same machines that takes hours, and it shows what
+# the sets of the nights leave out. What each part takes, and why the tiers are
+# cut where they are, is in the web developer docs' decision record "Testing and
+# hosted runners".
+#
+# Each run says what it is in the Actions list.
 run-name: >-
-  ${{ github.event_name == 'schedule' && 'Nightly: every engine on Linux, macOS and Windows'
-  || github.event_name == 'workflow_dispatch' && 'Manual full matrix: every engine on Linux, macOS and Windows'
+  ${{ github.event.schedule == '17 3 * * 0' && 'Weekly: every engine on Linux, macOS and Windows'
+  || github.event_name == 'schedule' && 'Nightly: what a push is not asked'
+  || github.event_name == 'workflow_dispatch' && (inputs.ask == 'everything' && 'By hand: every engine on Linux, macOS and Windows' || 'By hand: what a push is not asked')
   || github.event_name == 'pull_request' && format('Pull request: {0}', github.event.pull_request.title)
   || format('Push: {0}', github.event.head_commit.message) }}
 
@@ -12,29 +33,120 @@ on:
   push:
     branches: ["main"]
   pull_request:
-  # Every engine on every operating system, once a day and on demand.
+  # The night of Monday to Saturday, and Sunday's, which runs the whole matrix.
+  # The job `kind` tells them apart by these words.
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1-6"
+    - cron: "17 3 * * 0"
   workflow_dispatch:
+    inputs:
+      ask:
+        description: "What to ask: what a night does (about an hour), or every engine on every system, as on Sundays (hours)"
+        type: choice
+        options: [night, everything]
+        default: night
 
 permissions:
   contents: read
 
+# A newer push of a branch ends the run of the older one, and a pull request's
+# newer commit the run of its older: that answer is no longer asked for, and its
+# Macs are (GitHub runs five at once). The nightly and a run by hand are never
+# ended by another run, nor do they end one: each is a group of its own.
+concurrency:
+  group: web-app-tests-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
+# On these machines a test that failed runs again alone and is red only if it
+# fails every time (`scripts/lib/second-tries.mjs`): one that passes then is
+# unstable, and the last job names it. Nothing else here tries a test again. A
+# local run and our own gate leave this unset: there the first failure is red.
+env:
+  CELLUCID_SECOND_TRIES: "1"
+
 jobs:
+  # What this run asks, for every job below (`needs.kind.outputs.run`): `push`,
+  # `pull_request`, `whole` (Sunday's night, and everything by hand), or what
+  # `scripts/what-a-night-asks.py` finds for the other nights, one by hand among
+  # them: `nothing` where a night of this commit has ended, green or red, or a run
+  # by hand, so that every other job is skipped (one by hand is always run);
+  # `night`; or `night-and-push` where no push's run has answered for the commit,
+  # because it still runs, a newer push ended it or there was none, and the night
+  # asks that too.
+  kind:
+    name: Read what this run asks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.night.outputs.run || (github.event_name == 'push' || github.event_name == 'pull_request') && github.event_name || 'whole' }}
+    steps:
+      - name: Check out the scripts
+        if: github.event.schedule == '17 3 * * 1-6' || inputs.ask == 'night'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
+      - name: Read what of this commit was answered
+        id: night
+        if: github.event.schedule == '17 3 * * 1-6' || inputs.ask == 'night'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/what-a-night-asks.py "${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+
+  # Each sibling's `main`, read once: a run's parts begin over hours when Macs
+  # are scarce, and a sibling pushed meanwhile would give the later ones newer
+  # packages than the app they test. Every checkout of a sibling below takes the
+  # commit from here. Nothing writes it down: the next run reads `main` again.
+  siblings:
+    name: Read the siblings' main
+    needs: kind
+    if: needs.kind.outputs.run != 'nothing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cellucid-python: ${{ steps.commits.outputs.cellucid-python }}
+      cellucid-r: ${{ steps.commits.outputs.cellucid-r }}
+      cellucid-datasets: ${{ steps.commits.outputs.cellucid-datasets }}
+      cellucid-annotation: ${{ steps.commits.outputs.cellucid-annotation }}
+      cellucid-library: ${{ steps.commits.outputs.cellucid-library }}
+    steps:
+      - name: Read each sibling's main
+        id: commits
+        run: |
+          for repository in cellucid-python cellucid-r cellucid-datasets cellucid-annotation cellucid-library; do
+            for attempt in 1 2 3; do
+              commit=$(git ls-remote "https://github.com/theislab/${repository}" refs/heads/main | cut -f1)
+              if [[ "${commit}" =~ ^[0-9a-f]{40}$ ]]; then break; fi
+              sleep "$((attempt * 10))"
+            done
+            if [[ ! "${commit}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::GitHub does not say what main of theislab/${repository} is."
+              exit 1
+            fi
+            echo "${repository}=${commit}" | tee -a "${GITHUB_OUTPUT}"
+          done
+
+  # Every contract, on Linux and Windows in every run that asks anything: they
+  # read the siblings, whose `main` moves without a push here. macOS has a job of
+  # its own below.
   node:
-    name: ${{ matrix.os }} / Node 26
+    name: ${{ matrix.os }} / Node 26 / contracts ${{ matrix.part }}
+    needs: [kind, siblings]
+    if: needs.kind.outputs.run != 'nothing'
     runs-on: ${{ matrix.os }}
-    # The bound of a whole run of every contract on a hosted runner's two to
-    # four cores, with room for the slowest of them (macOS runs two files at
-    # once): a hang is not what it is for, the runner stops a file that
-    # finishes no test for `TEST_STALL_MS` (`scripts/test-stall.mjs`). Its
-    # measure is in the web developer docs' decision record "Testing and
-    # hosted runners".
+    # The bound has room for a part (`scripts/lib/contract-parts.mjs`) on the
+    # slowest machine. A hang is not what it is for: the runner stops a file
+    # that finishes no test for `TEST_STALL_MS` (`scripts/test-stall.mjs`).
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: ${{ (needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'pull_request') && 256 || needs.kind.outputs.run == 'night' && 2 || 1 }}
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
+        part: ["1/3", "2/3", "3/3"]
     # The repository is checked out beside the sibling repositories its
     # cross-repository contracts read: `../cellucid-datasets` (the published
     # session presets, and the dataset folders the validation tests read as
@@ -52,19 +164,20 @@ jobs:
     # compares them with the list of shared files (`scripts/shared-files.mjs`)
     # and with what the other contracts read. Only the `anndata-round-trip-cross-language`
     # files read more (both packages, with a Python and an R of their dependencies):
-    # they run in the `viewers` job, and here only their web legs do. The siblings are checked out at their
-    # default branch when the job starts: a cross-repository change that lands
-    # here before its sibling's change does fails these contracts until the
-    # next run. The widget contract names each checkout's commit and runs the
+    # they run in the `viewers` job, and here only their web legs do. The
+    # siblings are checked out as their `main` was when the run began
+    # (`siblings`): a cross-repository change that lands here before its
+    # sibling's change does fails these contracts until the next run. The widget contract names each checkout's commit and runs the
     # behavior contracts on both copies, so its failure says which repository
     # is behind. A sibling's change goes first.
-    defaults:
+    defaults: &in-the-checkout
       run:
         working-directory: cellucid
-    env:
+    env: &of-a-contracts-part
+      CELLUCID_CI_PART: ${{ matrix.os }} / Node 26 / contracts ${{ matrix.part }}
       CELLUCID_REQUIRE_SIBLINGS: "1"
 
-    steps:
+    steps: &contracts-of-a-part
       - name: Check out the exact source
         uses: actions/checkout@v7
         with:
@@ -74,6 +187,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-datasets
+          ref: ${{ needs.siblings.outputs.cellucid-datasets }}
           path: cellucid-datasets
           filter: blob:none
           sparse-checkout: |
@@ -90,14 +204,20 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-python
+          ref: ${{ needs.siblings.outputs.cellucid-python }}
           path: cellucid-python
           filter: blob:none
           sparse-checkout: |
             agent-plugin/.claude-plugin/icon.png
+            cellucid-logo.svg
             docs/**/*.md
+            docs/_static/cellucid-logo-dark.svg
+            docs/_static/cellucid-logo.svg
+            docs/_static/favicon.svg
             docs/_static/ga-init.js
             docs/conf.py
             src/cellucid/action_catalog.json
+            src/cellucid/browser_refused_ports.json
             src/cellucid/computed_structures.json
             src/cellucid/enrichment_record.json
             src/cellucid/history_model.schema.json
@@ -149,10 +269,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-r
+          ref: ${{ needs.siblings.outputs.cellucid-r }}
           path: cellucid-r
           filter: blob:none
           sparse-checkout: |
             inst/action_catalog.json
+            inst/browser_refused_ports.json
             inst/computed_structures.json
             inst/enrichment_record.json
             inst/extdata/history_golden.cellucid-session
@@ -162,6 +284,7 @@ jobs:
             inst/rank_genes_groups_names.json
             inst/reduced_dim_names.json
             inst/widget/widget.js
+            pkgdown/assets/favicon.svg
             tests/testthat/fixtures/analysis_codec.json
             tests/testthat/fixtures/anndata_round_trip.json
             tests/testthat/fixtures/category_default_colors.json
@@ -196,6 +319,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-annotation
+          ref: ${{ needs.siblings.outputs.cellucid-annotation }}
           path: cellucid-annotation
           filter: blob:none
           sparse-checkout: |
@@ -206,6 +330,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-library
+          ref: ${{ needs.siblings.outputs.cellucid-library }}
           path: cellucid-library
           filter: blob:none
           sparse-checkout: |
@@ -222,19 +347,62 @@ jobs:
       - name: Install exact dependencies
         run: npm ci
 
-      - name: Run every web contract
-        run: npm test
+      - name: Run the web contracts, the part's own
+        run: npm test -- --part=${{ matrix.part }}
 
       - name: Validate the deployable community-annotation Worker bundle
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.part == '1/3'
         run: npm run test:worker-bundle
 
       - name: Validate the deployable agent relay Worker bundle
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.part == '1/3'
         run: npm run test:relay-bundle
 
+      # What failed first and passed alone, and what failed every time: in the
+      # job's summary, and for the run's last job. The steps after a job's last
+      # test in every job.
+      - &report-second-tries
+        name: Report the unstable tests
+        id: second-tries
+        if: ${{ !cancelled() }}
+        run: node scripts/report-second-tries.mjs
+
+      - name: Upload the record of second tries
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.second-tries.outputs.records > 0 }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: second-tries-${{ github.job }}-${{ strategy.job-index }}
+          path: cellucid/test-results/second-tries/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Every contract on macOS, for a pull request and in the whole matrix. A push
+  # runs there those that ask something of the machine, after the specs of its
+  # Macs. In the whole matrix the browser parts of macOS wait for these, so that
+  # together they hold two Macs.
+  node-macos:
+    name: ${{ matrix.os }} / Node 26 / contracts ${{ matrix.part }}
+    needs: [kind, siblings]
+    if: needs.kind.outputs.run == 'pull_request' || needs.kind.outputs.run == 'whole'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [macos-latest]
+        part: ["1/3", "2/3", "3/3"]
+    defaults: *in-the-checkout
+    env: *of-a-contracts-part
+    steps: *contracts-of-a-part
+
+  # Every spec: on a push in Chromium on Linux, at night in the other engines
+  # there, and in the whole matrix in every engine, on Windows too.
   browsers:
     name: ${{ matrix.os }} / ${{ matrix.browser }} / shard ${{ matrix.shard }}
+    needs: kind
+    if: needs.kind.outputs.run != 'nothing'
     runs-on: ${{ matrix.os }}
     # In every job that runs browsers, each browser run ends by its own
     # `--global-timeout` 5 minutes before its step's limit: a test that hangs is
@@ -242,89 +410,39 @@ jobs:
     # of the step being killed with nothing written. A job stopped at its own
     # bound is cancelled, which skips the evidence steps (`if: failure()`), so
     # the bound is the sum of its steps' limits and 5 minutes for the steps that
-    # have none: no job reaches it. macOS Firefox on a hosted runner needs the
-    # most of the shard's 65 minutes. `browser-workflow-sharding-contract` holds
-    # the limits.
+    # have none: no job reaches it. A part's usual time on the slowest machine
+    # seen is at most half its step's limit. `browser-workflow-sharding-contract`
+    # holds the limits.
     timeout-minutes: 130
     strategy:
       fail-fast: false
-      # Pushes and pull requests run every engine on Linux plus WebKit on
-      # macOS; the nightly schedule and manual dispatch run every engine on
-      # every operating system except WebKit on Windows. An `include` row that
-      # matches an existing combination adds nothing, so the full matrix holds
-      # no duplicates. WebKit on Windows is left out: Safari does not exist on
-      # Windows, and Playwright's Windows WebKit build has no origin-private
-      # file system and no OffscreenCanvas, which every Safari Cellucid
-      # supports has, so it would fail whatever the code does. Safari is
-      # covered by WebKit on macOS and Linux.
+      # A night takes only part of the machines GitHub gives at once, so a push
+      # made while it runs finds as many free as it has parts at a time. What
+      # each job may hold is dealt out so that they end about together
+      # (`tests/browser-listings-contract.test.mjs`).
+      max-parallel: ${{ (needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'pull_request') && 256 || 11 }}
+      # WebKit on Windows is left out: Safari does not exist on Windows, and
+      # Playwright's Windows WebKit build has no origin-private file system and
+      # no OffscreenCanvas, which every Safari Cellucid supports has, so it
+      # would fail whatever the code does. Safari is covered by WebKit on macOS
+      # and Linux.
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-        browser: [chromium, firefox, webkit]
+        os: ${{ fromJSON(needs.kind.outputs.run == 'whole' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        browser: ${{ fromJSON(needs.kind.outputs.run == 'push' && '["chromium"]' || needs.kind.outputs.run == 'night' && '["firefox", "webkit"]' || '["firefox", "webkit", "chromium"]') }}
         shard: ["1/17", "2/17", "3/17", "4/17", "5/17", "6/17", "7/17", "8/17", "9/17", "10/17", "11/17", "12/17", "13/17", "14/17", "15/17", "16/17", "17/17"]
         exclude:
           - os: windows-latest
             browser: webkit
-        include:
-          - os: macos-latest
-            browser: webkit
-            shard: "1/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "2/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "3/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "4/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "5/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "6/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "7/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "8/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "9/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "10/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "11/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "12/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "13/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "14/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "15/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "16/17"
-          - os: macos-latest
-            browser: webkit
-            shard: "17/17"
 
     # The control walk runs in the `control-walk` job below, not in these
     # shards (`playwright.config.mjs`, `CELLUCID_CONTROL_WALK`).
     env:
+      CELLUCID_CI_PART: ${{ matrix.os }} / ${{ matrix.browser }} / shard ${{ matrix.shard }}
       CELLUCID_CONTROL_WALK: apart
 
-    # The steps the `control-walk` job runs too are anchored here (`&name`)
-    # and repeated there by alias (`*name`), so the two jobs set up their
-    # runners and keep their evidence the same way.
+    # The steps the other jobs with a browser run too are anchored here
+    # (`&name`) and repeated there by alias (`*name`), so every job sets up its
+    # runner and keeps its evidence the same way.
     steps:
       - &check-out
         name: Check out the exact source
@@ -420,10 +538,10 @@ jobs:
       # about one of those choices sets its own. See the web developer docs,
       # "Testing, CI and release process".
       - name: Record the WebGL2 runtime through the Linux display server
-        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/17'
+        if: matrix.browser == 'firefox' && runner.os == 'Linux' && startsWith(matrix.shard, '1/')
         timeout-minutes: 10
         run: >-
-          xvfb-run --auto-servernum --
+          xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' --
           npm run test:browser --
           --project=firefox
           --headed
@@ -431,7 +549,7 @@ jobs:
           tests/browser/webgl2-runtime.spec.mjs
 
       - name: Record the WebGL2 runtime
-        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/17'
+        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && startsWith(matrix.shard, '1/')
         timeout-minutes: 10
         run: >-
           npm run test:browser --
@@ -441,29 +559,31 @@ jobs:
 
       # A process per whole shard retained native GPU state long enough to
       # degrade hosted macOS Firefox. A process per file then exhausted Windows
-      # networking resources late in the larger shards. Preserve Playwright's
-      # exact assignment while bounding all dimensions. Ordinary native-GPU
+      # networking resources late in the larger shards. Ordinary native-GPU
       # lifetimes own at most six files and forty tests. Windows instead owns at
       # most two longer-lived processes of twenty-four files and ninety tests,
       # preventing browser/server churn from exhausting the host WinSock pool.
       # A browser-process boundary is not a host-GPU boundary, so vulnerable
       # runtimes run process-isolated stress after ordinary conformance and the
       # one workload proven to degrade the shared host GPU service in an
-      # absolute-final singleton. Multiple host-terminal files are rejected so
-      # future stress growth must use separate CI shards. Even those largest
-      # shards are capped at nine real browsers. The matrix runs the fewest
-      # shards at which every shard of every engine fits those processes on
-      # every runner (48 files at most, six a process): Playwright splits by
-      # test count, so a shard of many small files is what overflows, and
-      # `browser-shard-capacity-contract` plans every count and names the one
-      # to set when the specs outgrow this one. The process-intensive files all
-      # fall into the first shard. Tests are neither retried nor
-      # skipped, mocked, or given more time.
+      # absolute-final singleton, one a part. No part starts more than nine
+      # browsers.
+      #
+      # `--shard=k/n` is the k-th of n parts of about the same length: the
+      # runner deals the spec files out by the seconds each took on GitHub's
+      # machines (`scripts/browser-spec-seconds.json`, refreshed by
+      # `scripts/measure-browser-specs.py`), within those bounds. More parts
+      # make each shorter. To choose n, `npm run test:browser:bounded -- --plan
+      # --project=<engine> --shard=1/<n>` prints every part's minutes, with
+      # `RUNNER_OS=macOS` or another in the environment for that system.
+      # `browser-listings-contract` holds that n parts hold every spec, and
+      # that none is empty. No test is skipped, mocked, or given more time
+      # here.
       - name: Run the selected headed Firefox shard in bounded processes
         if: matrix.browser == 'firefox' && runner.os == 'Linux'
         timeout-minutes: 70
         run: >-
-          xvfb-run --auto-servernum --
+          xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' --
           npm run test:browser:bounded --
           --project=firefox
           --headed
@@ -478,6 +598,8 @@ jobs:
           --project=${{ matrix.browser }}
           --shard=${{ matrix.shard }}
           --global-timeout=3900000
+
+      - *report-second-tries
 
       # A browser process that crashes ("Page crashed", "Target crashed")
       # leaves no trace in Playwright's report. When the kernel killed it for
@@ -539,7 +661,7 @@ jobs:
       # unique in a run).
       - &upload-failure-evidence
         name: Upload the failure evidence
-        if: failure()
+        if: ${{ !cancelled() && (failure() || steps.second-tries.outputs.unstable > 0) }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-failure-${{ github.job }}-${{ strategy.job-index }}-${{ matrix.os }}-${{ matrix.browser }}
@@ -547,28 +669,229 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - &upload-second-tries
+        name: Upload the record of second tries
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.second-tries.outputs.records > 0 }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: second-tries-${{ github.job }}-${{ strategy.job-index }}
+          path: test-results/second-tries/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The whole matrix on macOS, the control walk's shares among its cells. A job
+  # of its own for its `max-parallel`: GitHub runs five Macs at once, for this
+  # workflow and the siblings' alike, and this job holds two of them, so a push
+  # made while it runs finds three. Firefox runs the smoke specs and its set
+  # `mac-night` and not every spec: a hosted Mac has no GPU for it, so a frame
+  # takes seconds, as on no person's Mac.
+  browsers-macos:
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / ${{ matrix.walk == 'only' && 'control walk' || matrix.set && format('{0} set', matrix.set) || 'shard' }} ${{ matrix.shard }}
+    needs: [kind, node-macos]
+    if: ${{ !cancelled() && needs.kind.outputs.run == 'whole' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [macos-latest]
+        browser: [chromium, webkit]
+        # Short parts: a push that asks for a Mac gets the next one that ends.
+        shard: ["1/34", "2/34", "3/34", "4/34", "5/34", "6/34", "7/34", "8/34", "9/34", "10/34", "11/34", "12/34", "13/34", "14/34", "15/34", "16/34", "17/34", "18/34", "19/34", "20/34", "21/34", "22/34", "23/34", "24/34", "25/34", "26/34", "27/34", "28/34", "29/34", "30/34", "31/34", "32/34", "33/34", "34/34"]
+        walk: [apart]
+        include:
+          - { os: macos-latest, browser: firefox, set: smoke+mac-night, shard: "1/4" }
+          - { os: macos-latest, browser: firefox, set: smoke+mac-night, shard: "2/4" }
+          - { os: macos-latest, browser: firefox, set: smoke+mac-night, shard: "3/4" }
+          - { os: macos-latest, browser: firefox, set: smoke+mac-night, shard: "4/4" }
+          - { os: macos-latest, browser: chromium, walk: only, shard: "1/6" }
+          - { os: macos-latest, browser: chromium, walk: only, shard: "2/6" }
+          - { os: macos-latest, browser: chromium, walk: only, shard: "3/6" }
+          - { os: macos-latest, browser: chromium, walk: only, shard: "4/6" }
+          - { os: macos-latest, browser: chromium, walk: only, shard: "5/6" }
+          - { os: macos-latest, browser: chromium, walk: only, shard: "6/6" }
+
+    env:
+      CELLUCID_CI_PART: ${{ matrix.os }} / ${{ matrix.browser }} / ${{ matrix.walk == 'only' && 'control walk' || matrix.set && format('{0} set', matrix.set) || 'shard' }} ${{ matrix.shard }}
+      CELLUCID_CONTROL_WALK: ${{ matrix.walk }}
+      CELLUCID_BROWSER_SET: ${{ matrix.set }}
+
+    steps:
+      - *check-out
+      - *install-node
+      - *install-dependencies
+      - *install-engine
+
+      # Which GL each engine draws with here, once an engine, as in `browsers`.
+      - name: Record the WebGL2 runtime
+        if: matrix.walk != 'only' && startsWith(matrix.shard, '1/')
+        timeout-minutes: 10
+        run: >-
+          npm run test:browser --
+          --project=${{ matrix.browser }}
+          --global-timeout=300000
+          tests/browser/webgl2-runtime.spec.mjs
+
+      - name: Run the part in bounded processes
+        timeout-minutes: 75
+        run: >-
+          npm run test:browser:bounded --
+          --project=${{ matrix.browser }}
+          --shard=${{ matrix.shard }}
+          --global-timeout=4200000
+
+      - *report-second-tries
+      - *record-macos-host
+      - *upload-failure-evidence
+      - *upload-second-tries
+
+  # What a push and a pull request run on macOS and Windows: the smoke specs and
+  # the specs about what that system does its own way (the sets `mac` and
+  # `windows`). On a push the Mac parts run a third each of the contracts that
+  # ask something of the machine too (`scripts/lib/machine-contracts.mjs`), which
+  # are then all a push has on macOS: GitHub runs five Macs at once for the
+  # organization, and two of them are the packages' when all are pushed
+  # together, so a push has three parts there, or the last of them begins when
+  # the others have ended.
+  chosen-browsers:
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / ${{ matrix.set }} set ${{ matrix.shard }}
+    needs: kind
+    if: needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, browser: webkit, set: mac, shard: "1/3" }
+          - { os: macos-latest, browser: webkit, set: mac, shard: "2/3" }
+          - { os: macos-latest, browser: webkit, set: mac, shard: "3/3" }
+          - { os: windows-latest, browser: chromium, set: windows, shard: "1/3" }
+          - { os: windows-latest, browser: chromium, set: windows, shard: "2/3" }
+          - { os: windows-latest, browser: chromium, set: windows, shard: "3/3" }
+          - { os: windows-latest, browser: firefox, set: windows, shard: "1/3" }
+          - { os: windows-latest, browser: firefox, set: windows, shard: "2/3" }
+          - { os: windows-latest, browser: firefox, set: windows, shard: "3/3" }
+
+    env: &of-a-set
+      CELLUCID_CI_PART: ${{ matrix.os }} / ${{ matrix.browser }} / ${{ matrix.set }} set ${{ matrix.shard }}
+      CELLUCID_BROWSER_SET: ${{ matrix.set }}
+
+    steps: &specs-of-a-set
+      - *check-out
+      - *install-node
+      - *install-dependencies
+      - *widen-windows-ports
+      - *install-engine
+
+      - name: Run the part in bounded processes
+        timeout-minutes: 45
+        run: >-
+          npm run test:browser:bounded --
+          --project=${{ matrix.browser }}
+          --shard=${{ matrix.shard }}
+          --global-timeout=2400000
+
+      # Whatever the specs came to. No sibling is checked out here: a contract
+      # that reads one skips, and runs on Linux and Windows.
+      - name: Run the contracts that ask something of the machine, the part's own
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.browser == 'webkit' && (needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'night-and-push') }}
+        timeout-minutes: 15
+        run: npm test -- --of-the-machine --part=${{ matrix.shard }}
+
+      - *report-second-tries
+      - *record-windows-host
+      - *record-macos-host
+      - *upload-failure-evidence
+      - *upload-second-tries
+
+  # The Macs of a night: the specs about what macOS alone decides, in each
+  # engine (the set `mac-night`), two at once, so that a push finds the three it
+  # asks for (`scripts/lib/night.mjs`). In WebKit they come beside those a push
+  # asks there (`mac`), which this night asks too where no push did, with the
+  # contracts of the machine.
+  night-macos:
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / ${{ matrix.set }} set ${{ matrix.shard }}
+    needs: kind
+    if: needs.kind.outputs.run == 'night' || needs.kind.outputs.run == 'night-and-push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      # Without a push's answer it asks a third as much again, of a third Mac.
+      max-parallel: ${{ needs.kind.outputs.run == 'night' && 2 || 3 }}
+      # The longest first, so that the last ones end about together.
+      matrix:
+        include:
+          - { os: macos-latest, browser: chromium, set: mac-night, shard: "1/2" }
+          - { os: macos-latest, browser: chromium, set: mac-night, shard: "2/2" }
+          - { os: macos-latest, browser: firefox, set: mac-night, shard: "1/4" }
+          - { os: macos-latest, browser: firefox, set: mac-night, shard: "2/4" }
+          - { os: macos-latest, browser: firefox, set: mac-night, shard: "3/4" }
+          - { os: macos-latest, browser: firefox, set: mac-night, shard: "4/4" }
+          - { os: macos-latest, browser: webkit, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'mac+mac-night' || 'mac-night' }}", shard: "1/6" }
+          - { os: macos-latest, browser: webkit, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'mac+mac-night' || 'mac-night' }}", shard: "2/6" }
+          - { os: macos-latest, browser: webkit, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'mac+mac-night' || 'mac-night' }}", shard: "3/6" }
+          - { os: macos-latest, browser: webkit, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'mac+mac-night' || 'mac-night' }}", shard: "4/6" }
+          - { os: macos-latest, browser: webkit, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'mac+mac-night' || 'mac-night' }}", shard: "5/6" }
+          - { os: macos-latest, browser: webkit, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'mac+mac-night' || 'mac-night' }}", shard: "6/6" }
+    env: *of-a-set
+    steps: *specs-of-a-set
+
+  # The Windows machines of a night, in the same way: the disk is asked in both
+  # engines, what is drawn in Firefox alone, so Firefox has more parts.
+  night-windows:
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / ${{ matrix.set }} set ${{ matrix.shard }}
+    needs: kind
+    if: needs.kind.outputs.run == 'night' || needs.kind.outputs.run == 'night-and-push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { os: windows-latest, browser: firefox, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "1/5" }
+          - { os: windows-latest, browser: firefox, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "2/5" }
+          - { os: windows-latest, browser: firefox, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "3/5" }
+          - { os: windows-latest, browser: firefox, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "4/5" }
+          - { os: windows-latest, browser: firefox, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "5/5" }
+          - { os: windows-latest, browser: chromium, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "1/3" }
+          - { os: windows-latest, browser: chromium, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "2/3" }
+          - { os: windows-latest, browser: chromium, set: "${{ needs.kind.outputs.run == 'night-and-push' && 'windows+windows-night' || 'windows-night' }}", shard: "3/3" }
+    env: *of-a-set
+    steps: *specs-of-a-set
+
   # The control walk (`tests/browser/helpers/control-walk.mjs`): a test per
   # part of the page, each minutes long, declared by the files
   # `tests/browser/control-walk-<k>-of-<n>.spec.mjs`, a share each (filled by
   # weight, `tests/browser/helpers/control-walk-parts.mjs`), and Chromium
-  # only. Playwright shards by test count, so in the browser job its few long
-  # tests would fall into one shard together and that shard would run several
-  # times as long as the others. Here each share is a job of its own
-  # (`CELLUCID_CONTROL_WALK=only`, one shard a file), on the operating
-  # systems the browser job runs Chromium on, through the same bounded
-  # runner and with the same setup and evidence steps.
+  # only. A share takes as long as a whole part of the browser job, which could
+  # not be even with one in it. Here each share is a job of its own
+  # (`CELLUCID_CONTROL_WALK=only`, one shard a file), on Linux and, in the whole
+  # matrix, on Windows (macOS: `browsers-macos`), through the same bounded
+  # runner and with the same setup and evidence steps. A night leaves it out:
+  # the push of its commit has made it, and it asks the app's actions, which no
+  # system decides.
   control-walk:
     name: ${{ matrix.os }} / ${{ matrix.browser }} / control walk ${{ matrix.shard }}
+    needs: kind
+    if: needs.kind.outputs.run != 'night' && needs.kind.outputs.run != 'nothing'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 110
     strategy:
       fail-fast: false
+      # As in `browsers`: machines are left for a push.
+      max-parallel: ${{ (needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'pull_request') && 256 || needs.kind.outputs.run == 'night-and-push' && 2 || 1 }}
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.kind.outputs.run == 'whole' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
         browser: [chromium]
         shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
 
     env:
+      CELLUCID_CI_PART: ${{ matrix.os }} / ${{ matrix.browser }} / control walk ${{ matrix.shard }}
       CELLUCID_CONTROL_WALK: only
 
     steps:
@@ -588,29 +911,45 @@ jobs:
           --shard=${{ matrix.shard }}
           --global-timeout=3300000
 
+      - *report-second-tries
       - *record-linux-host
       - *record-windows-host
       - *record-macos-host
       - *upload-failure-evidence
+      - *upload-second-tries
 
-  # The smoke specs with the application served the other way. A host decides
-  # whether Cellucid's pages are cross-origin isolated: it sends the isolation
-  # headers on every answer, or none, and the app runs either way. The
-  # `browsers` job runs every spec served as a run that says nothing is
-  # (`scripts/browser-test-ports.mjs` decides, in one constant); this job runs
-  # the short walk from start to export served the way that run is not
-  # (`npm run test:browser:smoke:other`), in every engine on Linux. A spec
+  # The smoke specs (`scripts/test-suites.mjs`, `BROWSER_SMOKE`) by themselves
+  # on Linux, for what no job above runs. A host decides whether Cellucid's
+  # pages are cross-origin isolated: it sends the isolation headers on every
+  # answer, or none, and the app runs either way. The jobs above run every spec
+  # served as a run that says nothing is (`scripts/browser-test-ports.mjs`
+  # decides, in one constant); here every engine walks from start to export
+  # served the way that run is not (`--served-the-other-way`). A spec
   # about the headers themselves asks for its own serving
-  # (`tests/browser/helpers/isolation.mjs`) and runs in the `browsers` job.
-  smoke-served-the-other-way:
-    name: ${{ matrix.os }} / ${{ matrix.browser }} / smoke specs, served the other way
+  # (`tests/browser/helpers/isolation.mjs`) and runs in the jobs above. On a
+  # push, whose `browsers` are Chromium alone, Firefox and WebKit make that walk
+  # served as usual too. They make it in halves; Chromium takes half as long. A
+  # night leaves it out where the push of its commit has made it.
+  smoke:
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / smoke specs, served ${{ matrix.served }} ${{ matrix.shard }}
+    needs: kind
+    if: needs.kind.outputs.run != 'night' && needs.kind.outputs.run != 'nothing'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 85
+    timeout-minutes: 100
     strategy:
       fail-fast: false
+      max-parallel: ${{ (needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'pull_request') && 256 || 1 }}
       matrix:
         os: [ubuntu-latest]
-        browser: [chromium, firefox, webkit]
+        browser: [firefox, webkit]
+        served: ${{ fromJSON(needs.kind.outputs.run == 'push' && '["the other way", "as usual"]' || '["the other way"]') }}
+        shard: ["1/2", "2/2"]
+        include:
+          - { os: ubuntu-latest, browser: chromium, served: the other way, shard: "1/1" }
+
+    env:
+      CELLUCID_CI_PART: ${{ matrix.os }} / ${{ matrix.browser }} / smoke specs, served ${{ matrix.served }} ${{ matrix.shard }}
+      CELLUCID_BROWSER_SET: smoke
 
     steps:
       - *check-out
@@ -620,26 +959,32 @@ jobs:
       - *install-linux-libraries
       - *install-engine
 
-      - name: Run the headed Firefox smoke specs, served the other way
+      - name: Run the headed Firefox smoke specs
         if: matrix.browser == 'firefox'
-        timeout-minutes: 35
+        timeout-minutes: 50
         run: >-
-          xvfb-run --auto-servernum --
-          npm run test:browser:smoke:other --
+          xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' --
+          npm run test:browser:bounded --
           --project=firefox
           --headed
-          --global-timeout=1800000
+          --shard=${{ matrix.shard }}
+          --global-timeout=2700000
+          ${{ matrix.served == 'the other way' && '--served-the-other-way' || '' }}
 
-      - name: Run the smoke specs, served the other way
+      - name: Run the smoke specs
         if: matrix.browser != 'firefox'
-        timeout-minutes: 35
+        timeout-minutes: 50
         run: >-
-          npm run test:browser:smoke:other --
+          npm run test:browser:bounded --
           --project=${{ matrix.browser }}
-          --global-timeout=1800000
+          --shard=${{ matrix.shard }}
+          --global-timeout=2700000
+          ${{ matrix.served == 'the other way' && '--served-the-other-way' || '' }}
 
+      - *report-second-tries
       - *record-linux-host
       - *upload-failure-evidence
+      - *upload-second-tries
 
   # The specs that run the viewer against the real Python and R packages
   # (`viewer-channel`, `viewer-history`, `viewer-round-trip`, `mcp-local`,
@@ -653,8 +998,8 @@ jobs:
   # (`helpers/compute-first-class-walks.mjs`), and the specs that hand Python
   # or R what they wrote (`anndata-copy`, `history-anndata-copy`,
   # `compute-rows`, through `helpers/anndata-copy-python.mjs` and
-  # `helpers/r-package.mjs`): the contract follows each spec's imports to what
-  # asks. Every spec that opens a sample
+  # `helpers/r-package.mjs`): the set `packages` follows each spec's imports to
+  # what asks (`scripts/lib/package-specs.mjs`). Every spec that opens a sample
   # of the datasets' catalog (`helpers/datasets-host.mjs` `skipWithoutSample`:
   # the workflow walks, the first-class embeddings, the long day, the obsm
   # columns) runs here too, and this job checks the catalog out of
@@ -673,31 +1018,55 @@ jobs:
   # cross into Python and R (`anndata-round-trip-cross-language*`: each
   # package's apply and prepare, read by anndata, zarr-python, scanpy, mudata
   # and anndataR) need the same Python and R and run here too, every tier. The siblings are checked out inside the workspace of
-  # this repository, and named by their roots.
+  # this repository, and named by their roots. One step takes neither checkout: it runs the
+  # `cellucid` PyPI gives beside this page (`scripts/check-released-package.mjs`).
   #
-  # The job runs in four parts side by side, each with the same setup and its
-  # own budget. A test that opens Suo at full size (`helpers/suo-sample.mjs`:
-  # 560,646 cells, a walk of its gestures, doublets of every sample and a save
-  # of the whole) computes for many minutes on a runner's few cores; those tests
-  # carry the tag `@suo` (`scripts/test-suites.mjs` `SUO_TAG`; Suo's opener
-  # fails a test without it) and run in the part `suo` (`--grep @suo`). Every
-  # other test of the same spec files runs in one of two halves, `1/2` and `2/2`
-  # (`--grep-invert @suo`, Playwright's own `--shard`). The part `files` runs the
-  # `node --test` files that read the web app's files with Python and R.
+  # The job runs three kinds of tests, each in parts, every part a machine of
+  # its own with the same setup: `specs` the browser specs, in sixths, for these
+  # parts are asked for last and a push ends with them; `files` the contracts
+  # that read the web app's files with Python and R, in thirds; and `suo`, in
+  # thirds, the tests that open Suo at full size (`helpers/suo-sample.mjs`:
+  # 560,646 cells, a walk of its gestures, doublets of every sample and a save of
+  # the whole). Those compute for many minutes on a runner's few cores; the
+  # browser ones carry the tag `@suo`
+  # (`scripts/test-suites.mjs` `SUO_TAG`; Suo's opener fails a test without it).
+  # A push leaves `suo` out: the longest of them alone takes most of a push's
+  # time on a slow machine, and our own cluster has run them before it.
   # One runner may be half as fast again as another, so a part's own work stays
   # well under its limit on the slowest.
   viewers:
-    name: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages (${{ matrix.part }})
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages (${{ matrix.tests }} ${{ matrix.share }})
+    needs: [kind, siblings]
+    if: needs.kind.outputs.run != 'nothing'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 260
     strategy:
       fail-fast: false
+      max-parallel: ${{ (needs.kind.outputs.run == 'push' || needs.kind.outputs.run == 'pull_request') && 256 || needs.kind.outputs.run == 'night' && 3 || 2 }}
       matrix:
         os: [ubuntu-latest]
         browser: [chromium]
-        part: [1/2, 2/2, files, suo]
+        tests: ${{ fromJSON(needs.kind.outputs.run == 'push' && '["specs", "files"]' || '["specs", "files", "suo"]') }}
+        share: ["1/3", "2/3", "3/3", "1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
+        exclude:
+          - { tests: specs, share: "1/3" }
+          - { tests: specs, share: "2/3" }
+          - { tests: specs, share: "3/3" }
+          - { tests: files, share: "1/6" }
+          - { tests: files, share: "2/6" }
+          - { tests: files, share: "3/6" }
+          - { tests: files, share: "4/6" }
+          - { tests: files, share: "5/6" }
+          - { tests: files, share: "6/6" }
+          - { tests: suo, share: "1/6" }
+          - { tests: suo, share: "2/6" }
+          - { tests: suo, share: "3/6" }
+          - { tests: suo, share: "4/6" }
+          - { tests: suo, share: "5/6" }
+          - { tests: suo, share: "6/6" }
 
     env:
+      CELLUCID_CI_PART: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages (${{ matrix.tests }} ${{ matrix.share }})
       CELLUCID_REQUIRE_VIEWERS: "1"
       CELLUCID_REQUIRE_SIBLINGS: "1"
       CELLUCID_PYTHON_ROOT: ${{ github.workspace }}/siblings/cellucid-python
@@ -722,6 +1091,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-python
+          ref: ${{ needs.siblings.outputs.cellucid-python }}
           path: siblings/cellucid-python
           filter: blob:none
           sparse-checkout: |
@@ -739,6 +1109,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-r
+          ref: ${{ needs.siblings.outputs.cellucid-r }}
           path: siblings/cellucid-r
 
       # The datasets' catalog whole: every entry of `datasets.json` with its
@@ -751,6 +1122,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-datasets
+          ref: ${{ needs.siblings.outputs.cellucid-datasets }}
           path: siblings/cellucid-datasets
           filter: blob:none
           sparse-checkout: |
@@ -771,6 +1143,15 @@ jobs:
       - name: Install cellucid-python, JupyterLab and scanpy
         timeout-minutes: 15
         run: python -m pip install -e "${CELLUCID_PYTHON_ROOT}[mudata]" "jupyterlab>=4,<5" ipykernel "scanpy[paga]"
+
+      # What setup-r asks apt for by itself, with no limit on a mirror that
+      # trickles: installed first by the script that leaves such a mirror (the
+      # step "Install the Linux libraries the selected engine needs" says how).
+      # The step only saves time: where it fails, setup-r asks apt itself.
+      - name: Install the system tools setup-r asks for
+        timeout-minutes: 10
+        continue-on-error: true
+        run: node scripts/install-linux-engine-libraries.mjs --packages gdebi-core qpdf devscripts ghostscript
 
       - name: Install R
         timeout-minutes: 10
@@ -820,93 +1201,131 @@ jobs:
           echo "CELLUCID_RSCRIPT=$(which Rscript)" >> "$GITHUB_ENV"
           echo "CELLUCID_R=$(which R)" >> "$GITHUB_ENV"
 
-      - name: Run the viewer specs against the real packages, the part's own tests
-        if: matrix.part != 'files'
+      # Dealt out like every other part, by the seconds each spec takes with the
+      # packages. The set is a rule (`scripts/lib/package-specs.mjs`: the specs
+      # that ask for an interpreter or open a sample), so a new spec is in it by
+      # itself.
+      - name: Run the viewer specs against the real packages, the part's own
+        if: matrix.tests == 'specs'
+        timeout-minutes: 60
+        env:
+          CELLUCID_BROWSER_SET: packages
+        run: >-
+          npm run test:browser:bounded --
+          --project=${{ matrix.browser }}
+          --shard=${{ matrix.share }}
+          --global-timeout=3300000
+
+      - name: Run the tests that open Suo, the part's own
+        if: matrix.tests == 'suo'
         timeout-minutes: 60
         run: >-
           npm run test:browser --
           --project=${{ matrix.browser }}
           --global-timeout=3300000
-          ${{ matrix.part == 'suo' && '--grep @suo' || format('--grep-invert @suo --shard={0}', matrix.part) }}
-          tests/browser/viewer-channel.spec.mjs
-          tests/browser/viewer-history.spec.mjs
-          tests/browser/viewer-round-trip.spec.mjs
-          tests/browser/mcp-local.spec.mjs
-          tests/browser/notebook-widget-jupyterlab.spec.mjs
-          tests/browser/r-viewer-channel.spec.mjs
-          tests/browser/r-viewer-history.spec.mjs
-          tests/browser/compute-workflow-counts.spec.mjs
-          tests/browser/compute-workflow-trajectory.spec.mjs
-          tests/browser/compute-workflow-embeddings.spec.mjs
-          tests/browser/compute-first-class-embeddings.spec.mjs
-          tests/browser/compute-first-class-clustering.spec.mjs
-          tests/browser/compute-first-class-quality.spec.mjs
-          tests/browser/compute-first-class-integration.spec.mjs
-          tests/browser/compute-first-class-tissue.spec.mjs
-          tests/browser/compute-first-class-reference.spec.mjs
-          tests/browser/compute-first-class.spec.mjs
-          tests/browser/compute-first-class-perturbation.spec.mjs
-          tests/browser/compute-first-class-prepare.spec.mjs
-          tests/browser/compute-first-class-proteins.spec.mjs
-          tests/browser/compute-first-class-trajectory.spec.mjs
-          tests/browser/anndata-copy.spec.mjs
-          tests/browser/history-anndata-copy.spec.mjs
-          tests/browser/compute-rows.spec.mjs
-          tests/browser/compute-long-day.spec.mjs
-          tests/browser/obsm-column-fields.spec.mjs
-          tests/browser/anndata-in-place.spec.mjs
-          tests/browser/compute-gestures.spec.mjs
-          tests/browser/compute-harmony.spec.mjs
-          tests/browser/compute-ingest.spec.mjs
-          tests/browser/analysis-signature-run.spec.mjs
-          tests/browser/compute-quality.spec.mjs
-          tests/browser/compute-bbknn.spec.mjs
-          tests/browser/compute-integration.spec.mjs
-          tests/browser/agent-changed-cells.spec.mjs
-          tests/browser/agent-workflow4.spec.mjs
-          tests/browser/compute-scale.spec.mjs
-          tests/browser/analysis-picture.spec.mjs
-          tests/browser/compute-never-blocking.spec.mjs
-          tests/browser/compute-own-fields.spec.mjs
-          tests/browser/compute-clustering-suo.spec.mjs
-          tests/browser/compute-workflow-refine.spec.mjs
+          --grep @suo
+          --shard=${{ matrix.share }}
 
       # Every contract that asks for Python or R (`helpers/anndata-copy-python.mjs`,
-      # `helpers/r-package.mjs`), which the Node job runs without them.
+      # `helpers/r-package.mjs`), which the Node job runs without them, with the
+      # round-trip matrix's copies of the corpora.
       - name: Run the contract tests that read the web app's files with Python and R
-        if: matrix.part == 'files'
-        timeout-minutes: 10
+        if: matrix.tests == 'files' && matrix.share == '1/3'
+        timeout-minutes: 20
         run: >-
-          node --test
+          npm test --
           tests/anndata-copy-contract.test.mjs
           tests/computed-copy-contract.test.mjs
           tests/nullable-text-contract.test.mjs
           tests/round-trip-contract.test.mjs
+          tests/anndata-round-trip-cross-language-copies.test.mjs
 
       # Every case of the round-trip matrix that crosses into Python or R, the
-      # core and the full tier, and beside it the corpora's copies and what a
-      # save into a folder leaves, read by both.
+      # core and the full tier, a third a part (`CELLUCID_ROUND_TRIP_PART`), and
+      # beside it what a save into a folder leaves, read by both.
       - name: Run the round-trip matrix's cases across the web app, Python and R
-        if: matrix.part == 'files'
+        if: matrix.tests == 'files'
         timeout-minutes: 45
         env:
           CELLUCID_ROUND_TRIP_TIER: full
+          CELLUCID_ROUND_TRIP_PART: ${{ matrix.share }}
         run: >-
-          node --test
+          npm test --
           tests/anndata-round-trip-cross-language.test.mjs
-          tests/anndata-round-trip-cross-language-copies.test.mjs
-          tests/anndata-round-trip-cross-language-folders-1-of-3.test.mjs
-          tests/anndata-round-trip-cross-language-folders-2-of-3.test.mjs
-          tests/anndata-round-trip-cross-language-folders-3-of-3.test.mjs
+          ${{ matrix.share == '1/3' && 'tests/anndata-round-trip-cross-language-folders-1-of-3.test.mjs'
+          || matrix.share == '2/3' && 'tests/anndata-round-trip-cross-language-folders-2-of-3.test.mjs'
+          || 'tests/anndata-round-trip-cross-language-folders-3-of-3.test.mjs' }}
+
+      # The page beside the package people have: the newest Cellucid on PyPI, in an
+      # environment of its own. A commit it fails on does not go live
+      # (`deploy.yml`), and the status 2, "could not be tried", fails too, so the
+      # check never goes missing unseen.
+      - name: Run the released Python package beside this page
+        if: matrix.tests == 'files' && matrix.share == '2/3'
+        timeout-minutes: 10
+        run: node scripts/check-released-package.mjs
 
       # The heavy cases: Suo's store copied and saved into, read by the web app
-      # and by Python.
+      # and by Python. One of them alone computes longer than the runner's
+      # own bound on a file that finishes no test.
       - name: Run the round-trip matrix's cases on Suo
-        if: matrix.part == 'suo'
+        if: matrix.tests == 'suo' && matrix.share == '2/3'
         timeout-minutes: 45
         env:
           CELLUCID_ROUND_TRIP_TIER: heavy
-        run: node --test tests/anndata-round-trip-heavy.test.mjs
+          CELLUCID_TEST_STALL_MS: "2400000"
+        run: npm test -- tests/anndata-round-trip-heavy.test.mjs
 
+      - *report-second-tries
       - *record-linux-host
       - *upload-failure-evidence
+      - *upload-second-tries
+
+  # What a run leaves to read, in its summary: the unstable and the red tests of
+  # all its parts in one table, joined from the records the parts uploaded
+  # (`scripts/report-second-tries.mjs`), the parts that are not green, how long
+  # the run took, and what is new since the run before
+  # (`scripts/report-run.mjs`). It runs whatever became of the parts, unless a
+  # newer push ended the run, and is never what makes a run red.
+  unstable-tests:
+    name: Unstable tests of the whole run
+    needs: [kind, siblings, node, node-macos, browsers, browsers-macos, chosen-browsers, night-macos, night-windows, control-walk, smoke, viewers]
+    if: ${{ !cancelled() && needs.kind.outputs.run != 'nothing' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - *check-out
+      - *install-node
+
+      - name: Fetch the parts' records
+        uses: actions/download-artifact@v8
+        with:
+          pattern: second-tries-*
+          path: test-results/second-tries
+
+      - name: Join the parts' records
+        run: node scripts/report-second-tries.mjs --whole-run
+
+      # `scripts/list-unstable-tests.py` and `scripts/measure-browser-specs.py`
+      # read it by this name over the newest runs, and the next run to compare.
+      - name: Upload the joined record
+        uses: actions/upload-artifact@v7
+        with:
+          name: whole-run-tests
+          path: test-results/whole-run-tests.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # Whatever the steps above came to: a part that ended before its tests is
+      # in no record.
+      - name: Say which parts are not green
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CELLUCID_RUN_KIND: ${{ needs.kind.outputs.run }}
+        run: node scripts/report-run.mjs

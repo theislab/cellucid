@@ -268,11 +268,11 @@ test('every history action has its provider: the history, or its persistence for
     'the history provides every history action but its persistence\'s, the panel\'s and the dataset opening\'s');
   const stop = providePersistenceActions({
     dispatcher, histories: { current: () => history, savedStates: { list: async () => [] } }, serializer: null,
-    datasetFacts: () => ({}), citation: async () => null, download: () => {},
+    datasetFacts: () => ({}), citation: async () => null,
   });
   const stopCopy = provideAnnDataCopyAction({
     dispatcher, histories: { current: () => history }, serializer: null, state: null, adapter: () => null,
-    datasetFacts: () => ({}), createSpool: async () => null, download: () => {}, notifications: { warning: () => {} },
+    datasetFacts: () => ({}), createSpool: async () => null, notifications: { warning: () => {} },
   });
   assert.deepEqual(dispatcher.unprovided().filter(type => type.startsWith('history.')).sort(), [...PANEL, ...DATASET_OPENING].sort(),
     'the panel provides the tour and the report on a page (tests/browser/agent-person-features.spec.mjs); the dataset opening, history.saved.open (tests/dataset-open-action.test.mjs)');

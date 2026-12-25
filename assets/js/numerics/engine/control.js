@@ -24,6 +24,14 @@
  *   waits at the barrier, and goes back to its messages for one task. The
  *   first worker, which is handed what the run is fed while it runs, goes
  *   back to its messages at every look of the barrier as well.
+ * - **No worker sleeps on.** A worker that waits, at the barrier or for a
+ *   block, sleeps `WAIT_MS` at a time and then goes back to its messages
+ *   for one task, whether it is lent or not. An engine finishes what it
+ *   has begun of a worker's garbage collection when the worker is back at
+ *   its messages, and one engine marks for every worker of a page with the
+ *   same few threads: a worker asleep with its collection half done keeps
+ *   them, and the worker the others wait for can wait for them in turn, for
+ *   ever (developer doc 40, the engine: no worker sleeps on).
  * - **A stream's flow**, one word a stream the program reads: `READY`, the
  *   blocks in their slots so far. The first worker, which is handed the
  *   stream's pieces and copies them into the slots, stores `b + 1` once
@@ -55,11 +63,11 @@ const HEADER_WORDS = 8;
 const FAILED = 1;
 
 /**
- * How long a worker sleeps at the barrier before it looks whether it is
- * lent (a scheduling choice): a task sent to a waiting worker is answered
- * within it.
+ * How long a worker that waits sleeps before it goes back to its messages
+ * for one task (a scheduling choice): a task sent to it is answered, and a
+ * garbage collection it holds up goes on, within that.
  */
-const BARRIER_LOOK_MS = 20;
+const WAIT_MS = 20;
 
 /** Words of one stream's flow: the blocks in their slots (`READY`). */
 const STREAM_WORDS = 1;
@@ -74,7 +82,6 @@ const wordsBytes = (members, streams) => Math.ceil((HEADER_WORDS + members + STR
 function readyWordOf(program, members, name) {
   return HEADER_WORDS + members + STREAM_WORDS * streamNamesOf(program).indexOf(name);
 }
-
 
 /**
  * A control block for one run of `program` by `members` workers.
@@ -146,13 +153,13 @@ export class Control {
 
   /**
    * Wait until block `block` of stream `name` is in its slot, going back to
-   * this worker's messages while it is lent. Answers false when a unit
+   * this worker's messages every `WAIT_MS`. Answers false when a unit
    * failed meanwhile: the worker then takes no unit and arrives at the
    * barrier, where every worker leaves together. The worker that fills the
    * slots does not wait here (`readyBlock`).
    *
-   * It answers at once unless the worker is lent while it waits; only then
-   * a promise (a promise for every call would be garbage on the worker's
+   * It answers at once unless it went back to its messages; only then a
+   * promise (a promise for every call would be garbage on the worker's
    * thread: `member.js` `runUnit`).
    *
    * @param {string} name
@@ -160,21 +167,29 @@ export class Control {
    * @returns {boolean|Promise<boolean>}
    */
   awaitBlock(name, block) {
+    return this._blockSlept(name, block) ?? this._lentAwaitBlock(name, block);
+  }
+
+  /** `awaitBlock` as far as the worker may sleep: null when it is to go back to its messages. */
+  _blockSlept(name, block) {
     const { words } = this;
     const ready = this.ready[name];
     for (;;) {
       const filled = Atomics.load(words, ready);
       if (filled > block) return true;
       if (this.failed()) return false;
-      Atomics.wait(words, ready, filled, BARRIER_LOOK_MS);
-      if (this.lendAsked()) return this._lentThenAwaitBlock(name, block);
+      const slept = Atomics.wait(words, ready, filled, WAIT_MS);
+      if (slept === 'timed-out' || this.lendAsked()) return null;
     }
   }
 
-  /** `awaitBlock`, once the worker has been back to its messages for one task. */
-  async _lentThenAwaitBlock(name, block) {
-    await yieldToMacrotask();
-    return this.awaitBlock(name, block);
+  /** `awaitBlock`, back to the worker's messages for one task between its sleeps. */
+  async _lentAwaitBlock(name, block) {
+    for (;;) {
+      await yieldToMacrotask();
+      const ready = this._blockSlept(name, block);
+      if (ready !== null) return ready;
+    }
   }
 
   /**
@@ -229,12 +244,12 @@ export class Control {
 
   /**
    * Arrive at the barrier of a call and wait for every worker, going back
-   * to this worker's messages while it is lent. Answers 0 when the gang goes
+   * to this worker's messages every `WAIT_MS`. Answers 0 when the gang goes
    * on (`this.merged` then holds the call's answer), else not 0: a unit
    * failed, and every worker leaves.
    *
-   * It answers at once unless the worker is lent while it waits; only then
-   * a promise (`awaitBlock`).
+   * It answers at once unless it went back to its messages; only then a
+   * promise (`awaitBlock`).
    *
    * @param {Readonly<import('../program.js').Phase>|null} phase - Null: a call that answers nothing
    * @param {number} units
@@ -264,29 +279,32 @@ export class Control {
       if (failure !== null) throw failure;
       return leave;
     }
-    return this._passed(generation);
+    return this._passedSlept(generation) ?? this._lentPassed(generation);
   }
 
   /**
-   * Wait at the barrier until generation `generation` has passed: at once,
-   * or a promise once the worker is lent (`arrive`).
+   * `arrive`'s answer once generation `generation` has passed, as far as
+   * the worker may sleep: null when it is to go back to its messages.
    *
    * @param {number} generation
-   * @returns {number|Promise<number>}
+   * @returns {number|null}
    */
-  _passed(generation) {
+  _passedSlept(generation) {
     const { words } = this;
     while (Atomics.load(words, GENERATION) === generation) {
-      Atomics.wait(words, GENERATION, generation, BARRIER_LOOK_MS);
-      if (this.receives || this.lendAsked()) return this._lentThenPassed(generation);
+      const slept = Atomics.wait(words, GENERATION, generation, WAIT_MS);
+      if (slept === 'timed-out' || this.receives || this.lendAsked()) return null;
     }
     return Atomics.load(words, LEAVE);
   }
 
-  /** `_passed`, once the worker has been back to its messages for one task. */
-  async _lentThenPassed(generation) {
-    await yieldToMacrotask();
-    return this._passed(generation);
+  /** `arrive`'s answer, back to the worker's messages for one task between its sleeps. */
+  async _lentPassed(generation) {
+    for (;;) {
+      await yieldToMacrotask();
+      const leave = this._passedSlept(generation);
+      if (leave !== null) return leave;
+    }
   }
 
   /**

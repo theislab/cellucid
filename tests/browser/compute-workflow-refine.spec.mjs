@@ -47,7 +47,7 @@ import path from 'node:path';
 
 import { expect, test } from './helpers/test.mjs';
 import { act, expectPriced } from './helpers/compute-rows.mjs';
-import { idle, loadNow, openRow, resultsOf, valuesByCell } from './helpers/compute-workflow.mjs';
+import { idle, loadNow, openRow, runLands, valuesByCell } from './helpers/compute-workflow.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
@@ -60,6 +60,7 @@ import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { showMap } from './helpers/shown-map.mjs';
 import { SUO_CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo } from './helpers/suo-sample.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { SUO_TAG } from '../../scripts/test-suites.mjs';
 import { runChild } from '../helpers/sync-child.mjs';
@@ -74,13 +75,8 @@ const SAMPLE_COUNT = 25;
 /** What the walk writes: the refinement, and doublets' score, call and record. */
 const COLUMNS = Object.freeze(['leiden_R', 'doublet_score', 'predicted_doublet']);
 const RECORDS = Object.freeze(['scrublet']);
-/** How long a cut's search and step, or doublets of every cell, may take on a loaded machine. */
+/** How long a cut's search and step may take on a loaded machine. */
 const SEARCHED = 900_000;
-/**
- * How long doublets of every Suo cell may take from Run: each of 25 samples searched for its simulated doublets'
- * neighbors, the most compute of the walk, in the slowest engine on a loaded machine.
- */
-const DOUBLETS_MS = 30 * 60_000;
 const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
 
 /** The view colored by the labeling `key` from Coloring & filtering, as a person chooses it. */
@@ -441,10 +437,8 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
         const said = await region.locator('.compute-status').textContent();
         const pressed = Date.now();
         await run.click();
-        await expect.poll(() => resultsOf(page).then(results => results['obs/doublet_score'] ?? null), { timeout: DOUBLETS_MS, intervals: [1000] }).toBe('ready');
+        await runLands(page, region, 'obs/doublet_score');
         const ms = Date.now() - pressed;
-        await idle(page);
-        await whenActionsDone(page);
         doublets = { ms, ...await expectDoubletsBySample(page) };
         const line = `doublets of ${SUO_CELLS} cells by ${SAMPLES}: ${(ms / 1000).toFixed(1)} s from Run, priced "${said}", ${doublets.predicted} predicted; load ${loadBefore.join(' ')} before, ${loadNow().join(' ')} after`;
         testInfo.annotations.push({ type: 'doublets', description: line });
@@ -470,9 +464,7 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
             },
           });
           // The save has ended (`saveIntoFolder` waits for it): its card says what it did.
-          const said = page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ added/ });
-          await expect(said).toHaveCount(1);
-          testInfo.annotations.push({ type: 'first save', description: await said.textContent() });
+          testInfo.annotations.push({ type: 'first save', description: await whenNotified(page, /Saved into suo\.zarr: \d+ added/) });
           expect(await page.evaluate(() => window.__folderAsked)).toEqual([{ mode: 'readwrite', inClick: true }]);
           expect(added, 'what the walk made is among what the save adds').toEqual(expect.arrayContaining([...COLUMNS.map(key => `obs/${key}`), ...RECORDS.map(key => `uns/${key}`)]));
         });
@@ -540,7 +532,7 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
               replaced = await replaces.getByRole('listitem').allTextContents();
             },
           });
-          await expect(page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ replaced/ })).toHaveCount(1);
+          await whenNotified(page, /Saved into suo\.zarr: \d+ replaced/);
           expect(replaced, 'the refinement is what it replaces').toContain('obs/leiden_R');
           expect(replaced.filter(name => !added.includes(name)), 'it replaces only what the first save wrote').toEqual([]);
         });

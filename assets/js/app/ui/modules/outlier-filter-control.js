@@ -37,6 +37,7 @@ import { defineControlReadout } from '../../utils/control-readout.js';
 import { describePlanBytes } from '../../state/managers/outlier-quantiles.js';
 import { readShareOf } from '../../../data/read-activity-log.js';
 import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { createLatestDispatch } from '../../actions/control-dispatch.js';
 
 /** Join names as people list them: `a`, `a or b`, `a, b or c`. */
@@ -229,7 +230,7 @@ export function initOutlierFilterControl({ state, dom, onChooseLatent = () => {}
     if (action) {
       shownAction = described?.action ?? null;
       action.hidden = shownAction === null;
-      action.textContent = shownAction === 'latent' ? 'Choose latent space' : 'Cancel';
+      writeText(action, shownAction === 'latent' ? 'Choose latent space' : 'Cancel');
       if (shownAction === 'latent' && described?.detail) action.title = described.detail;
       else action.removeAttribute?.('title');
     }

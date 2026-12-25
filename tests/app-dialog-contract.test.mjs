@@ -4,21 +4,25 @@
  *
  * The browser part (backdrop, inert page, top layer, Escape's `cancel`, focus
  * moving in) is proved in the real app (`ui-keyboard-lifecycle.spec.mjs`,
- * `start-window.spec.mjs`, `ui-reachability.spec.mjs`). Here, on a small
+ * `ui-reachability.spec.mjs`). Here, on a small
  * stand-in for the DOM: what the helper adds — focus back to the opener at
- * once on close(), a later native close settling the same way, a backdrop
- * click only when the press began there too, keys kept inside, the
- * notification cards following the topmost dialog — and the confirmation
- * dialog built on it. A source sweep keeps every other module off the old
- * shapes (an overlay `div` with `aria-modal`, a Tab trap, `showModal()` of
- * its own), and holds every dialog to one head and one row of actions.
+ * once however the person closes it, the browser's own `close` event, which
+ * comes later, settling nothing twice, a backdrop click only when the press
+ * began there too, keys kept inside, the notification cards following the
+ * topmost dialog — and the confirmation dialog built on it. A source sweep
+ * keeps every other module off the old shapes (an overlay `div` with
+ * `aria-modal`, a Tab trap, `showModal()` or a listener of the `close` event
+ * of its own) and off a close after a wait that may meet another opening, and
+ * holds every dialog to one head and one row of actions.
  */
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -159,12 +163,16 @@ class FakeNode {
     if (at >= 0) list.splice(at, 1);
   }
 
-  /** Bubble an event from this node up the tree. */
+  /** Bubble an event from this node up the tree; a listener of the window captures it first. */
   dispatch(type, init = {}) {
     let stopped = false;
     const event = {
       type,
       target: this,
+      timeStamp: clock,
+      // Of the main button, or of a finger.
+      button: 0,
+      detail: 1,
       defaultPrevented: false,
       preventDefault() {
         this.defaultPrevented = true;
@@ -174,6 +182,7 @@ class FakeNode {
       },
       ...init,
     };
+    for (const listener of windowListeners.get(type) ?? []) listener(event);
     for (let node = this; node !== null && !stopped; node = node.parentNode) {
       for (const { listener } of [...(node.listeners.get(type) ?? [])]) listener(event);
     }
@@ -277,11 +286,29 @@ const fakeSelection = {
   },
 };
 
+/** What the window hears, in its capture phase. @type {Map<string, Array<(event: object) => void>>} */
+const windowListeners = new Map();
+const queuedFrames = [];
+/** The page's clock, and a frame of it drawn with the task that follows. */
+let clock = 0;
+const drawFrame = () => {
+  clock += 16;
+  for (const draw of queuedFrames.splice(0)) draw(clock);
+  runQueuedTasks();
+};
+
 /** Whether the person's pointer is a finger. */
 let touch = false;
 const fakeDocument = {
   activeElement: null,
-  defaultView: { matchMedia: () => ({ matches: touch }) },
+  defaultView: {
+    matchMedia: () => ({ matches: touch }),
+    // The page draws and its tasks run when the test says so (`drawFrame`).
+    requestAnimationFrame: draw => { queuedFrames.push(draw); },
+    setTimeout: task => { queued.push(task); },
+    addEventListener: (type, listener) => { windowListeners.set(type, [...(windowListeners.get(type) ?? []), listener]); },
+    performance: { now: () => clock },
+  },
   documentElement: new FakeNode('html'),
   body: new FakeNode('body'),
   createElement(tag) {
@@ -306,6 +333,8 @@ const { roomsBeside, whatFits } = await import('../assets/js/app/ui/components/b
 /** A stack of no cards: these dialogs have no boxes, so nothing asks it anything. */
 const KEPT = { rank: 0, items: () => [], leaving: () => [], line: () => ({}), word() {}, onFold() {}, close() {}, holds: () => false };
 const { showConfirmDialog } = await import('../assets/js/app/ui/components/confirm-dialog.js');
+const { createApprovalDialog } = await import('../assets/js/app/agent/connect/approval-dialog.js');
+const { createDrawnQuestions } = await import('../assets/js/app/ui/core/drawn-question.js');
 const { setCurrentHistory, setHistoryOpening } = await import('../assets/js/app/history/current.js');
 
 function connectedDialog() {
@@ -388,7 +417,7 @@ test('a dialog starts at its first field in sight, else its main button, else Cl
   assert.equal(startsAt(info, close, field, main), main, 'the keyboard a field brings would cover the dialog');
 });
 
-test('close() hands focus back to the opener at once; a native close settles the same way, once', () => {
+test('close() and Escape hand focus back to the opener at once, each once', () => {
   const dialog = connectedDialog();
   let closes = 0;
   const owner = wireAppDialog(dialog, { onClose: () => { closes += 1; } });
@@ -406,11 +435,15 @@ test('close() hands focus back to the opener at once; a native close settles the
   assert.equal(closes, 1, 'the native close event that follows settles nothing twice');
 
   owner.open(button);
+  const chooser = new FakeNode('input');
+  dialog.append(chooser);
+  chooser.dispatch('cancel');
+  assert.equal(dialog.open, true, 'a file field left without a file says cancel of itself');
   dialog.pressEscape();
-  assert.equal(closes, 1, 'Escape closes on the native close event, a task later');
+  assert.equal(closes, 2, 'Escape settles before the native close event');
+  assert.equal(fakeDocument.activeElement, button);
   runQueuedTasks();
   assert.equal(closes, 2);
-  assert.equal(fakeDocument.activeElement, button);
 
   // A focus listener closes the dialog while showModal() focuses it.
   dialog.onFocusedWhileOpening = () => owner.close();
@@ -435,14 +468,14 @@ test('close() hands focus back to the opener at once; a native close settles the
   assert.equal(looseCloses, 0);
 });
 
-test('a close that settles a task later leaves focus where the person moved it meanwhile', () => {
+test('a close the browser made by itself settles on its event and leaves focus where the person moved it meanwhile', () => {
   const dialog = connectedDialog();
   const owner = wireAppDialog(dialog);
   const button = opener('rename');
   const inside = new FakeNode('button');
   dialog.append(inside);
   owner.open(null, { focus: inside });
-  dialog.pressEscape();
+  dialog.close();
   // Before the native close event: another control is focused (a row clicked, a key's move).
   const row = opener('step row');
   assert.equal(fakeDocument.activeElement, row);
@@ -450,11 +483,11 @@ test('a close that settles a task later leaves focus where the person moved it m
   assert.equal(fakeDocument.activeElement, row, 'the row keeps its focus; the opener does not take it back');
   // Nothing moved on: focus goes back to the opener, from the dialog or the body.
   owner.open(button, { focus: inside });
-  dialog.pressEscape();
+  dialog.close();
   runQueuedTasks();
   assert.equal(fakeDocument.activeElement, button);
   owner.open(button, { focus: inside });
-  dialog.pressEscape();
+  dialog.close();
   fakeDocument.activeElement = fakeDocument.body;
   runQueuedTasks();
   assert.equal(fakeDocument.activeElement, button, 'focus lost with the dialog goes back');
@@ -494,22 +527,183 @@ test('a close event queued before the dialog opened again does not settle the ne
   owner.close();
   assert.equal(closes, 2);
 
-  // Closed by Escape and opened again before its close event: the first
-  // opening settles (its `onClose`) as the second begins.
+  // Closed by Escape, it has settled before anything can open it again;
+  // closed by the browser itself, as the second opening begins.
   const first = opener('d');
   const inside = new FakeNode('button');
   dialog.append(inside);
   owner.open(first, { focus: inside });
   dialog.pressEscape();
+  assert.equal(closes, 3);
+  owner.open(first, { focus: inside });
+  dialog.close();
+  assert.equal(closes, 3);
   const second = opener('e');
   fakeDocument.activeElement = inside;
   owner.open(second, { focus: inside });
-  assert.equal(closes, 3, 'the opening Escape closed has settled');
+  assert.equal(closes, 4, 'the opening the browser closed has settled');
   runQueuedTasks();
-  assert.equal(closes, 3);
+  assert.equal(closes, 4);
   owner.close();
-  assert.equal(closes, 4, 'the second opening settles on its own close');
+  assert.equal(closes, 5, 'the second opening settles on its own close');
   assert.equal(fakeDocument.activeElement, second);
+});
+
+test('an action closes the opening it was started from, never the one that came since', () => {
+  const dialog = connectedDialog();
+  const owner = wireAppDialog(dialog);
+  assert.equal(owner.opening().isShown(), false, 'nothing is open');
+  owner.open(opener('b'));
+  const first = owner.opening();
+  assert.equal(first.isShown(), true);
+  dialog.pressEscape();
+  assert.equal(first.isShown(), false);
+  owner.open(opener('c'));
+  const second = owner.opening();
+  first.close();
+  assert.deepEqual([dialog.open, first.isShown(), second.isShown()], [true, false, true]);
+  second.close();
+  assert.deepEqual([dialog.open, second.isShown()], [false, false]);
+  runQueuedTasks();
+});
+
+/** The dialog of the apps that ask to connect, over the stand-in page: `asks` one, and what was answered to the relay. */
+function approvalsOf() {
+  const dialog = connectedDialog();
+  const dom = { dialog, ...Object.fromEntries(['title', 'who', 'where', 'warnings', 'code', 'status', 'allow', 'deny'].map(name => [name, new FakeNode()])) };
+  const answers = [];
+  const approvals = createApprovalDialog(dom, { decide: async (code, allow) => { answers.push([code, allow]); }, decided() {}, failed() {} });
+  const asks = code => ({ code, display: code, via: 'typed', client: { agent: 'Claude', name: 'Claude', host: 'claude.ai', redirectHost: 'claude.ai', loopback: false, known: true } });
+  return { dialog, dom, answers, approvals, asks };
+}
+
+test('an app asking to connect as the question of another goes is asked about, not denied by the close of that one', async () => {
+  const { dialog, answers, approvals, asks } = approvalsOf();
+  approvals.ask(asks('AAAA'));
+  approvals.expire('AAAA');
+  assert.equal(dialog.open, false);
+  approvals.ask(asks('BBBB'));
+  runQueuedTasks();
+  await Promise.resolve();
+  assert.deepEqual(answers, [], 'nobody answered');
+  assert.equal(dialog.open, true);
+  dialog.pressEscape();
+  await Promise.resolve();
+  assert.deepEqual(answers, [['BBBB', false]], 'closed by the person, it is denied');
+  approvals.ask(asks('CCCC'));
+  approvals.destroy();
+  assert.equal(answers.length, 1, 'the page that goes answers nothing');
+});
+
+test('an app is allowed, or denied, only by a press made once its question was drawn', async () => {
+  const { dom, answers, approvals, asks } = approvalsOf();
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  approvals.ask(asks('AAAA'));
+  approvals.ask(asks('BBBB'));
+  const beforeAny = clock;
+  drawFrame();
+  dom.allow.dispatch('click', { timeStamp: beforeAny });
+  await settled();
+  assert.deepEqual(answers, [], 'a press meant for what stood there before the dialog');
+  const onTheFirst = clock;
+  dom.allow.dispatch('click', { timeStamp: onTheFirst });
+  await settled();
+  assert.deepEqual(answers, [['AAAA', true]]);
+  assert.equal(dom.code.textContent, 'BBBB', 'the next question stands there');
+  // Presses made on the first question, which the page hears of now: before the second is drawn, and after.
+  dom.allow.dispatch('click', { timeStamp: onTheFirst + 1 });
+  drawFrame();
+  for (const button of [dom.allow, dom.deny]) button.dispatch('click', { timeStamp: onTheFirst + 1 });
+  await settled();
+  assert.equal(answers.length, 1, 'neither answers the second');
+  dom.allow.dispatch('click', { timeStamp: clock });
+  await settled();
+  assert.deepEqual(answers.at(-1), ['BBBB', true]);
+  approvals.destroy();
+});
+
+test('a press that began before its question was drawn answers nothing, let go over it: a button, a finger or a key; the next press does', async () => {
+  const { dom, answers, approvals, asks } = approvalsOf();
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  const presses = {
+    pointer: { down: () => dom.allow.dispatch('pointerdown'), up: () => dom.allow.dispatch('click') },
+    key: {
+      down: () => dom.allow.dispatch('keydown', { key: ' ' }),
+      up: () => { dom.allow.dispatch('keyup', { key: ' ' }); dom.allow.dispatch('click', { detail: 0 }); },
+    },
+  };
+  for (const [by, { down, up }] of Object.entries(presses)) {
+    approvals.ask(asks('AAAA'));
+    approvals.ask(asks('BBBB'));
+    drawFrame();
+    down();
+    approvals.expire('AAAA');
+    drawFrame();
+    drawFrame();
+    up();
+    await settled();
+    assert.deepEqual(answers, [], `${by}: begun on the first, let go on the second`);
+    drawFrame();
+    down();
+    drawFrame();
+    up();
+    await settled();
+    assert.deepEqual(answers.splice(0), [['BBBB', true]], `${by}: begun on the second`);
+    drawFrame();
+  }
+  // A press that made no click is none of a click that no press made: a screen reader's.
+  dom.allow.dispatch('pointerdown');
+  approvals.ask(asks('CCCC'));
+  drawFrame();
+  dom.allow.dispatch('click', { detail: 0 });
+  await settled();
+  assert.deepEqual(answers, [['CCCC', true]]);
+  dom.allow.dispatch('pointercancel');
+  drawFrame();
+  approvals.destroy();
+});
+
+test('an app that asks opens on its words, and so does the one that follows: a key pressed again, or while something is typed, answers neither', async () => {
+  const { dom, answers, approvals, asks } = approvalsOf();
+  approvals.ask(asks('AAAA'));
+  approvals.ask(asks('BBBB'));
+  assert.equal(fakeDocument.activeElement, dom.who);
+  drawFrame();
+  dom.allow.focus();
+  dom.allow.dispatch('keydown', { key: 'Enter' });
+  dom.allow.dispatch('click', { detail: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(answers, [['AAAA', true]]);
+  assert.equal(dom.code.textContent, 'BBBB');
+  assert.equal(fakeDocument.activeElement, dom.who);
+  approvals.destroy();
+});
+
+test('a press answers the question it was made on, also where another came beside it since; one that was moved takes only a later press', () => {
+  const at = { first: { x: 0, y: 10 }, second: { x: 0, y: 60 } };
+  const [first, second] = ['first', 'second'].map(name => ({ getBoundingClientRect: () => at[name] }));
+  const press = timeStamp => /** @type {any} */ ({ timeStamp, detail: 1 });
+  const questions = createDrawnQuestions(/** @type {any} */ (document.defaultView));
+  assert.equal(questions.answeredBy(press(clock), first), false, 'never asked');
+  questions.asks(first);
+  assert.equal(questions.answeredBy(press(clock + 1), first), false, 'not drawn yet');
+  drawFrame();
+  const made = clock;
+  drawFrame();
+  questions.placed([first, second]);
+  assert.equal(questions.answeredBy(press(made), first), true, 'it stands where it stood');
+  drawFrame();
+  assert.equal(questions.answeredBy(press(made), second), false, 'it came after the press');
+  assert.equal(questions.answeredBy(press(clock), second), true);
+  // The first is answered and goes: the second takes its place.
+  const onTheFirst = clock;
+  at.second = at.first;
+  drawFrame();
+  questions.placed([second]);
+  assert.equal(questions.answeredBy(press(onTheFirst), second), false, 'made on what stood there before');
+  drawFrame();
+  assert.equal(questions.answeredBy(press(onTheFirst), second), false);
+  assert.equal(questions.answeredBy(press(clock), second), true);
 });
 
 test('focus goes back to what a function names at close time, never to the body or a disabled control', () => {
@@ -584,7 +778,7 @@ test('keys pressed in a dialog never reach the page behind it; once it has close
 });
 
 test('a dialog opened over the body leaves the focus on the body when it closes, at once and on Escape', () => {
-  // The welcome: opened at startup with nothing focused, focus on the dialog itself. The browser does not move
+  // Opened with nothing focused, focus on the dialog itself. The browser does not move
   // focus off the closed dialog by itself before a later update of the page (WebKit's can come long after).
   const dialog = connectedDialog();
   const owner = wireAppDialog(dialog);
@@ -632,7 +826,7 @@ test('what is kept above dialogs lives inside the topmost one and goes home afte
 
 test('what is kept above dialogs goes back to its place whatever its parent gains or loses meanwhile', () => {
   // Kept while a dialog is open, as the last child of the page (the
-  // notification center made under the welcome): what the page gains
+  // notification center made under one): what the page gains
   // meanwhile comes after it. Kept before a sibling that leaves while it is
   // away: it goes back between the same neighbors still there.
   for (const change of ['gains', 'loses']) {
@@ -854,6 +1048,12 @@ test('the confirmation: an answer closes first, then is handed on; Escape and a 
   assert.equal(first.isConnected, false);
   assert.equal(typeof cancelFirst, 'function');
   const second = fakeDocument.body.children.find(node => node instanceof FakeDialog && node.open);
+  // A press the page hears of late, made on the first or before the second was drawn, goes on with nothing.
+  const onTheFirst = clock;
+  second.querySelector('.confirm-dialog-confirm').dispatch('click', { timeStamp: onTheFirst });
+  drawFrame();
+  second.querySelector('.confirm-dialog-confirm').dispatch('click', { timeStamp: onTheFirst });
+  assert.deepEqual(events, ['cancel-1']);
   second.querySelector('.confirm-dialog-confirm').click();
   assert.deepEqual(events, ['cancel-1', ['confirm-2', null, false]]);
   assert.equal(second.isConnected, false);
@@ -934,7 +1134,7 @@ test('every dialog has one head (its title, then the × where the person may lea
     }
   }
   for (const file of await sourceFiles(JS_ROOT)) {
-    const relative = path.relative(JS_ROOT, file).split(path.sep).join('/');
+    const relative = relativePath(JS_ROOT, file);
     if (OWN_HEAD.includes(relative)) continue;
     const source = await readFile(file, 'utf8');
     if (/\(\s*'dialog'/.test(source) && !source.includes('createDialogHead(')) offenders.push(`${relative}: builds a dialog without createDialogHead`);
@@ -943,13 +1143,17 @@ test('every dialog has one head (its title, then the × where the person may lea
   assert.deepEqual(offenders, []);
 });
 
-test('every modal dialog is a <dialog> opened through wireAppDialog', async () => {
+test('every modal dialog is a <dialog> opened through wireAppDialog, which says that it closed', async () => {
   const offenders = [];
   for (const file of await sourceFiles(JS_ROOT)) {
-    const relative = path.relative(JS_ROOT, file).split(path.sep).join('/');
+    const relative = relativePath(JS_ROOT, file);
     const source = await readFile(file, 'utf8');
     if (relative !== 'app/ui/components/app-dialog.js' && /\.showModal\(\)/.test(source)) {
       offenders.push(`${relative}: calls showModal() itself (open through wireAppDialog)`);
+    }
+    // Whatever the element is called: nothing else of the app is heard closing this way.
+    if (relative !== 'app/ui/components/app-dialog.js' && /addEventListener\(\s*['"`]close['"`]|(?:dialog|modal)\w*\.onclose\b/i.test(source)) {
+      offenders.push(`${relative}: hears a dialog's close event, which may come once it is open again (onClose of wireAppDialog)`);
     }
     const modal = source.split('\n')
       .filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line))
@@ -961,5 +1165,47 @@ test('every modal dialog is a <dialog> opened through wireAppDialog', async () =
   const html = await readFile(path.join(ROOT, 'index.html'), 'utf8');
   if (/aria-modal="true"/.test(html)) offenders.push('index.html: a hand-built modal (aria-modal="true")');
   if (/<script[^>]+license-modal\.js/.test(html)) offenders.push('index.html: the license script is back');
+  assert.deepEqual(offenders, []);
+});
+
+test('a dialog is not closed after a wait without asking whether its opening is still the same (`opening()`)', async () => {
+  const offenders = [];
+  for (const file of await sourceFiles(JS_ROOT)) {
+    const text = await readFile(file, 'utf8');
+    if (!text.includes('wireAppDialog(')) continue;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const visit = (node, seen) => { seen(node); ts.forEachChild(node, child => visit(child, seen)); };
+    const closes = new Set();
+    visit(source, node => {
+      if (ts.isVariableDeclaration(node) && node.initializer !== undefined && ts.isCallExpression(node.initializer) && node.initializer.expression.getText() === 'wireAppDialog') closes.add(`${node.name.getText()}.close`);
+    });
+    visit(source, own => {
+      if (!ts.isFunctionLike(own)) return;
+      let waited = false;
+      // What asks: whether the run is still the dialog's own (`own`), or what ends it and answers that (`end()`).
+      // Any other question, that some window of the dialog is open among them, says nothing of whose window it is.
+      const asks = node => ts.isIfStatement(node) && /\bown\b|\bend\(\)/.test(node.expression.getText());
+      const read = (node, asked) => {
+        if (ts.isFunctionLike(node)) return;
+        const before = waited;
+        ts.forEachChild(node, child => read(child, asked || asks(node)));
+        // What one case of a switch waits for, the next has not.
+        waited = ts.isCaseOrDefaultClause(node) ? before : waited || ts.isAwaitExpression(node);
+        if (waited && !asked && ts.isCallExpression(node) && closes.has(node.expression.getText())) offenders.push(`${relativePath(JS_ROOT, file)}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${node.getText()}`);
+      };
+      ts.forEachChild(own, node => read(node, false));
+    });
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test('a browser test that answers a question by a key does it once the question is drawn (`answerByKey`)', async () => {
+  const specs = path.join(ROOT, 'tests/browser');
+  const early = /(?:confirm-dialog-(?:confirm|alternative)|agent-confirm-\w+|agent-approval-(?:allow|deny))\b[^\n]*\)\.press\(/;
+  const offenders = [];
+  for (const name of (await readdir(specs)).filter(each => each.endsWith('.spec.mjs'))) {
+    const lines = (await readFile(path.join(specs, name), 'utf8')).split('\n');
+    lines.forEach((line, at) => { if (early.test(line)) offenders.push(`${name}:${at + 1}: ${line.trim()}`); });
+  }
   assert.deepEqual(offenders, []);
 });

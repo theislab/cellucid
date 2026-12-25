@@ -2,9 +2,9 @@ import { readFile } from 'node:fs/promises';
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { appUrl, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { chooseNavigationMode, waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { chooseNavigationMode, waitForDatasetReady, waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { clickSaveSession } from './helpers/session-buttons.mjs';
 import { startingViewBytes } from './helpers/session-files.mjs';
@@ -59,7 +59,7 @@ async function resetCamera(page) {
 
 test('R and Reset camera in free-fly both return to the pose the dataset opened with, looking at the data, and keep free-fly', async ({ page }) => {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
@@ -71,6 +71,7 @@ test('R and Reset camera in free-fly both return to the pose the dataset opened 
   await chooseNavigationMode(page, 'free');
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('r');
+  await whenActionsDone(page);
   const freeReset = await readPose(page);
   expect(freeReset.mode).toBe('free');
   expect(freeReset.alignment).toBeGreaterThan(0.999999);
@@ -94,7 +95,7 @@ test('Reset camera returns a sample to the camera its published session opened w
   const open = async (shown, session) => {
     await installMultiDimensionFixture(shown, { ...published, session });
     await shown.goto(`/?sampleCatalog=${encodeURIComponent(published.root)}&dataset=${published.datasetId}`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(shown);
+    await expectStarted(shown);
     await waitForDatasetReady(shown, published.cellCount);
     await openCollapsedPanels(shown);
     await waitForPageAtRest(shown);

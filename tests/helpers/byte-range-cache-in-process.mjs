@@ -8,7 +8,9 @@
  * and each reader's channel is a real `MessagePort` pair, so a reader asks and
  * is answered across a port as in the browser. The cache counts against this
  * realm's memory model, which is the page's here, so the page's state and
- * releases (`memoryState`, `memoryRelease`) reach it without a message.
+ * releases (`memoryState`, `memoryRelease`) reach it without a message. It
+ * speaks once, as a browser's does when its code has run, so a reader that
+ * opens later asks it from its first read on.
  *
  * @module tests/helpers/byte-range-cache-in-process
  */
@@ -46,6 +48,7 @@ export function createInProcessByteRangeCacheWorker() {
     if (running === cache) running = null;
   };
   running = cache;
+  queueMicrotask(() => { if (!ended) worker.dispatchEvent(new MessageEvent('message', { data: { event: 'started' } })); });
   return worker;
 }
 

@@ -32,6 +32,7 @@ import { defineControlReadout } from '../../utils/control-readout.js';
 import { noDatasetOpenTo } from '../../../words/no-dataset.js';
 import { SELECTION_TOOLS } from '../../../words/selection-tool-names.js';
 import { positionsOf, positionsUnavailableReason } from '../../dataset/positions-availability.js';
+import { beginViewsChange } from '../../state/managers/views-change.js';
 import { untilGraphicsBack } from '../../../rendering/graphics-return.js';
 
 
@@ -303,6 +304,8 @@ export function initializeConnectivityControls({
   /** How many neighbor-graph reads began: each one's read key. */
   let connectivityReadCount = 0;
   let connectivityToggleGeneration = 0;
+  /** Ends the change of the views that lasts from the switch until its edges are drawn; null with none. @type {(() => void)|null} */
+  let endShowingEdges = null;
   let knnLoadPromise = null;
   // The graph in use was read and checked once (its edges built: bounds,
   // order, exact symmetry): `{generation, nCells, nEdges}`, kept after
@@ -701,6 +704,9 @@ export function initializeConnectivityControls({
     connectivityCheckbox.addEventListener('change', async () => {
       const show = connectivityCheckbox.checked;
       const toggleGeneration = ++connectivityToggleGeneration;
+      // What the switch says now takes the place of what it still waited for.
+      endShowingEdges?.();
+      endShowingEdges = null;
 
       // Check if a neighbor graph is available
       if (getGraphSummary() === null) {
@@ -711,6 +717,8 @@ export function initializeConnectivityControls({
 
       // Load edge data on first toggle (or after the graph was replaced)
       if (show && !edgesLoaded) {
+        // A figure or a picture asked for meanwhile is of the view with its edges.
+        const end = endShowingEdges = beginViewsChange();
         // The read's own card says how it goes and how it ended.
         try {
           debug.log('[Main] Loading GPU-optimized edges...');
@@ -736,6 +744,8 @@ export function initializeConnectivityControls({
           console.error('Failed to load connectivity data:', err);
           connectivityCheckbox.checked = false;
           return;
+        } finally {
+          end();
         }
       } else if (show && edgesLoaded) {
         // Already loaded - just update combined visibility for all views

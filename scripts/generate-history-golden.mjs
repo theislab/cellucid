@@ -268,6 +268,7 @@ import {
   ADT_CELLS, CELL_TYPES, CONDITIONS, GENES, GENE_IDS, LEIDEN, N, OBS_NAMES, PROTEINS, RAW_GENES, SAMPLES, cellTypeOf, conditionOf, goldenCounts,
   goldenProteinCounts, goldenUnspliced, leidenOf, range, rowsOf, sampleOf,
 } from './history-golden-dataset.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 import { copyPaths, sharedFile } from './shared-files.mjs';
 import { wasStarted } from './lib/started.mjs';
 import { QC_FAMILIES } from '../assets/js/app/compute/kernels/facts/qc-metrics.js';
@@ -5482,7 +5483,7 @@ async function main() {
   for (const [file, text] of small) {
     if (check) {
       const same = (await readOrNull(file))?.toString('utf8') === text;
-      console.log(`${same ? 'current' : 'stale  '} ${path.relative(ROOT, file)}`);
+      console.log(`${same ? 'current' : 'stale  '} ${relativePath(ROOT, file)}`);
       if (!same) stale += 1;
     } else {
       await writeFile(file, text);

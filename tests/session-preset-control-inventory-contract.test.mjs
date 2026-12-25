@@ -310,7 +310,7 @@ async function readPublishedPresets(t) {
     });
   }
   return presets.sort((left, right) =>
-    left.datasetId.localeCompare(right.datasetId));
+    left.datasetId.localeCompare(right.datasetId, 'en'));
 }
 
 /* ------------------------------------------------------------------ *

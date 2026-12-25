@@ -18,8 +18,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { runChild } from '../helpers/sync-child.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { endInterpreter, viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const PYTHON = viewerInterpreter('CELLUCID_PYTHON');
 const R = viewerInterpreter('CELLUCID_R');
@@ -106,26 +105,20 @@ function rNotebook(appUrl) {
   };
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForLab(url, child, output) {
+/**
+ * Where the JupyterLab `child` answers: it takes a free port itself (`--port=0`) and writes which into its runtime folder
+ * (`jpserver-<pid>.json`) once it holds it. A port looked up here first could be another program's by the time it starts.
+ */
+async function whereLabAnswers(child, runtime, token, output) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`JupyterLab exited: ${output()}`);
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`JupyterLab exited: ${output()}`);
     try {
-      const response = await fetch(url);
-      if (response.ok) return;
+      const { port } = JSON.parse(readFileSync(path.join(runtime, `jpserver-${child.pid}.json`), 'utf8'));
+      const origin = `http://127.0.0.1:${port}`;
+      if ((await fetch(`${origin}/api/status?token=${token}`)).ok) return origin;
     } catch {
-      // Not listening yet.
+      // Its file is not there, not whole yet, or it does not answer yet.
     }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
@@ -142,7 +135,7 @@ async function startLab(root, kernels) {
     mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(directory, 'kernel.json'), JSON.stringify(spec));
   }
-  const port = await freePort();
+  const runtime = path.join(root, '.runtime');
   const token = randomBytes(24).toString('hex');
   let output = '';
   // `-m jupyterlab`, not `-m jupyter lab`: the latter runs whichever
@@ -150,7 +143,7 @@ async function startLab(root, kernels) {
   const lab = spawn(PYTHON, [
     '-m', 'jupyterlab',
     '--no-browser',
-    `--port=${port}`,
+    '--port=0',
     '--ServerApp.ip=127.0.0.1',
     `--ServerApp.root_dir=${root}`,
     `--IdentityProvider.token=${token}`,
@@ -162,21 +155,17 @@ async function startLab(root, kernels) {
       PYTHONPATH: [PYTHON_SOURCE, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
       JUPYTER_CONFIG_DIR: path.join(root, '.jupyter'),
       JUPYTER_DATA_DIR: path.join(root, '.data'),
+      JUPYTER_RUNTIME_DIR: runtime,
       JUPYTERLAB_WORKSPACES_DIR: path.join(root, '.workspaces'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   lab.stdout.on('data', chunk => { output += chunk; });
   lab.stderr.on('data', chunk => { output += chunk; });
-  await waitForLab(`http://127.0.0.1:${port}/api/status?token=${token}`, lab, () => output);
+  const origin = await whereLabAnswers(lab, runtime, token, () => output);
   return {
-    url: notebook => `http://127.0.0.1:${port}/lab/tree/${notebook}?token=${token}`,
-    async stop() {
-      if (lab.exitCode !== null) return;
-      const exited = new Promise(resolve => lab.once('exit', resolve));
-      lab.kill('SIGTERM');
-      await exited;
-    },
+    url: notebook => `${origin}/lab/tree/${notebook}?token=${token}`,
+    stop: () => endInterpreter(lab, { said: () => output }),
   };
 }
 
@@ -277,7 +266,8 @@ async function exerciseNotebook(page, url, appOrigin, label) {
   // The next cell reads what reached the kernel between the cells.
   await runCell(page, 1);
   const result = page.locator('.jp-Notebook .jp-Cell').nth(1).locator('.jp-OutputArea-output');
-  await expect(result).toContainText('RESULT');
+  // The whole line: what a cell prints reaches its output in pieces.
+  await expect(result).toHaveText(/RESULT .+ lasso\s*$/);
   const report = (await result.textContent()).trim();
 
   // A command from the kernel reaches the viewer: color by the batch (the

@@ -41,6 +41,7 @@ import { PLACES } from '../../../words/place-names.js';
 import { representationOptionText } from '../../../data/representation-names.js';
 import { ContractError, failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+import { beginViewsChange } from '../../state/managers/views-change.js';
 
 /** "UMAP · 2D", or "one of UMAP · 2D, t-SNE · 2D". */
 const oneOf = names => (names.length === 1 ? names[0] : `one of ${names.join(', ')}`);
@@ -459,8 +460,8 @@ export function initVelocityOverlayControls(options) {
   const activeOperations = new Set();
   const domLifecycle = new AbortController();
 
-  /** The draw under way, by what resolves as it ends or is given up. @type {{promise: Promise<void>, resolve: () => void}|null} */
-  let drawing = null;
+  /** Ends the change of the views that lasts from a draw's start until it ends or is given up; null before the first. @type {(() => void)|null} */
+  let endDrawing = null;
 
   function acquireOperationOwner() {
     if (destroyed) return null;
@@ -651,7 +652,7 @@ export function initVelocityOverlayControls(options) {
 
   /** Stop drawing: the overlay is off in the viewer, and the settings stay as they are set. */
   function stopDrawing() {
-    drawing?.resolve();
+    endDrawing?.();
     drawn = false;
     viewer.setVectorFieldOverlayEnabled(false);
   }
@@ -792,8 +793,9 @@ export function initVelocityOverlayControls(options) {
    * @param {{id: string, label: string, layoutKeys: string[]}} field
    */
   async function drawField(owner, field) {
-    drawing?.resolve();
-    const own = drawing = promiseWithResolvers();
+    endDrawing?.();
+    // A figure or a picture asked for meanwhile is of the views with the field.
+    const end = endDrawing = beginViewsChange();
     loadingOwner = owner;
     failure = null;
     setSwitchUnavailable(SWITCH_UNAVAILABLE.loading);
@@ -818,7 +820,7 @@ export function initVelocityOverlayControls(options) {
         loadingOwner = null;
         syncAvailability();
       }
-      own.resolve();
+      end();
     }
   }
 
@@ -968,10 +970,6 @@ export function initVelocityOverlayControls(options) {
   }
 
   return {
-    /** Once the draw under way has ended, or the one that took its place: what a figure draws of the field is what the settings say. */
-    async whenDrawn() {
-      while (isLoading()) await drawing.promise;
-    },
     /**
      * Draw the vector field `id`: the select set to it and the switch on, as
      * a restore sets them, so the change is in the step that asked (computed

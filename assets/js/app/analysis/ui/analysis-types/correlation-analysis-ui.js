@@ -147,15 +147,15 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     return {
       variableExists: (type, key) => this._hasField(type, key),
       categoricalFields: this.dataLayer.getAvailableVariables('categorical_obs').map(variable => ({ key: variable.key })),
-      createVariableControl: (entry, value, onChange) => this._createVariableControl(entry, value, onChange)
+      createVariableControl: (entry, value, onChange, onNaming) => this._createVariableControl(entry, value, onChange, onNaming)
     };
   }
 
   /** The X / Y picker: an obs field or a gene, as in Detailed. */
-  _createVariableControl(entry, value, onChange) {
+  _createVariableControl(entry, value, onChange, onNaming) {
     const axis = entry.key === 'variableX' ? 'x' : 'y';
     return createVariableControl({
-      dataLayer: this.dataLayer, entry, value, onChange,
+      dataLayer: this.dataLayer, entry, value, onChange, onNaming,
       idPrefix: this._instanceId ? `${this._instanceId}-correlation-${axis}` : `correlation-${axis}`,
     });
   }
@@ -229,7 +229,6 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     if (!Array.isArray(pages) || pages.length === 0) return;
     this._pageSelectContainer = document.createElement('div');
     wrapper.appendChild(this._pageSelectContainer);
-    this._pageSelector?.destroy();
     this._pageSelector = new PageSelectorComponent({
       dataLayer: this.dataLayer,
       container: this._pageSelectContainer,

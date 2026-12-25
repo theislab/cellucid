@@ -122,6 +122,7 @@ test('both heatmaps draw once, in the margins of their frame, with the color bar
     const Plotly = await createMinimalPlotly();
     const heatmap = (await import('/assets/js/app/analysis/plots/types/heatmap.js')).default;
     const geneHeatmap = (await import('/assets/js/app/analysis/plots/types/gene-heatmap.js')).default;
+    const { around, glyphCells } = await import('/tests/browser/helpers/drawn-text.mjs');
     const labels = Array.from({ length: 6000 }, (_, i) => `Cell type number ${(i * 31) % 30}`);
     const page = (name, values) => ({ pageId: name, pageName: name, values, variableInfo: { name: 'cell_type', kind: 'category' } });
     const genes = Array.from({ length: 40 }, (_, i) => (i === 7 ? 'ENSG00000235902.1' : `GENE${i}`));
@@ -143,12 +144,12 @@ test('both heatmaps draw once, in the margins of their frame, with the color bar
         const at = `${name} in ${width} by ${height}`;
         if ('_redrawFromAutoMarginCount' in div._fullLayout) failures.push(`${at}: drawn again for its margins`);
         for (const side of ['l', 'r', 't', 'b']) if (Math.abs(size[side] - margin[side]) > 0.5) failures.push(`${at}: ${side} ${size[side]}, its frame's ${margin[side]}`);
-        // The color bar with its title and numbers ends in the box.
+        // The color bar with its title and numbers ends in the box, each text by its letters.
         const box = div.getBoundingClientRect();
-        const parts = [...div.querySelectorAll('g.colorbar text, g.colorbar .cbfill')].map(part => part.getBoundingClientRect());
+        const words = [...div.querySelectorAll('g.colorbar text')].map(part => [part.textContent, around(glyphCells(part))]);
+        const parts = [...words.map(([, letters]) => letters), ...[...div.querySelectorAll('g.colorbar .cbfill')].map(part => part.getBoundingClientRect())];
         if (parts.length < 3) failures.push(`${at}: ${parts.length} parts of a color bar`);
         for (const part of parts) if (part.bottom > box.bottom || part.right > box.right || part.left < box.left) failures.push(`${at}: a part of the color bar ends ${Math.round(part.bottom - box.bottom)} px under and ${Math.round(part.right - box.right)} right of the box`);
-        const words = [...div.querySelectorAll('g.colorbar text')].map(part => [part.textContent, part.getBoundingClientRect()]);
         for (const [i, [a, one]] of words.entries()) for (const [b, other] of words.slice(i + 1)) if (one.left < other.right && other.left < one.right && one.top < other.bottom && other.top < one.bottom) failures.push(`${at}: "${a}" on "${b}"`);
         drawn.push(div._fullData[0].colorbar.orientation);
         Plotly.purge(div);

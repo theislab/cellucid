@@ -200,7 +200,7 @@ async function readerSourceOfOpening(opening, { signal = null, progress = null, 
     // none is, when the set's own store is kept.
     const setIdentity = matrixMarketSetIdentity(opening.files);
     const kept = setIdentity === null ? null : await keptStoreManifest(setIdentity);
-    const storeKept = kept !== null && kept.whole !== false;
+    const storeKept = kept ? kept.whole !== false : false;
     const files = new Map();
     for (const [name, member] of opening.files.files) {
       files.set(name, member.contentCoded === true && !storeKept

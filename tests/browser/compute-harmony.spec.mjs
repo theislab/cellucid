@@ -19,7 +19,7 @@ import { SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helper
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const HE = Object.freeze({ id: 'he', cells: 71_650, batch: 'sample_ID', batches: 12 });
 const LANDS = 'obsm/X_pca_harmony';
@@ -45,7 +45,7 @@ test('a lung atlas is corrected for its samples, and the next neighbors read the
   try {
     await openSessionSectionsOnLoad(page);
     await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he&acceptance=compute-harmony`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? null), { timeout: 120_000 }).toBe(HE.cells);
     await waitForHistory(page);
     await whenActionsDone(page);
@@ -61,8 +61,11 @@ test('a lung atlas is corrected for its samples, and the next neighbors read the
     await look(page, testInfo, 'needs-batch-fields', 'integration');
     await region.getByRole('button', { name: /^More options/ }).click();
     await region.locator('[data-option="batch_key"] .info-btn').first().click();
+    const tip = page.locator('.info-tooltip:not([hidden])');
+    await expect(tip).toBeVisible();
     await look(page, testInfo, 'what-batch-fields-are', 'integration', { with: '.info-tooltip:not([hidden])' });
     await page.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
 
     const fill = async row => { await row.getByRole('combobox', { name: 'Batch fields', exact: true }).selectOption(HE.batch); };
     const start = await headStep(page);

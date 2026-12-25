@@ -25,7 +25,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { keepCanvasInMemory } from './helpers/canvas-in-memory.mjs';
@@ -76,7 +76,7 @@ async function openFraming(page) {
 
 async function openThreeNamedViews(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
@@ -153,7 +153,7 @@ test('an "export" picture is the figure Export writes: its settings, every view,
 test('each panel of a figure of every view names the groups its own view shows, whichever view is focused', async ({ page }) => {
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
@@ -226,7 +226,7 @@ test('Export refused names the control that refused, not another one', async ({ 
 test('Fit the cells frames every cell drawn: a narrow pane gives a plot of the cells\' shape, said and offered by the preview', async ({ page }) => {
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
@@ -283,7 +283,7 @@ test('Fit the cells frames every cell drawn: a narrow pane gives a plot of the c
 test('a figure is the same one at every level of detail: every cell and the edges between them; only the screen\'s picture says cells are left out', async ({ page }) => {
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   // The fixture's few cells are one level: enough of them for a level that leaves some out.
   await loadSyntheticDataset(page, { pointCount: 20_000, pattern: 'clusters' });
@@ -339,7 +339,7 @@ test('the preview mutes the cells outside a selection by the opacity its box hol
   const errors = observeProductErrors(page);
   await keepCanvasInMemory(page, 'canvas.figure-export-preview');
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);

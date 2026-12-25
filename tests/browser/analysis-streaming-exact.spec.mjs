@@ -12,7 +12,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 
 const DATASET = 'streaming-exact';
@@ -62,7 +62,7 @@ test('streamed DE and marker statistics equal on-page references exactly', async
     `/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   // Its genes are named below through the data layer: once they are read.
   await waitForDatasetReady(page, CELLS);
   await whenStartupCodeLoaded(page);

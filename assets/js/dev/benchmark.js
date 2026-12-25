@@ -1098,7 +1098,7 @@ export class SyntheticDataGenerator {
         colors[cidx] = Math.round(clamp01(base[0]) * 255);
         colors[cidx + 1] = Math.round(clamp01(base[1]) * 255);
         colors[cidx + 2] = Math.round(clamp01(base[2]) * 255);
-        colors[cidx + 3] = 200 + Math.floor(syntheticUnitRandom() * 55); // slight transparency variance
+        colors[cidx + 3] = 255; // the layer of a cell drawn as usual (`rendering/alpha-visibility.js`)
       }
     }
 

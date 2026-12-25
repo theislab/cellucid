@@ -1,7 +1,9 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { expectLogoLegible } from './helpers/logo.mjs';
 import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
+import { clearNotices, notificationsShown } from './helpers/what-pages-said.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=info-popovers-ci`;
@@ -40,7 +42,7 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -48,11 +50,7 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
 
   await page.locator('#theme-select').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect.poll(
-    () => page.locator('.sidebar-logo').evaluate(element => (
-      getComputedStyle(element).filter
-    ))
-  ).toBe('invert(1) hue-rotate(180deg)');
+  await expectLogoLegible(page.locator('.sidebar-logo'));
   await page.locator('#theme-select').selectOption('light');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 
@@ -222,7 +220,8 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
   await page.evaluate(() => {
     document.querySelector('.sidebar-scroll').scrollTop = 0;
   });
-  await expect(page.locator('#notification-center .notification')).toHaveCount(0);
+  expect((await notificationsShown(page)).filter(({ type }) => type === 'error')).toEqual([]);
+  await clearNotices(page);
   await localButton.click();
   await expect(localPopover).toBeVisible();
   const screenshotPath = testInfo.outputPath(

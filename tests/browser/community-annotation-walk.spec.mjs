@@ -37,9 +37,11 @@
  */
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { nextFrames, pressAcross, spaceAcross } from './helpers/press-across.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 import {
   installScriptedModel, observeProductErrors, openChat, queueReplies, resultJson, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
@@ -83,7 +85,7 @@ async function openSection(page) {
 /** Open the dataset connected to the repository, the panel open on it. */
 async function openConnected(page, { url = deepLink() } = {}) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   const root = await openSection(page);
@@ -96,11 +98,10 @@ async function syncModal(page) {
   return page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
 }
 
-/** Back from signing in at GitHub: no welcome, the dialog the person left is open again; closed here. */
+/** Back from signing in at GitHub: the dialog the person left is open again; closed here. */
 async function syncDialogAgain(page) {
   const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
   await expect(modal).toContainText('GitHub sync');
-  await expect(page.locator('#welcome-modal')).toBeHidden();
   await modal.getByRole('button', { name: 'Close' }).first().click();
   await expect(modal).toBeHidden();
 }
@@ -188,12 +189,14 @@ test.describe('community annotation walk', () => {
     await evidence.fill('GCG low, DDIT3 high.');
     await page.keyboard.press('Escape');
     await page.locator('[aria-label="Vote on category beta"]').click();
+    await expect(label).toBeVisible();
     await expect(label).toHaveValue('');
     await page.keyboard.press('Escape');
     await page.locator('[aria-label="Vote on category alpha"]').click();
     await expect(label).toHaveValue('Alpha, stressed');
     await expect(evidence).toHaveValue('GCG low, DDIT3 high.');
-    await page.getByRole('button', { name: 'Clear', exact: true }).last().click();
+    const voting = page.locator('dialog[open]').last();
+    await voting.getByRole('button', { name: 'Clear', exact: true }).last().click();
     await expect(label).toHaveValue('');
     await page.keyboard.press('Escape');
     const pending = root.locator('.community-annotation-pending');
@@ -212,7 +215,7 @@ test.describe('community annotation walk', () => {
     await signedIn(page);
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers(), author: false });
     await page.goto(deepLink({ repo: false }), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     // A category is shown while the repository is connected: its legend is drawn again during the Pull.
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
@@ -266,12 +269,13 @@ test.describe('community annotation walk', () => {
       await expect(rows.last()).toContainText('Pending');
       return { votes, consensus: await rows.allInnerTexts() };
     };
+    await expect(rows.first()).toContainText('3 upvotes, 1 downvote');
     const before = await readTogether();
     expect(before.votes[0]).toContain('3 upvotes, 1 downvote');
     expect(before.votes[1]).toContain('2 upvotes, 0 downvotes');
     expect(before.consensus).toContain('Beta cell');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await openSection(page);
     await colorBy(page, 'cell_type');
@@ -614,7 +618,7 @@ test.describe('community annotation walk', () => {
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers() });
     // Renamed before the repository is connected, when nothing locks it.
     await page.goto(deepLink({ repo: false }), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await waitForHistory(page);
     const renamed = await page.evaluate(async () => {
       const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -683,7 +687,7 @@ test.describe('community annotation walk', () => {
     await signedIn(page);
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers() });
     await page.goto(deepLink({ repo: false }), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await waitForHistory(page);
     await page.evaluate(async () => {
       const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -717,7 +721,7 @@ test.describe('community annotation walk', () => {
     const other = await context.newPage();
     const errors = observeProductErrors(other);
     await other.goto(deepLink(), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(other);
+    await expectStarted(other);
     await expect(other.locator('#dataset-name')).toHaveText('Current UI fixture');
     const second = await openSection(other);
     await expect(second).toContainText('Open in another tab — annotation paused here');
@@ -780,8 +784,13 @@ test.describe('community annotation walk', () => {
     });
     await signedOut(page);
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers() });
+    // The analysis tools' code is still on its way when the page is left for GitHub: WebKit stops that load and tells
+    // the page of no leaving, for GitHub is another site (`utils/page-leave.js` `beginPageLeave`).
+    let codeAskedFor;
+    const stillLoading = new Promise(resolve => { codeAskedFor = resolve; });
+    await page.route('**/assets/js/app/analysis/comparison-module.js?v=*', () => codeAskedFor(), { times: 1 });
     await page.goto(`${deepLink()}&X-Amz-Signature=SECRET%2fkey#view=2`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     const left = page.url();
     const { origin, pathname } = new URL(left);
@@ -800,6 +809,7 @@ test.describe('community annotation walk', () => {
       return await page.evaluate(() => history.length) - entries;
     };
 
+    await stillLoading;
     repository.signInRefusal = 'GitHub error: The user has denied your application access.';
     // The one entry GitHub's own page adds: the return adds none.
     expect(await throughGitHub()).toBe(1);
@@ -808,9 +818,11 @@ test.describe('community annotation walk', () => {
 
     // Back: the page at the address it was left at, and the sign-in works from there. WebKit loads nothing for it:
     // to it, two entries of one address with a fragment are one document.
+    // Its Back stops for good what the page that stays still loads, so the page has all its code first.
+    await whenStartupCodeLoaded(page);
     await page.evaluate(() => { window.sameDocument = true; });
     await page.goBack({ waitUntil: 'domcontentloaded' });
-    if (!await page.evaluate(() => window.sameDocument === true)) await dismissWelcome(page);
+    if (!await page.evaluate(() => window.sameDocument === true)) await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     expect(page.url()).toBe(left);
     repository.signInRefusal = null;
@@ -826,7 +838,7 @@ test.describe('community annotation walk', () => {
       expect(state).toMatch(/^cellucid_github_state=[0-9a-f]{32}$/);
     }
     expect(told.filter(({ url, referrer }) => /SECRET|sampleCatalog/.test(decodeURIComponent(url)) || !['', `${origin}/`].includes(referrer))).toEqual([]);
-    // The console holds the refusal, and nothing else went wrong.
+    // The console holds the refusal, and nothing else went wrong: nothing of the load the page left behind.
     const said = productErrors(errors);
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('The user has denied your application access.');
@@ -841,7 +853,7 @@ test.describe('community annotation walk', () => {
     }, { [`${AUTH_USER_KEY}_alpha-1`]: 'up' });
     const repository = await installAnnotationRepository(page, { config: config(), users: { ...communityUsers(), [AUTH_USER_KEY]: own } });
     await page.goto(deepLink(), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     // Signed out, the repository the link names is connected once the person signs in.
     await (await openSection(page)).getByRole('button', { name: 'Connect repo', exact: true }).click();
@@ -883,7 +895,7 @@ test.describe('community annotation walk', () => {
     repository.put(OWN_FILE, there);
     // Opened again, still signed in (a restored sign-in says nothing): before any Pull, what was published there is theirs here.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect.poll(takenIn).toBe(repository.files.get(OWN_FILE).sha);
     await colorBy(page, 'cell_type');
@@ -956,7 +968,9 @@ test.describe('community annotation walk', () => {
     await page.getByRole('button', { name: /View merged/ }).click();
     await page.locator('dialog[open]', { hasText: 'Merged suggestions' }).last().getByRole('button', { name: 'Detach' }).click();
     await page.getByRole('button', { name: 'Detach', exact: true }).last().click();
+    await expect(page.locator('dialog[open]')).toHaveCount(2);
     await page.keyboard.press('Escape');
+    await expect(page.locator('dialog[open]')).toHaveCount(1);
     await page.keyboard.press('Escape');
     const waiting = () => root.locator('.community-annotation-pending').getByRole('status');
     await expect(waiting()).toHaveAccessibleName(/\b1 merge\b/);
@@ -1000,7 +1014,7 @@ test.describe('community annotation walk', () => {
     await signedIn(page);
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers(), author: false });
     await page.goto(deepLink({ repo: false }), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     const root = await openSection(page);
     const reached = /limits how many requests it answers \(5,000 requests a window\): the next go in/;
 
@@ -1029,7 +1043,7 @@ test.describe('community annotation walk', () => {
     await expect(page.locator('.info-tooltip', { hasText: reached })).toBeVisible();
     await page.keyboard.press('Escape');
     await card.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(card).toContainText('Publish canceled; your changes stay in this browser.');
+    await whenNotified(page, /Publish canceled; your changes stay in this browser\./);
     await expect(pending).toContainText('2 changes not published');
     expect(remoteUserFile(repository)).toBeNull();
 
@@ -1072,7 +1086,7 @@ test.describe('community annotation walk', () => {
       await modal.getByRole('button', { name: /Pull/ }).first().click();
       await expect.poll(() => refused).toBeGreaterThan(until);
       await expect(modal).not.toContainText('Pulling latest annotations…');
-      expect(await errorCards.count()).toBe(before + 1);
+      await expect(errorCards).toHaveCount(before + 1);
     }
     await page.unroute(`${WORKER_ORIGIN}/**`, unreached);
     await modal.getByRole('button', { name: 'Close' }).first().click();
@@ -1098,7 +1112,7 @@ test.describe('community annotation walk', () => {
     // Signed in again (a reload restores the sign-in): connected, and the vote still waits to be published.
     repository.onMutation = null;
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     const again = await openSection(page);
     await expect(again).toContainText(REPO);
     const vote = await page.evaluate(async () => {

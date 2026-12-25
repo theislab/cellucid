@@ -9,7 +9,7 @@
  * page and are not attached to that message as the person's selection.
  */
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
-import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import {
   AGENT_DATASET_URL, COLOR_BY_SCORE, agentRequests, installScriptedModel, observeProductErrors, openAgentDataset, openChat,
   queueReplies, say, stepFacts,
@@ -26,7 +26,7 @@ async function reopen(context, page, how) {
     await closePageWithApplicationRetirement(page);
   }
   await next.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(next);
+  await expectStarted(next);
   return next;
 }
 

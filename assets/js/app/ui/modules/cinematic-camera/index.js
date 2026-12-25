@@ -1159,7 +1159,7 @@ export function initCinematicCamera({
       setLoopBackEnabled(params.enabled);
       // keyframeStore.add emits before loopBackKeyframeId is assigned, so the
       // list is drawn once more with the toggle as it is now.
-      renderKeyframeList();
+      holdListForPress(renderKeyframeList);
       return null;
     },
     'camera-path.clear': () => {
@@ -1430,7 +1430,7 @@ export function initCinematicCamera({
       captionOverlay.refresh();
 
       syncLoopBackState();
-      renderKeyframeList();
+      holdListForPress(renderKeyframeList);
       pathWasReady = isCameraPathReady(keyframeStore.getAll());
       transportBar.updateVisibility({ reveal: false });
     } finally {

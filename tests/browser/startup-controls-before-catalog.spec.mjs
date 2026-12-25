@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { databasesAnswer, silenceDatabases } from './helpers/origin-storage.mjs';
 
@@ -39,7 +39,7 @@ async function holdCatalog(page) {
 test('with the sample catalog held, the data controls are live and a file chosen then is what opens', async ({ page }) => {
   const catalog = await holdCatalog(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect.poll(catalog.asked).toBe(true);
 
   await test.step('the data controls are live while the sample catalog has not answered', async () => {
@@ -62,7 +62,7 @@ test('with the sample catalog held, the data controls are live and a file chosen
 test('a file chosen while startup waits for the browser\'s database is what opens, not the default sample', async ({ page }) => {
   await silenceDatabases(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await chooseFiles(page.locator('#user-data-file-input'), H5AD);
   await databasesAnswer(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');

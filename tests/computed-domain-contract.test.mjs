@@ -97,6 +97,9 @@ import { SAVE_DEFAULTS, writeSharedHistory } from '../assets/js/app/session/shar
 import { readHistoryFileManifest, staleOf } from '../assets/js/app/session/history-file.js';
 import { compareEmbeddingRefs, validateDataMapping } from '../assets/js/data/data-mapping.js';
 import { LANDS_AT_ONCE } from './helpers/lands-at-once.mjs';
+import { createResultReads } from '../assets/js/app/compute/results.js';
+import { storageWaitOf } from '../assets/js/utils/storage-wait.js';
+import { until } from './helpers/until.mjs';
 import { runStages } from './helpers/run-form.mjs';
 
 const viewer = { getSnapshotViews: () => [] };
@@ -539,6 +542,101 @@ test('a step that lands several results (a ladder\'s rungs): one mount, each und
   assert.deepEqual(computedPart(withoutResults(value, [usual.id]), computedPartMade(step)).map(part => part?.id ?? null), [coarse.id, null, fine.id]);
 });
 
+/** The storage's root answers only later (once the returned function is called), and nothing waits for it. */
+function silentStorage() {
+  const files = navigator.storage;
+  const asked = files.getDirectory;
+  const gate = promiseWithResolvers();
+  files.getDirectory = () => gate.promise.then(asked);
+  storageWaitOf(globalThis).startFrom(0);
+  return () => {
+    files.getDirectory = asked;
+    gate.resolve();
+  };
+}
+
+/** A later visit of `page`'s file, in a reader of its own: its adapter, shown. */
+async function laterVisit(t, page) {
+  const client = new AnnDataReaderClient();
+  t.after(() => client.close());
+  await client.open({ file: new File([readFileSync(new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url))], 'smoke.h5ad', { lastModified: 1_700_000_000_000 }) });
+  const adapter = new BaseAnnDataAdapter(client);
+  await adapter.initialize();
+  page.show(adapter);
+  return adapter;
+}
+
+test('a result that waits for the browser\'s storage says that it is held for the visit only, until it is kept', async t => {
+  const page = await openComputedPage(t);
+  const { computed, state, n } = page;
+  const reads = createResultReads({ state, computed, getHistory: () => null });
+  const answer = silentStorage();
+  const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
+  await computed.land({ results: [leiden] });
+  const row = () => reads.rows().find(({ id }) => id === leiden.id);
+  assert.deepEqual([row().state, computed.waiting().map(({ id }) => id)], ['ready', [leiden.id]]);
+  assert.match(row().visitOnly, /storage has not answered yet.*A session file keeps it\.$/);
+
+  let told = 0;
+  t.after(computed.onLastingChange(() => { told += 1; }));
+  t.after(computed.subscribe(() => assert.fail('nothing a reader of the result would read or draw again changed')));
+  answer();
+  await until(() => told > 0, 'the list is told that it is kept');
+  assert.deepEqual([row().state, row().visitOnly, computed.waiting(), computed.againMs()], ['ready', null, [], 0]);
+  assert.deepEqual((await keptCatalog(globalThis).list()).filter(({ kind }) => kind === 'computed').map(({ id }) => id), [leiden.id]);
+});
+
+test('a result kept by an earlier visit that is put back while the browser\'s storage is silent is shown as soon as it answers, and nothing is made', async t => {
+  const page = await openComputedPage(t);
+  const { computed, n } = page;
+  const owner = ownerOf(page);
+  const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
+  await computed.land({ results: [leiden] });
+  const named = owner.capture();
+
+  const adapter = await laterVisit(t, page);
+  computed.provide({ make: () => assert.fail('it is kept: nothing is made') });
+  const answer = silentStorage();
+  await owner.restore(named);
+  await owner.settle();
+  assert.equal(computed.statusOf(leiden.id).made, false);
+  answer();
+  await until(() => computed.statusOf(leiden.id).made, 'the result is found');
+  assert.equal(owner.capture(), named);
+  assert.equal((await adapter.getObsFieldData('leiden')).categories.length, 4);
+});
+
+test('one that is kept nowhere is looked for once the storage answers, and with nothing found nothing is mounted again', async t => {
+  const page = await openComputedPage(t);
+  const { computed, n } = page;
+  const owner = ownerOf(page);
+  const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
+  await computed.land({ results: [leiden] });
+  const named = owner.capture();
+  await owner.restore(EMPTY_COMPUTED);
+  await owner.settle();
+  await forget(page, leiden.id);
+
+  const adapter = await laterVisit(t, page);
+  const answer = silentStorage();
+  await owner.restore(named);
+  await owner.settle();
+  assert.equal(computed.statusOf(leiden.id).made, false);
+  t.after(computed.subscribe(() => assert.fail('nothing was found')));
+  const { computedRecord } = adapter;
+  const looked = promiseWithResolvers();
+  adapter.computedRecord = async (...asked) => {
+    const record = await computedRecord.apply(adapter, asked);
+    looked.resolve(record);
+    return record;
+  };
+  adapter.mount = () => assert.fail('nothing was found');
+  answer();
+  assert.equal(await looked.promise, null);
+  await owner.settle();
+  assert.equal(computed.statusOf(leiden.id).made, false);
+});
+
 test('a result this browser does not hold is presented all the same; a move never computes, and a read of its values is answered by the one maker', async t => {
   const page = await openComputedPage(t);
   const { computed, state, adapter, n } = page;
@@ -562,7 +660,7 @@ test('a result this browser does not hold is presented all the same; a move neve
   await owner.restore(named);
   await owner.settle();
   assert.equal(owner.capture(), named);
-  assert.deepEqual(computed.statusOf(leiden.id), { made: false, code: null, reason: 'evicted', bytes: 0, noRoom: false, againMs: 0, digests: { 'obs/leiden': null } });
+  assert.deepEqual(computed.statusOf(leiden.id), { made: false, code: null, reason: 'evicted', bytes: 0, noRoom: false, waits: false, againMs: 0, digests: { 'obs/leiden': null } });
   assert.ok(fieldKeys(state).includes('leiden'), 'it is listed as any other column');
   assert.deepEqual((await page.client.getObsFieldInfo('leiden')).categories, ['a', 'b', 'c', 'd'], 'with its categories, from what the value says of it');
   assert.deepEqual(asked, [], 'neither the restore nor the settle had anything made');
@@ -1127,7 +1225,8 @@ test('under a history: each move presents its state\'s results, staleness follow
     },
   });
   const told = [];
-  const refs = createComputedRefs({ refer: async (holder, ids) => { told.push([holder.kind === 'tab' ? 'tab' : holder.id, ids]); }, forget: async id => { told.push(['forgot', id]); } });
+  let hears = Promise.resolve();
+  const refs = createComputedRefs({ refer: async (holder, ids) => { await hears; told.push([holder.kind === 'tab' ? 'tab' : holder.id, ids]); }, forget: async id => { told.push(['forgot', id]); } });
   let saved = null;
   const following = refs.follow(history, { savedId: () => saved });
   t.after(following.stop);
@@ -1135,6 +1234,7 @@ test('under a history: each move presents its state\'s results, staleness follow
   const sorted = (...ids) => [...ids].sort();
   const staleParts = () => history.stale().map(entry => [entry.step.id, entry.cause?.id ?? null]);
   assert.deepEqual(await settled(), [['tab', []]]);
+  assert.equal(following.namedBy(null), true, 'nothing to name');
 
   await step('toy.compute', { which: 'pca' });
   const madeNeighbors = await step('toy.compute', { which: 'neighbors' });
@@ -1177,16 +1277,24 @@ test('under a history: each move presents its state\'s results, staleness follow
 
   // A saved state keeps the results a person asked for wherever a step names them, and what was computed on the
   // way to them where work goes on from: the head, and each branch's tip.
+  assert.equal(following.namedBy(null), false, 'the tab alone names them');
   saved = 'saved-1';
+  assert.equal(following.namedBy(saved), false, 'and does until the saved state is told');
   const every = sorted(pca.id, pcaAgain.id, neighbors.id, leiden.id, umap.id);
   assert.deepEqual(await settled(), [['saved-1', sorted(pcaAgain.id, neighbors.id, leiden.id, umap.id)]], 'the first latent space is at no tip: it is made again from its recipe if a move needs it');
   const named = () => { const { tab, kept } = refs.resultsOf(history); return { tab, kept }; };
   assert.deepEqual(named(), { tab: every, kept: sorted(pcaAgain.id, neighbors.id, leiden.id, umap.id) });
   // Back to before the clustering, on another branch: the tip left behind keeps what it mounts.
   await history.jump(madeNeighbors.id);
+  assert.equal(following.namedBy(saved), true);
+  const heard = Promise.withResolvers();
+  hears = heard.promise;
   await step('toy.compute', { which: 'umap' });
   assert.deepEqual(named(), { tab: every, kept: sorted(pca.id, pcaAgain.id, neighbors.id, leiden.id, umap.id) });
+  assert.equal(following.namedBy(saved), false, 'told, and not written yet');
+  heard.resolve();
   assert.deepEqual(await settled(), [['saved-1', every]]);
+  assert.equal(following.namedBy(saved), true);
   await step('a.set', { v: 3 });
   assert.deepEqual(await settled(), [], 'a step that names no other result tells nothing');
 
@@ -1475,7 +1583,7 @@ test('a state that names a result the open file holds finds it in the file: noth
   await owner.settle();
   assert.equal(owner.capture(), named, 'the state names both results, as the session does');
   assert.deepEqual(await presented(page), ['obsm/X_new'], 'the reader presents what the file does not hold');
-  assert.deepEqual(computed.statusOf(id), { made: true, code, reason: null, bytes: null, noRoom: false, againMs: 0, digests: {}, stored: true });
+  assert.deepEqual(computed.statusOf(id), { made: true, code, reason: null, bytes: null, noRoom: false, waits: false, againMs: 0, digests: {}, stored: true });
   assert.equal(computed.statusOf(umap.id).made, true);
   assert.deepEqual(fieldKeys(state), [...fields, 'X_new[0]', 'X_new[1]'], 'no second column under the key; the layout\'s columns are fields');
   assert.deepEqual((await adapter.getObsFieldData('leiden')).categories, ['0', '1'], 'its values are the file\'s');

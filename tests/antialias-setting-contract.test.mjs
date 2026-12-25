@@ -220,7 +220,7 @@ function nextFrame(harness, change = () => harness.viewer.setPointSize(harness.v
 }
 const resolves = frame => frame.calls.filter(([name]) => name === 'blitFramebuffer').length;
 
-test('the drawing buffer is single-sampled; multisampling is a target the viewer switches per frame', async t => {
+test('the drawing buffer is single-sampled; multisampling is a target the viewer switches per frame, and says so before it draws one', async t => {
   const harness = await viewerInNode(t);
   const { viewer, canvas } = harness;
   // Fixed for the life of the context, so not asked of it: a multisampled
@@ -228,6 +228,9 @@ test('the drawing buffer is single-sampled; multisampling is a target the viewer
   assert.equal(canvas.contextAttributes.antialias, false);
   assert.equal(canvas.contextAttributes.preserveDrawingBuffer, true);
   harness.publishCells(500, 3);
+  // A page out of sight draws no frame: what is made of the view there is told what is in force.
+  assert.equal(viewer.setAntialiasing(true), true);
+  assert.equal(viewer.getAntialiasing(), true, 'before the first frame');
   viewer.start();
   harness.frame();
   // Off: drawn straight into the drawing buffer, nothing to resolve.
@@ -237,6 +240,7 @@ test('the drawing buffer is single-sampled; multisampling is a target the viewer
   assert.ok(frame.draws.length > 0 && frame.draws.every(draw => draw.framebuffer === null));
   // On, in the same context: drawn into the multisampled target and resolved once.
   viewer.setAntialiasing(true);
+  assert.equal(viewer.getAntialiasing(), true, 'before the next frame');
   frame = nextFrame(harness);
   assert.equal(viewer.getAntialiasing(), true, 'drawn multisampled');
   assert.equal(resolves(frame), 1);
@@ -420,6 +424,7 @@ function makeViewer({ available = true } = {}) {
     setNoiseTextureResolution: () => {},
     getSmokeSupport: () => ({ supported: true, reason: null, message: null, detail: null }),
     getSmokeNoisePreparation: () => null,
+    prepareSmokeNoise: () => null,
     onGraphicsReset: () => () => {},
     hasSnapshots: () => false,
     setShaderQuality: () => {},
@@ -473,7 +478,7 @@ function installDocument(storage) {
     configurable: true,
     writable: true,
     value: {
-      documentElement: { dataset: { viewerBackground: 'grid' } },
+      documentElement: { dataset: { theme: 'light', viewerBackground: 'grid' } },
       getElementById: () => null,
     },
   });
@@ -517,7 +522,7 @@ test('with nothing stored, the dataset decides and the box says so', t => {
   assert.equal(dom.hpAntialiasCheckbox.checked, false);
   assert.match(
     dom.hpAntialiasStatus.textContent,
-    new RegExp(`${(18_142_044).toLocaleString()} cells in 3D`),
+    /18,142,044 cells in 3D/,
   );
   assert.equal(storage.getItem(ANTIALIAS_STORAGE_KEY), null);
 

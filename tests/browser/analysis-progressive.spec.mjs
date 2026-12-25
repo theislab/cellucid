@@ -7,7 +7,7 @@
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 
 const DATASET = 'analysis-progressive';
@@ -72,7 +72,7 @@ async function serve(page) {
 async function openAnalysis(page, analysis) {
   await serve(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator(`#analysis-header-${analysis}`);

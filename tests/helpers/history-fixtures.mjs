@@ -69,10 +69,12 @@ const DEFINITIONS = [
   }),
 ];
 
-/** `readField(field)`: what a coloring reads before its turn (its `load`); none when left out. */
-export function setup({ withHistoryActions = false, readField = null } = {}) {
+/** `readField(field)`: what a coloring reads before its turn (its `load`); none when left out. `download(blob, name)`: takes each file an action writes. */
+export function setup({ withHistoryActions = false, readField = null, download = undefined } = {}) {
   const { state, domains } = page();
-  const dispatcher = createActionDispatcher({ catalog: createActionCatalog(withHistoryActions ? [...DEFINITIONS, ...historyActions] : DEFINITIONS) });
+  const dispatcher = createActionDispatcher({
+    catalog: createActionCatalog(withHistoryActions ? [...DEFINITIONS, ...historyActions] : DEFINITIONS), download,
+  });
   dispatcher.provide('highlight.cells', ({ label, cells }) => {
     state.highlights = { groups: [...state.highlights.groups, { label, cells: Uint32Array.from(cells) }] };
   });

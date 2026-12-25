@@ -27,7 +27,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { labelProgramsBySource, recordSubmissions } from './helpers/gl-submissions.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 
 const FIXTURE_URL =
@@ -43,7 +43,7 @@ for (const dimension of [3, 2]) {
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.addInitScript(labelProgramsBySource);
     await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     // A dataset of the dimension asked for, so the live view shows it.
     await loadSyntheticDataset(page, { pointCount: 5_000, pattern: dimension === 3 ? 'atlas' : 'flatumap' });
     await page.evaluate(recordSubmissions);

@@ -59,7 +59,9 @@ import { HistoryModelError } from '../history/model.js';
 import { everyStep } from '../history/step-records.js';
 import { recipeId } from '../compute/recipe.js';
 import { geneAxisOfElement } from '../../data/anndata/var-axes.js';
+import { KEPT_DATABASE } from '../../data/kept/catalog.js';
 import { specOfRead, valuesName } from '../../data/kept/computed-format.js';
+import { storageSilent } from '../../utils/indexed-db-open.js';
 import { keepCarriedLibrary, ownFilesOfValues } from './own-files.js';
 import { SAVE_DEFAULTS, writeSharedHistory, writtenDown } from './share-scope.js';
 import { figurePicturesOf, keepReceivedFigures } from './session-figures.js';
@@ -299,17 +301,26 @@ function resultsSaidBy(history, pools) {
  * else those the page shows in their place (`computed-store.js` `open`),
  * held when a claim of them answers their record (a claim that would write
  * them, removed meanwhile, is let go at once: a save computes nothing).
+ * While the browser's storage does not say whether they are kept, it fails
+ * with that: a file without them would say that they were not here.
  *
  * @param {object} adapter - The open dataset's `BaseAnnDataAdapter`
  */
 export function computedSource(adapter) {
   return {
     async record(id, code) {
-      const kept = await adapter.computedRecord(id, code) ?? await adapter.computedRecord(id);
+      const recordOf = async of => {
+        const record = await adapter.computedRecord(id, of, { pressed: true });
+        if (record === undefined) throw storageSilent(KEPT_DATABASE);
+        return record;
+      };
+      const kept = await recordOf(code) ?? await recordOf(null);
       if (kept === null) return null;
       const claim = await adapter.computedClaim(id, kept.code);
       if (claim.record !== undefined) return claim.record;
       await adapter.computedAbort(claim.write);
+      // Removed meanwhile, or no answer again.
+      if (await recordOf(kept.code) !== null) throw storageSilent(KEPT_DATABASE);
       return null;
     },
     read: (id, element, code) => adapter.computedRead(id, element, { code }),

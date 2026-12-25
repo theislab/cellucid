@@ -20,7 +20,10 @@
  * With the common names of the dataset's genes
  * (`data/library/common-names.js`), a gene that goes by the name typed
  * (`CD20`, of MS4A1) stands after what is named so itself, a gene or a
- * protein, and before the genes whose name starts with it (`CD207`).
+ * protein, and before the genes whose name starts with it (`CD207`). One
+ * that is it only by its letters and digits (`CD8a_`, of CD8A) stands after
+ * the names that start with what is typed, its sign and all
+ * (`CD8a_TotalSeqB`): the rest of that name is what is still to be typed.
  * Enter takes it only where the name is one gene's alone: a name of several
  * is theirs to choose from.
  *
@@ -130,6 +133,9 @@ function placeIn(keys, key) {
   return places.get(key);
 }
 
+/** A character that is neither letter nor digit: what a name found by its letters and digits leaves out. */
+const A_SIGN = /[^\p{L}\p{N}]/u;
+
 /** @typedef {import('../../data/library/common-names.js').CommonName} CommonName */
 
 /**
@@ -143,23 +149,25 @@ function placeIn(keys, key) {
  */
 
 /**
- * Whether a list has what a query names, by a name of its own: a gene, a
- * protein, a gene's earlier name, or a modality looked through alone. No
- * common name is looked up then.
+ * Whether a list has what a query names, by a name of its own: a gene, by its
+ * Ensembl accession of any version too, a protein, a gene's earlier name, or a
+ * modality looked through alone. No common name is looked up then.
  *
  * @param {GeneList} list
  * @param {string} query
  */
 export function isListed({ loweredKeys, features = [], others = null }, query) {
   const typed = query.trim().toLowerCase();
-  return loweredKeys.includes(typed) || others?.words.includes(typed) === true || loweredFeatures(features).includes(typed) || modalityTyped(features, typed) !== null;
+  return loweredKeys.includes(typed) || others?.words.includes(typed) === true || loweredFeatures(features).includes(typed) || modalityTyped(features, typed) !== null
+    || (ensemblAccession(typed) !== null && loweredKeys.some(key => isNamed(key, typed)));
 }
 
 /**
  * The genes a query finds, by their own names and by the common names they
- * go by, best match first: what is named so, the genes that go by it, those
- * whose own name starts with it or contains it, then those a common name of
- * which starts with it.
+ * go by, best match first: what is named so, the genes that go by it (one
+ * that does by its letters and digits alone after the names that start with
+ * it as it is typed, sign and all), those whose own name starts with it or
+ * contains it, then those a common name of which starts with it.
  *
  * @param {GeneList} list
  * @param {string} query
@@ -171,22 +179,31 @@ export function rankGenesNamed({ keys, loweredKeys, features = [], others = null
   const own = rankFeatureMatches(loweredKeys, features, query, others);
   const matches = position => ({ position, called: null });
   if (commonNames === null || modalityTyped(features, query.trim().toLowerCase()) !== null) return { matches: own.map(matches), chosen: own.length === 0 ? null : 0, meant: [] };
-  const exact = own.length > 0 && isNamedAt(own[0], { loweredKeys, features, others }, query);
+  const list = { loweredKeys, features, others };
+  const exact = own.length > 0 && isNamedAt(own[0], list, query);
+  const typed = query.trim().toLowerCase();
+  const asTyped = A_SIGN.test(typed) ? own.filter(position => namesAt(position, list).some(name => name.startsWith(typed))) : [];
   const seen = new Set();
   const first = [];
+  const loosely = [];
   const last = [];
   for (const called of commonNames.near(query)) {
     const position = placeIn(keys, called.gene);
     // Its own name says as much already.
     if (position === undefined || (exact && position === own[0])) continue;
-    (called.begins ? last : first).push({ position, called });
+    // Listed by its own name, which starts so.
+    if (called.loosely && asTyped.includes(position)) continue;
+    (called.begins ? last : called.loosely ? loosely : first).push({ position, called });
     if (!called.begins) seen.add(position);
   }
   const named = own.filter(position => !seen.has(position)).map(matches);
   for (const position of own) seen.add(position);
-  const ranked = [...named.splice(0, exact ? 1 : 0), ...first, ...named, ...last.filter(({ position }) => !seen.has(position))];
+  const itself = named.splice(0, exact ? 1 : 0);
+  const begun = named.filter(({ position }) => asTyped.includes(position));
+  const rest = named.filter(({ position }) => !asTyped.includes(position));
+  const ranked = [...itself, ...first, ...begun, ...loosely, ...rest, ...last.filter(({ position }) => !seen.has(position))];
   // A name of several genes is none's, and one whose gene these data lack is not that of a gene named a little like it.
-  const meant = exact ? [] : commonNames.called(query);
+  const meant = exact ? [] : commonNames.called(query).filter(called => !called.loosely || begun.length === 0);
   const chosen = ranked.length > 0 && (meant.length === 0 || (meant.length === 1 && placeIn(keys, meant[0].gene) === ranked[0].position));
   return { matches: ranked, chosen: chosen ? 0 : null, meant: chosen ? [] : meant };
 }
@@ -215,9 +232,19 @@ const listOf = names => (names.length < 2 ? names.join('') : `${names.slice(0, -
  * @param {{loweredKeys: string[], features: ReadonlyArray<{feature: string}>, others: OtherNames|null}} list
  * @param {string} query
  */
-function isNamedAt(position, { loweredKeys, features, others }, query) {
-  if (position >= loweredKeys.length) return isNamed(loweredFeatures(features)[position - loweredKeys.length], query);
-  return isNamed(loweredKeys[position], query) || others?.words.some((word, at) => others.at[at] === position && word === query.trim().toLowerCase()) === true;
+function isNamedAt(position, list, query) {
+  const [own, ...earlier] = namesAt(position, list);
+  return isNamed(own, query) || earlier.includes(query.trim().toLowerCase());
+}
+
+/**
+ * The names of what stands at `position` of a list, lower-cased: its own, then those it had.
+ * @param {number} position
+ * @param {{loweredKeys: string[], features: ReadonlyArray<{feature: string}>, others: OtherNames|null}} list
+ */
+function namesAt(position, { loweredKeys, features, others }) {
+  if (position >= loweredKeys.length) return [loweredFeatures(features)[position - loweredKeys.length]];
+  return [loweredKeys[position], ...(others?.words.filter((_, at) => others.at[at] === position) ?? [])];
 }
 
 /** Whether a gene is named as the query says: the name itself, or its Ensembl accession whatever the version. */

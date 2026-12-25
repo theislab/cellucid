@@ -123,24 +123,27 @@ test('a host action is dispatched as the host, and answered with its outcome as 
 });
 
 test('a host that takes an action\'s files is given each by the name a download would have; only a host is', async t => {
+  const { createActionCatalog } = await import('../assets/js/app/actions/catalog.js');
+  const { ACTION_DEFINITIONS } = await import('../assets/js/app/actions/definitions/index.js');
+  const { createActionDispatcher } = await import('../assets/js/app/actions/dispatcher.js');
   const given = [];
+  const downloads = [];
   const blob = new Blob(['cell\n']);
-  const seen = [];
-  provide(t, {
-    'cells.export': async (_params, { saveFile }) => {
-      seen.push(saveFile !== null);
-      saveFile?.(blob, 'T cells: a/b?.csv');
-      return { file: 'T cells a_b.csv' };
-    },
-  });
-  const handlers = hostHandlers();
+  const actions = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS), download: (file, name) => downloads.push([file, name]) });
+  t.after(actions.provide('cells.export', async (_params, { saveFile }) => {
+    saveFile(blob, 'T cells: a/b?.csv');
+    return { file: 'T cells a_b.csv' };
+  }));
+  const handlers = hostHandlers({ actions });
   await handlers.handleAction({ ...command('cells.export', { format: 'csv' }), saveFile: (file, name) => given.push([file, name]) });
-  await handlers.handleAction({ ...command('cells.export', { format: 'csv' }), saveFile: null });
-  // Another origin's files are the person's, whatever its meta says.
-  await getActions().dispatch('cells.export', { format: 'csv' }, { origin: 'user', saveFile: () => assert.fail('taken from a person') });
-  assert.deepEqual(seen, [true, false, false]);
   assert.deepEqual(given, [[blob, safeFileName('T cells: a/b?.csv')]]);
   assert.doesNotMatch(given[0][1], /[\\/]/);
+  assert.deepEqual(downloads, []);
+  await handlers.handleAction({ ...command('cells.export', { format: 'csv' }), saveFile: null });
+  // Another origin's files are the person's, whatever its meta says.
+  await actions.dispatch('cells.export', { format: 'csv' }, { origin: 'user', saveFile: () => assert.fail('taken from a person') });
+  assert.equal(given.length, 1);
+  assert.deepEqual(downloads, [[blob, 'T cells: a/b?.csv'], [blob, 'T cells: a/b?.csv']]);
 });
 
 test('the steps of one notebook turn are one turn of the history', async t => {

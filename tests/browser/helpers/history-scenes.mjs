@@ -9,7 +9,7 @@
  */
 import { expect } from './test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './origins.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { openPhoneSheet } from './panels.mjs';
 import { waitForHistory } from './state-history.mjs';
 
@@ -23,7 +23,7 @@ const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=curre
  */
 export async function openHistoryScenes(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openPhoneSheet(page);
   await waitForHistory(page);
 }
@@ -31,7 +31,8 @@ export async function openHistoryScenes(page) {
 /**
  * Put the history scene `scene` in the page and show the panel. A scene
  * replaces the one before it whole, so the steps of one test each start
- * from their own.
+ * from their own: the panel draws a history a frame after it is given it, and
+ * until then the rows shown are the scene's before.
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} scene
@@ -40,9 +41,10 @@ export async function openHistoryScenes(page) {
 export async function showHistoryScene(page, scene, input = undefined) {
   await page.evaluate(async ([name, given]) => {
     const { installScene } = await import('/tests/helpers/history-v2-scenes.mjs');
+    document.getElementById('state-section').open = true;
     await installScene(name, given);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, [scene, input]);
-  await page.locator('#state-section').evaluate(section => { section.open = true; });
   await page.locator('#history-graph').scrollIntoViewIfNeeded();
   await expect(page.locator('#history-graph .hg-row').first()).toBeVisible();
 }

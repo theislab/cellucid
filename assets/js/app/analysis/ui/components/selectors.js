@@ -16,7 +16,8 @@ import { missingOption } from './select-options.js';
 import { createWindowedListbox } from '../../../ui/components/windowed-listbox.js';
 import { isFocusGiven } from '../../../ui/core/kept-focus.js';
 import { describeCommonName, describeUnavailableGene, isListed, otherNamesOf, rankGenesNamed } from '../../../utils/gene-lookup.js';
-import { createCommonNamesLookup } from '../../../ui/components/common-names-lookup.js';
+import { READING_NAMES_LINE, UNREAD_NAMES_LINE, createCommonNamesLookup } from '../../../ui/components/common-names-lookup.js';
+import { notices } from '../../../../utils/notices.js';
 import { commonNameNote, commonNameTitle } from '../../../../data/library/common-names.js';
 import { createGeneNamesLookup, describeGeneNamesPlace } from '../../../ui/components/gene-names-offer.js';
 
@@ -111,6 +112,11 @@ export function createVariableSelector(options = {}) {
  * computed table): what is typed is matched as gene names are
  * (`utils/gene-lookup.js`), best match first, and None stands above every
  * entry, unless one of them is always chosen (`required`).
+ *
+ * Which gene a name typed is, is known once every name it could be is read:
+ * until then no entry stands ready for Enter, unless one is named so, and
+ * Enter waits (`naming`), also after the box is left. It is given up by
+ * another text, Escape or another choice.
  * @param {Object} options
  * @param {ReadonlyArray<{key: string, label?: string}>} options.entries - What is chosen, each by its key and shown by its label (its key when left out)
  * @param {(key: string) => void} options.onChange - Called with the key chosen, '' for None
@@ -128,10 +134,14 @@ export function createVariableSelector(options = {}) {
  * @param {import('../../../../data/gene-names.js').GeneIdentities} [options.identities] - Of genes: what they are known by beside their keys
  * @param {typeof import('../../../../data/library/dataset-common-names.js').readCommonNames|null} [options.readNames] - Of genes: reads
  *   their common names (`PD-1`), which find them too
- * @returns {{root: HTMLElement, select: (key: string) => void, list: (offered: {entries: ReadonlyArray<{key: string, label?: string}>, features?: GeneFeatures}) => void}}
- *   `select` shows another key as chosen, without `onChange`; `list` offers other entries, a search under way among them too
+ * @param {Promise<void>|null} [options.listing] - Of genes: settles once the features of other modalities are listed, or cannot be
+ * @param {() => void} [options.onNaming] - Enter waits for names still read (`naming`); `onChange` follows, or nothing is chosen
+ * @returns {{root: HTMLElement, select: (key: string) => void, list: (offered: {entries: ReadonlyArray<{key: string, label?: string}>, features?: GeneFeatures}) => void, naming: () => Promise<void>|null, giveUp: () => void, destroy: () => void}}
+ *   `select` shows another key as chosen, without `onChange`; `list` offers other entries, a search under way among them too;
+ *   `naming` settles once an Enter that waits is answered, null when none does; `giveUp` ends its waiting with nothing chosen;
+ *   `destroy`: the list goes, and nothing read for it any more is drawn in it
  */
-export function createSearchableSelector({ entries: given, features: givenFeatures = [], onChange, prefetch = null, selectedValue = '', required = false, label, ariaLabel, id, nothingListed, nothingMatches, identities = undefined, readNames = null }) {
+export function createSearchableSelector({ entries: given, features: givenFeatures = [], onChange, prefetch = null, selectedValue = '', required = false, label, ariaLabel, id, nothingListed, nothingMatches, identities = undefined, readNames = null, listing = null, onNaming = () => {} }) {
   // Prefetch on intent (utils/intent-prefetch.js): an entry kept active or
   // under the pointer is loaded before it is chosen.
   const intent = prefetch === null ? null : createIntentPrefetcher(prefetch);
@@ -142,6 +152,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
   const labelOf = entry => entry.label ?? entry.key;
   let entries = given;
   let features = givenFeatures;
+  const life = new AbortController();
 
   const wrapper = document.createElement('div');
   wrapper.className = 'searchable-dropdown';
@@ -203,7 +214,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
       }
       return item;
     },
-    // Left, the box says what is chosen again.
+    // Left, the box says what is chosen again, or what is being chosen.
     onLeave: () => {
       closeDropdown();
       showChosen();
@@ -214,7 +225,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
   });
 
   const showChosen = () => {
-    input.value = chosenLabel;
+    input.value = entered?.typed ?? chosenLabel;
     // Emptied for a search, the box says beneath what is chosen still.
     if (required) input.placeholder = chosenLabel;
     input.classList.toggle('has-selection', chosen !== '');
@@ -230,6 +241,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
   };
 
   const commit = key => {
+    giveUp();
     // A prefetch of this entry is the load its choice joins; any other is no
     // longer wanted.
     if (intent !== null && intent.current() !== key) intent.cancel();
@@ -246,7 +258,17 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
     commonNames?.closed();
   }
 
-  // Lower-cased once per list, so a keystroke allocates nothing per entry.
+  /** The name Enter was pressed on that waits for names still read: `read` settles once it is answered or given up. @type {{typed: string, read: Promise<void>, over: () => void}|null} */
+  let entered = null;
+  /** Nothing waits any more. */
+  function giveUp() {
+    const was = entered;
+    entered = null;
+    was?.over();
+  }
+  /** Whether the features of other modalities are still to be listed. */
+  let listsMore = listing !== null;
+
   /**
    * What a search looks through (`utils/gene-lookup.js`), lower-cased once per
    * list, so a keystroke allocates nothing per entry: of genes their names and
@@ -261,16 +283,65 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
   let searched = searchedOf();
   const commonNames = readNames === null ? null : createCommonNamesLookup({
     genes: () => ({ names: searched.keys, identities }),
-    onRead: () => {
-      if (!isOpen() || !isSearching()) return;
-      // The entry the person has moved to stays the active one, wherever the names put it.
-      const at = optionList.getActiveIndex();
-      const moved = at >= before && at !== byDefault ? matches[at - before].key : null;
-      openDropdown();
-      if (moved !== null) optionList.setActive(matches.findIndex(({ key }) => key === moved) + before);
-    },
+    onRead: () => searchAgain(),
+    signal: life.signal,
     read: readNames,
   });
+  /** The open search again, with what was read since; the entry the person has moved to stays the active one, wherever it is listed now. */
+  const searchAgain = () => optionList.whenNotPressed(() => {
+    if (life.signal.aborted || !isOpen() || !isSearching()) return;
+    const at = optionList.getActiveIndex();
+    const moved = at >= before && at !== byDefault ? matches[at - before].key : null;
+    openDropdown();
+    if (moved !== null) optionList.setActive(matches.findIndex(({ key }) => key === moved) + before);
+  });
+  void listing?.then(() => {
+    listsMore = false;
+    searchAgain();
+  });
+
+  /** What `typed` finds: what is known of the common names (null: an entry is named so), whether Enter waits for more, and the matches. */
+  const finds = typed => {
+    const itself = isListed(searched, typed);
+    if (itself) commonNames?.leave();
+    const known = itself ? null : commonNames?.ask() ?? null;
+    return { known, awaited: !itself && (listsMore || known?.awaited === true), ...rankGenesNamed({ ...searched, commonNames: known?.names }, typed) };
+  };
+
+  /** Enter on a name that may be one still read: chosen once every one is, or said why nothing is. */
+  const awaitNames = async () => {
+    let over = () => {};
+    const mine = { typed: input.value.trim(), read: /** @type {Promise<void>} */ (new Promise(resolve => { over = () => resolve(undefined); })), over };
+    giveUp();
+    entered = mine;
+    onNaming();
+    openDropdown();
+    let found = finds(mine.typed);
+    while (entered === mine && found.awaited) {
+      await (listsMore ? listing : commonNames?.whenRead());
+      found = finds(mine.typed);
+    }
+    if (entered !== mine) return;
+    // The person who moved to an entry since chooses there.
+    if (isOpen() && optionList.getActiveIndex() >= 0 && optionList.getActiveIndex() !== byDefault) {
+      giveUp();
+      return;
+    }
+    if (found.chosen !== null) {
+      const { key } = entries[found.matches[found.chosen].position];
+      commit(key);
+      if (found.known?.unread) notices.info(`${mine.typed} was taken as ${chosenLabel}. ${UNREAD_NAMES_LINE}`, { category: 'analysis' });
+      return;
+    }
+    giveUp();
+    if (isOpen()) openDropdown();
+    else {
+      showChosen();
+      const why = describeCommonName(mine.typed, found.meant) ?? nothingMatches(mine.typed, () => {});
+      notices.info(found.known?.unread ? `${why} ${UNREAD_NAMES_LINE}` : why, { category: 'analysis' });
+    }
+  };
+
   /** The entry of the open search that Enter takes with nothing done in the list; -1 for none. */
   let byDefault = -1;
 
@@ -284,26 +355,25 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
    * match of what is typed, else the chosen entry wherever it is listed, else
    * None. (A name typed is active over None, so Enter takes it and does not
    * clear the choice; a common name of several genes makes none active, and
-   * a line says to choose one.)
+   * a line says to choose one; nor is one while the name may be another's
+   * still read.)
    */
   const openDropdown = () => {
     dropdown.hidden = false;
     input.setAttribute('aria-expanded', 'true');
     const filter = input.value.trim();
     const searching = isSearching();
-    // An entry named so needs no other name looked up.
-    const itself = !searching || isListed(searched, filter);
-    if (itself) commonNames?.leave();
-    const known = itself ? null : commonNames?.ask() ?? null;
-    const found = searching ? rankGenesNamed({ ...searched, commonNames: known?.names }, filter) : null;
+    if (!searching) commonNames?.leave();
+    const found = searching ? finds(filter) : null;
     matches = found === null ? entries : found.matches.map(({ position, called }) => ({ ...entries[position], called }));
-    const line = known?.said ?? (found === null ? null : describeCommonName(filter, found.meant));
+    const reading = found?.awaited === true && (entered !== null || matches.length === 0) ? READING_NAMES_LINE : null;
+    const line = found?.known?.said ?? reading ?? (found === null ? null : describeCommonName(filter, found.meant));
 
     if (matches.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'dropdown-no-results';
       empty.textContent = searching
-        ? [line, nothingMatches(filter, () => {
+        ? [line, found.awaited ? null : nothingMatches(filter, () => {
           if (isOpen() && input.value.trim() === filter) openDropdown();
         })].filter(Boolean).join(' ')
         : nothingListed;
@@ -316,7 +386,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
 
     optionList.reset(matches.length + before, { note: line });
     if (found !== null) {
-      byDefault = found.chosen === null ? -1 : found.chosen + before;
+      byDefault = found.chosen === null || found.awaited ? -1 : found.chosen + before;
       optionList.setActive(byDefault);
       return;
     }
@@ -357,6 +427,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
   });
 
   input.addEventListener('input', () => {
+    giveUp();
     openDropdown();
   });
 
@@ -364,6 +435,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
     if (event.key === 'Escape') {
       if (!isOpen()) return;
       event.preventDefault();
+      giveUp();
       closeDropdown();
       showChosen();
       return;
@@ -376,7 +448,10 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
         if (input.value === chosenLabel) return;
         openDropdown();
       }
-      if (optionList.getActiveIndex() < 0) return;
+      if (optionList.getActiveIndex() < 0) {
+        if (isSearching() && finds(input.value.trim()).awaited) void awaitNames();
+        return;
+      }
       commit(optionKey(optionList.getActiveIndex()));
       return;
     }
@@ -400,6 +475,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
     root: container,
     select: key => {
       if (key === chosen) return;
+      giveUp();
       choose(key);
       // A search under way is the person's: its box takes the choice when it closes.
       if (!isOpen()) showChosen();
@@ -411,6 +487,16 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
       choose(chosen);
       if (isOpen()) openDropdown();
       else showChosen();
+    },
+    naming: () => entered?.read ?? null,
+    giveUp: () => {
+      if (entered === null) return;
+      giveUp();
+      if (!isOpen()) showChosen();
+    },
+    destroy: () => {
+      giveUp();
+      life.abort();
     },
   };
 }
@@ -427,6 +513,8 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
  *   Where a name no gene has is in the file (`DataState.findGeneNamesChoice`)
  * @param {typeof import('../../../../data/library/dataset-common-names.js').readCommonNames|null} [options.readNames] - Reads the common
  *   names of genes (`PD-1`), which find them too; without it they are found by their own names
+ * @param {Promise<void>|null} [options.listing] - Settles once the features of other modalities are listed, or cannot be
+ * @param {() => void} [options.onNaming] - Enter waits for names still read
  * @param {string} options.selectedValue - Currently selected gene
  * @param {string} options.label - Label text
  * @param {string} [options.ariaLabel] - What the box is named by without a label
@@ -434,7 +522,7 @@ export function createSearchableSelector({ entries: given, features: givenFeatur
  * @param {import('../../../../data/gene-names.js').GeneIdentities} [options.identities] - What the genes are known by beside their names
  * @returns {ReturnType<typeof createSearchableSelector>}
  */
-export function createGeneExpressionSelector({ genes = [], features = [], identities = undefined, onChange = () => {}, prefetch = null, findNames = null, readNames = null, selectedValue = '', label = 'Gene expression', ariaLabel = 'Gene expression', id = 'analysis-gene-expression' } = {}) {
+export function createGeneExpressionSelector({ genes = [], features = [], identities = undefined, onChange = () => {}, prefetch = null, findNames = null, readNames = null, listing = null, onNaming = () => {}, selectedValue = '', label = 'Gene expression', ariaLabel = 'Gene expression', id = 'analysis-gene-expression' } = {}) {
   let foundElsewhere = () => {};
   const lookup = findNames === null ? null : createGeneNamesLookup({ find: findNames, onFound: () => foundElsewhere() });
   return createSearchableSelector({
@@ -442,6 +530,8 @@ export function createGeneExpressionSelector({ genes = [], features = [], identi
     features,
     identities,
     readNames,
+    listing,
+    onNaming,
     onChange,
     prefetch,
     selectedValue,

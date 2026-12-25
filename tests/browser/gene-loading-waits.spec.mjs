@@ -91,6 +91,7 @@ test('a legend click while a gene is still read applies at once; a save and a ke
   const about = page.locator('.info-tooltip:not([hidden])').filter({ has: page.locator('.job-card-facts') });
   await expect(about).toContainText('Color: gene CD3E');
   await page.keyboard.press('Escape');
+  await expect(about).toHaveCount(0);
   // The dialog says it waits, and no choice made meanwhile offers a second save.
   await expect(page.locator('#history-share-summary')).toContainText('1 change');
   await page.locator('#history-share-journal').check();

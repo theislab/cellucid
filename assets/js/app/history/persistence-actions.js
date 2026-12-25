@@ -93,14 +93,13 @@ export function noSuchSavedState(id, states, type) {
  *   serializer: import('../session/session-serializer.js').SessionSerializer,
  *   datasetFacts: () => object,
  *   citation: () => Promise<string|null>,
- *   download: (blob: Blob, filename: string) => void,
  *   source?: () => object|null,
  *   version?: () => string|null,
  * }} options - `datasetFacts`: the facts the methods name (`ui/modules/state/dataset-facts.js`);
  *   `citation`: Cellucid's citation (APA), or null when it cannot be read; `source`: where the dataset was opened
  *   from (`session/dataset-source-record.js`), by which a script names its file
  */
-export function providePersistenceActions({ dispatcher, histories, serializer, datasetFacts, citation, download, source = () => null, version = () => pageVersion() }) {
+export function providePersistenceActions({ dispatcher, histories, serializer, datasetFacts, citation, source = () => null, version = () => pageVersion() }) {
   function shown(type) {
     const history = histories.current();
     if (history === null || history.active === null) {
@@ -139,7 +138,7 @@ export function providePersistenceActions({ dispatcher, histories, serializer, d
     });
     const file = fileNameEnding(name ?? datasetId, SESSION_FILE_ENDING);
     const session = { path: encodeURIComponent(file), bytes: blob.size, sha256: await sha256Hex(new Uint8Array(await blob.arrayBuffer())) };
-    (saveFile ?? download)(blob, file);
+    saveFile(blob, file);
     return { file, bytes: blob.size, content: STARTING_VIEW, histories: [], steps: 0, catalog_entry: { id: datasetId, session } };
   }
 
@@ -220,7 +219,7 @@ export function providePersistenceActions({ dispatcher, histories, serializer, d
       const { blob, shared, written } = await serializer.writeShare({ choice: { ...scope, histories: trees, branches }, signal });
       const facts = datasetFacts();
       const file = fileNameEnding(params.file ?? facts.name ?? 'Cellucid history', SESSION_FILE_ENDING);
-      (saveFile ?? download)(blob, file);
+      saveFile(blob, file);
       // What the file holds of the history is no longer lost by leaving it (`dataset-history.js` `unkept`).
       histories.markSaved(written, { file: true });
       return {

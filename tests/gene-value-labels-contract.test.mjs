@@ -15,7 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +34,7 @@ import { collectViewFilters } from '../assets/js/app/state/managers/filter-manag
 import { planLegend } from '../assets/js/app/ui/modules/figure-export/components/legend-builder.js';
 import { annotationGroupName } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
 import { log1p } from '../assets/js/numerics/det-math.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { CATEGORY_LISTING } from './helpers/category-listing.mjs';
 import { blockOf } from './helpers/dotplot-blocks.mjs';
 import { useTextCanvas } from './helpers/text-canvas.mjs';
@@ -353,7 +354,7 @@ const UNITS_ONLY = Object.freeze(['app/ui/modules/legend-renderer.js', 'app/anal
 test('source: every place that names gene values takes the label from geneValueLabel', () => {
   const problems = [];
   for (const path of sources()) {
-    const rel = relative(ROOT, path).split('\\').join('/');
+    const rel = relativePath(ROOT, path);
     if (rel === HELPER) continue;
     const text = readFileSync(path, 'utf8');
     // Units joined to a name by hand: `${name} · ${units}`.

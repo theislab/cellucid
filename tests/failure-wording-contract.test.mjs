@@ -16,6 +16,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
 async function sources(dir = ROOT) {
@@ -57,7 +59,7 @@ test('a failure shown to a person is said with sayFailure, never in its own raw 
       // A hover title holds them too (`status.title = failureText(error)`).
       const shown = call.replace(/details:\s*[^,}]+/g, '').replace(/failureDetails\([^)]*\)/g, '').replace(/\.title\s*=\s*failureText\([^)]*\)/g, '');
       if (!RAW.test(shown)) return;
-      offenders.push(`${path.relative(ROOT, file)}:${index + 1}: ${line.trim().slice(0, 140)}`);
+      offenders.push(`${relativePath(ROOT, file)}:${index + 1}: ${line.trim().slice(0, 140)}`);
     });
   }
   assert.deepEqual(offenders, []);
@@ -68,9 +70,9 @@ test('no file keeps its own copy of "an error in words"', async () => {
   const COPY = /function\s+(describeError|errorText|errorMessage|describeThrownError|failureMessage|failureWords|describeErrorMessage)\s*\(/;
   const offenders = [];
   for (const file of await sources()) {
-    const relative = path.relative(ROOT, file);
+    const relative = relativePath(ROOT, file);
     // Analytics records an error's class, never its words (`analytics/schema.js`).
-    if (relative === path.join('analytics', 'schema.js')) continue;
+    if (relative === 'analytics/schema.js') continue;
     withoutComments(await readFile(file, 'utf8')).forEach((line, index) => {
       const found = line.match(COPY);
       if (found !== null) offenders.push(`${relative}:${index + 1}: ${found[1]}`);
@@ -95,7 +97,7 @@ test('a failure said after its lead is said once: "X could not be opened: The li
   for (const file of await sources()) {
     withoutComments(await readFile(file, 'utf8')).forEach((line, index) => {
       if (/\b(?:console|debug)\.\w+\(/.test(line)) return;
-      if (WRAPPED.test(line)) offenders.push(`${path.relative(ROOT, file)}:${index + 1}: ${line.trim().slice(0, 140)}`);
+      if (WRAPPED.test(line)) offenders.push(`${relativePath(ROOT, file)}:${index + 1}: ${line.trim().slice(0, 140)}`);
     });
   }
   assert.deepEqual(offenders, [], 'use joinFailure(lead, sayFailure(error))');
@@ -114,7 +116,7 @@ test('an error whose message names a code class is an InternalError: the person 
   for (const file of await sources()) {
     const text = withoutComments(await readFile(file, 'utf8')).join('\n');
     for (const found of text.matchAll(/new Error\(\s*['`]([A-Z][a-z]+(?:[A-Z][a-z0-9]*)+)\b/g)) {
-      if (!NOT_CODE.has(found[1])) offenders.push(`${path.relative(ROOT, file)}: ${found[1]}`);
+      if (!NOT_CODE.has(found[1])) offenders.push(`${relativePath(ROOT, file)}: ${found[1]}`);
     }
   }
   assert.deepEqual(offenders, [], 'throw new InternalError(…) (utils/errors.js)');
@@ -135,7 +137,7 @@ test('an option list shows words, never an API or enum value capitalised', async
   const offenders = [];
   for (const file of await sources()) {
     withoutComments(await readFile(file, 'utf8')).forEach((line, index) => {
-      if (/new Option\([^)]*(?:\[0\]|charAt\(0\))\.toUpperCase\(\)/.test(line)) offenders.push(`${path.relative(ROOT, file)}:${index + 1}`);
+      if (/new Option\([^)]*(?:\[0\]|charAt\(0\))\.toUpperCase\(\)/.test(line)) offenders.push(`${relativePath(ROOT, file)}:${index + 1}`);
     });
   }
   assert.deepEqual(offenders, []);

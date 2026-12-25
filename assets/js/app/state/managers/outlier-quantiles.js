@@ -155,7 +155,7 @@ export class DataStateOutlierQuantileMethods {
         && !POSITION_NAME_HINTS.some(pattern => pattern.test(item.key))
       ))
       .map(item => ({ key: item.key, width: obsmWidth(item) }))
-      .sort((a, b) => hintRank(a.key) - hintRank(b.key) || a.key.localeCompare(b.key));
+      .sort((a, b) => hintRank(a.key) - hintRank(b.key) || a.key.localeCompare(b.key, 'en'));
   }
 
   /**

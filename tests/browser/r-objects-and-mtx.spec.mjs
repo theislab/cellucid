@@ -9,11 +9,12 @@
  * in the same tab or on a later visit, reads what was kept and nothing of the
  * file; the Dataset box says how it was read, where it is kept and lists
  * every part that was not read, and Open data's Stored line counts what is
- * kept, with Clear. The fixtures are the R and MatrixMarket corpora
+ * kept, with Clear. The R objects are the corpus's
  * (`tests/fixtures/rds/corpus.zip`).
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
@@ -21,9 +22,9 @@ import { createDrag, dragAndDrop, openZarrFolder } from './helpers/dataset-drop.
 
 import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN, appUrl } from './helpers/origins.mjs';
 import { serveAnnDataServer } from './helpers/anndata-server.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
-import { conversionPlace, keptStoreDirectories as keptStores, workersKeepFiles } from './helpers/origin-storage.mjs';
+import { IN_MEMORY, KEPT_FOR_LATER, OPENED_FROM_STORAGE, conversionPlace, keptAs, keptStoreDirectories as keptStores, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { createByteReader } from '../../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../../assets/js/formats/zip/index.js';
@@ -49,20 +50,29 @@ const PINNED = `sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&`;
 // a later visit, which reads the file again.
 test.use({ persistentStorage: true });
 
+/**
+ * The object the tests of what is kept open. A browser syncs each file it makes in its storage to the disk (Firefox three
+ * times), and an object is kept in a file an array: this one costs a tenth of a Seurat object's syncs, so a slow disk has it
+ * kept while the test waits.
+ */
+const SMALL = Object.freeze({ file: 'matrix_dense.rds', path: 'rds/matrix_dense.rds', opened: Object.freeze({ name: 'matrix_dense', cells: 25 }) });
+
 let archive = null;
 async function corpusFile(name) {
   archive ??= await openZipArchive(createByteReader(bytesByteSource(new Uint8Array(await readFile(CORPUS)), { name: 'corpus.zip' })));
   return Buffer.from((await archive.entry(name).read()).slice());
 }
 
-/** One corpus folder written to disk, for the folder picker. */
-async function corpusFolder(prefix, directory) {
-  archive ??= await openZipArchive(createByteReader(bytesByteSource(new Uint8Array(await readFile(CORPUS)), { name: 'corpus.zip' })));
-  for (const entry of archive.entries.filter(item => item.path.startsWith(`${prefix}/`))) {
-    const target = path.join(directory, entry.path.slice(prefix.length + 1));
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, (await entry.read()).slice());
-  }
+/** A folder as Cell Ranger 3 writes it, of three genes and four cells, for the folder picker: small for `SMALL`'s reason. */
+async function smallMatrixFolder(directory) {
+  const matrix = path.join(directory, 'filtered_feature_bc_matrix');
+  await mkdir(matrix, { recursive: true });
+  const files = {
+    'barcodes.tsv.gz': 'AAAC-1\nAAAG-1\nAACA-1\nAACC-1\n',
+    'features.tsv.gz': 'ENSG01\tGENE1\tGene Expression\nENSG02\tGENE2\tGene Expression\nENSG03\tGENE3\tGene Expression\n',
+    'matrix.mtx.gz': '%%MatrixMarket matrix coordinate integer general\n3 4 5\n1 1 2\n2 1 1\n3 2 4\n1 3 3\n2 4 5\n',
+  };
+  for (const [name, text] of Object.entries(files)) await writeFile(path.join(matrix, name), gzipSync(text));
   return directory;
 }
 
@@ -77,7 +87,7 @@ function watchErrors(page) {
 
 async function start(page) {
   await page.goto(`/?${PINNED}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
 }
@@ -87,11 +97,6 @@ async function expectOpened(page, { name, cells }) {
   await expect(page.locator('#dataset-cells')).toHaveText(String(cells));
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(cells);
 }
-
-/** The Dataset box's place for a store kept for later visits, or for this tab's life in memory. */
-const KEPT_FOR_LATER = { kept: 'opfs', persistent: 'true', reused: 'false' };
-const OPENED_FROM_STORAGE = { kept: 'opfs', persistent: 'true', reused: 'true' };
-const IN_MEMORY = { kept: 'memory', persistent: 'false', reused: 'false' };
 
 /** What the Dataset box says of a picked file read whole once, by the place it is kept in: its line, and Details' Kept. */
 const SAID_OF_PLACE = {
@@ -124,6 +129,8 @@ async function openStored(page) {
   await page.locator('#kept-stores-manage-btn').click();
   const dialog = page.locator('#kept-stores-dialog');
   await expect(dialog).toBeVisible();
+  // It opens on what it read last, and reads again.
+  await expect(page.locator('#kept-stores-list')).toHaveAttribute('aria-busy', 'false');
   await expect(page.locator('#kept-stores-empty'), 'the dialog lists all that is kept').toBeHidden();
   const rows = page.locator(DATASET_ROWS);
   return {
@@ -138,45 +145,79 @@ async function closeStored(page) {
   await expect(page.locator('#kept-stores-dialog')).toBeHidden();
 }
 
-test('a Seurat .rds picked with File… opens, kept in this browser; dropped objects open too', async ({ page }, testInfo) => {
-  const errors = watchErrors(page);
-  await start(page);
-  // Files on disk: picked again, a file is the same file (name, size, time).
-  const seurat = testInfo.outputPath('seurat5_gzip.rds');
-  const sce = testInfo.outputPath('sce.rds');
-  await writeFile(seurat, await corpusFile('rds/seurat5_gzip.rds'));
-  await writeFile(sce, await corpusFile('rds/sce.rds'));
-  await chooseFiles(page.locator('#user-data-file-input'), seurat);
-  await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
-  const first = await keptStores(page);
-  await chooseFiles(page.locator('#user-data-file-input'), sce);
-  await expect(page.locator('#dataset-name')).toHaveText('sce');
-  const both = await keptStores(page);
-  // Opened again in the same tab: what was kept is read, nothing new is kept.
-  await chooseFiles(page.locator('#user-data-file-input'), seurat);
-  await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
-  if (first !== null) {
-    expect(first).toHaveLength(1);
-    expect(both).toHaveLength(2);
-    expect(await keptStores(page)).toEqual(both);
-  }
+test.describe('large objects opened one after another', () => {
+  // Each is hundreds of syncs to keep, so a slow disk is waited for as long as the app waits, not until it has them all.
+  test.use({ device: { storageAnswerMs: 'measured' } });
 
-  await test.step('a dropped SingleCellExperiment .rds and an uncompressed one open', async () => {
-    // Each drop opens another object than the one shown, so its name says the drop opened.
-    for (const [name, title] of [['sce.rds', 'sce'], ['seurat5_none.rds', 'Corpus Seurat object']]) {
-      const buffer = await corpusFile(`rds/${name}`);
-      const drag = await createDrag(page, { files: [{ name, base64: buffer.toString('base64') }] });
-      await dragAndDrop(page, drag);
-      await expect(page.locator('#dataset-name')).toHaveText(title);
-      await expect(page.locator('#dataset-cells')).toHaveText('120');
-    }
+  test('a Seurat .rds picked with File… opens, kept in this browser; dropped objects open too', async ({ page }, testInfo) => {
+    const errors = watchErrors(page);
+    await start(page);
+    // Files on disk: picked again, a file is the same file (name, size, time).
+    const seurat = testInfo.outputPath('seurat5_gzip.rds');
+    const sce = testInfo.outputPath('sce.rds');
+    await writeFile(seurat, await corpusFile('rds/seurat5_gzip.rds'));
+    await writeFile(sce, await corpusFile('rds/sce.rds'));
+    await chooseFiles(page.locator('#user-data-file-input'), seurat);
+    await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
+    const firstKept = await keptAs(page, KEPT_FOR_LATER);
+    if (firstKept) expect(await keptStores(page)).toHaveLength(1);
+    await chooseFiles(page.locator('#user-data-file-input'), sce);
+    await expect(page.locator('#dataset-name')).toHaveText('sce');
+    const bothKept = await keptAs(page, KEPT_FOR_LATER) && firstKept;
+    const both = await keptStores(page);
+    if (bothKept) expect(both).toHaveLength(2);
+    // Opened again in the same tab: what was kept is read, nothing new is kept.
+    await chooseFiles(page.locator('#user-data-file-input'), seurat);
+    await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
+    if (bothKept && await keptAs(page, OPENED_FROM_STORAGE)) expect(await keptStores(page)).toEqual(both);
+
+    await test.step('a dropped SingleCellExperiment .rds and an uncompressed one open', async () => {
+      // Each drop opens another object than the one shown, so its name says the drop opened.
+      for (const [name, title] of [['sce.rds', 'sce'], ['seurat5_none.rds', 'Corpus Seurat object']]) {
+        const buffer = await corpusFile(`rds/${name}`);
+        const drag = await createDrag(page, { files: [{ name, base64: buffer.toString('base64') }] });
+        await dragAndDrop(page, drag);
+        await expect(page.locator('#dataset-name')).toHaveText(title);
+        await expect(page.locator('#dataset-cells')).toHaveText('120');
+      }
+    });
+    expect(errors).toEqual([]);
   });
-  expect(errors).toEqual([]);
+
+  test('a save() file of two objects, and a list of two matrices, ask which to open', async ({ page }, testInfo) => {
+    const errors = watchErrors(page);
+    await start(page);
+    const buffer = await corpusFile('rds/two_objects.rda');
+    await chooseFiles(page.locator('#user-data-file-input'), { name: 'two_objects.rda', mimeType: 'application/octet-stream', buffer });
+    const panel = page.locator('.opening-overlay[data-state="choosing"]');
+    await expect(panel).toBeVisible();
+    await expect(panel.locator('.opening-step')).toHaveText(/holds 2 single-cell objects\. Open which one\?/);
+    const options = panel.locator('.opening-actions button');
+    await expect(options).toHaveText([/^seu \(Seurat, 120 cells\)$/, /^sce \(SingleCellExperiment, 120 cells\)$/]);
+    await options.nth(1).click();
+    await expect(panel).toBeHidden();
+    await expect(page.locator('#dataset-cells')).toHaveText('120');
+
+    // A list of two matrices asks the same, and the one opened says which way round it was read.
+    const list = await corpusFile('rds/matrix_list.rds');
+    await chooseFiles(page.locator('#user-data-file-input'), { name: 'matrix_list.rds', mimeType: 'application/octet-stream', buffer: list });
+    await expect(options).toHaveText([/^ctrl \(matrix, 25 cells\)$/, /^stim \(matrix, 10 cells\)$/]);
+    await lookAt(page, testInfo, 'choose-matrix', { subject: '.opening-overlay', box: '.opening-overlay', widths: 'as-is' });
+    await options.nth(1).click();
+    await expect(panel).toBeHidden();
+    await expect(page.locator('#dataset-cells')).toHaveText('10');
+    await expect(page.locator('#empty-view')).toBeVisible();
+    await page.locator('#dataset-details .disclosure-header').click();
+    const readAs = page.locator('#dataset-details-list dt:text-is("Read as") + dd');
+    await expect(readAs).toBeVisible();
+    await lookAt(page, testInfo, 'matrix-details', { subject: '#dataset-details' });
+    expect(errors).toEqual([]);
+  });
 });
 
 test.describe('where a converted object is kept, with storage and without it', () => {
-  // WebKit's test context has no storage here, as a Safari private window.
-  test.use({ persistentStorage: false });
+  // WebKit's test context has no storage here, as a Safari private window. Either place is right, and said.
+  test.use({ persistentStorage: false, device: { storageAnswerMs: 'measured' } });
 
   test('the Dataset box says where a converted object is kept and every part it did not read', async ({ page }, testInfo) => {
     const errors = watchErrors(page);
@@ -260,36 +301,6 @@ test.describe('where a converted object is kept, with storage and without it', (
   });
 });
 
-test('a save() file of two objects, and a list of two matrices, ask which to open', async ({ page }, testInfo) => {
-  const errors = watchErrors(page);
-  await start(page);
-  const buffer = await corpusFile('rds/two_objects.rda');
-  await chooseFiles(page.locator('#user-data-file-input'), { name: 'two_objects.rda', mimeType: 'application/octet-stream', buffer });
-  const panel = page.locator('.opening-overlay[data-state="choosing"]');
-  await expect(panel).toBeVisible();
-  await expect(panel.locator('.opening-step')).toHaveText(/holds 2 single-cell objects\. Open which one\?/);
-  const options = panel.locator('.opening-actions button');
-  await expect(options).toHaveText([/^seu \(Seurat, 120 cells\)$/, /^sce \(SingleCellExperiment, 120 cells\)$/]);
-  await options.nth(1).click();
-  await expect(panel).toBeHidden();
-  await expect(page.locator('#dataset-cells')).toHaveText('120');
-
-  // A list of two matrices asks the same, and the one opened says which way round it was read.
-  const list = await corpusFile('rds/matrix_list.rds');
-  await chooseFiles(page.locator('#user-data-file-input'), { name: 'matrix_list.rds', mimeType: 'application/octet-stream', buffer: list });
-  await expect(options).toHaveText([/^ctrl \(matrix, 25 cells\)$/, /^stim \(matrix, 10 cells\)$/]);
-  await lookAt(page, testInfo, 'choose-matrix', { subject: '.opening-overlay', box: '.opening-overlay', widths: 'as-is' });
-  await options.nth(1).click();
-  await expect(panel).toBeHidden();
-  await expect(page.locator('#dataset-cells')).toHaveText('10');
-  await expect(page.locator('#empty-view')).toBeVisible();
-  await page.locator('#dataset-details .disclosure-header').click();
-  const readAs = page.locator('#dataset-details-list dt:text-is("Read as") + dd');
-  await expect(readAs).toBeVisible();
-  await lookAt(page, testInfo, 'matrix-details', { subject: '#dataset-details' });
-  expect(errors).toEqual([]);
-});
-
 /** A file host that names each file's version (an ETag), counting the bytes it sends; `hold` delays whole-file answers. */
 function versionedHost(bytes, { hold = null } = {}) {
   const served = { bytes: 0, requests: 0 };
@@ -326,10 +337,10 @@ test('a picked .rds opened again on a later visit opens from what the first kept
   const errors = watchErrors(page);
   await start(page);
   test.skip(!(await workersKeepFiles(page)), 'this browser gives the page no storage a later visit finds');
-  const seurat = testInfo.outputPath('seurat5_bzip2.rds');
-  await writeFile(seurat, await corpusFile('rds/seurat5_bzip2.rds'));
-  await chooseFiles(page.locator('#user-data-file-input'), seurat);
-  await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
+  const object = testInfo.outputPath(SMALL.file);
+  await writeFile(object, await corpusFile(SMALL.path));
+  await chooseFiles(page.locator('#user-data-file-input'), object);
+  await expectOpened(page, SMALL.opened);
   await expect.poll(() => conversionPlace(page)).toEqual(KEPT_FOR_LATER);
   await expect(page.locator('#kept-stores-line')).toBeVisible();
   // In use by this tab.
@@ -347,8 +358,8 @@ test('a picked .rds opened again on a later visit opens from what the first kept
   await expect(later.locator('#kept-stores-line')).toBeVisible();
   expect(await openStored(later)).toEqual({ items: 1, inUse: 0, removable: 1 });
   await closeStored(later);
-  await chooseFiles(later.locator('#user-data-file-input'), seurat);
-  await expectOpened(later, { name: 'Corpus Seurat object', cells: 120 });
+  await chooseFiles(later.locator('#user-data-file-input'), object);
+  await expectOpened(later, SMALL.opened);
   await expect.poll(() => conversionPlace(later)).toEqual(OPENED_FROM_STORAGE);
   expect(await keptStores(later)).toEqual(kept);
   // The only kept file is in use by this tab again.
@@ -373,20 +384,20 @@ test('a picked .rds opened again on a later visit opens from what the first kept
 
 test('a linked .rds says up front that it is read whole, and a later visit downloads nothing of it', async ({ page, context }) => {
   const errors = watchErrors(page);
-  const url = `${SAMPLE_ORIGIN}/corpus/versioned/seurat5_gzip.rds`;
-  const bytes = await corpusFile('rds/seurat5_gzip.rds');
+  const url = `${SAMPLE_ORIGIN}/corpus/versioned/${SMALL.file}`;
+  const bytes = await corpusFile(SMALL.path);
   let release;
   const first = versionedHost(bytes, { hold: new Promise(resolve => { release = resolve; }) });
   await page.route(url, first.handler);
   await page.goto(`/?${PINNED}data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
   // Before the file's bytes arrive, the opening says what will happen.
   const note = page.locator('.opening-overlay .opening-note');
-  await expect(note).toHaveText(/^An R object \(\.rds\) cannot be read in parts: all 22 KB of it is read once, and what Cellucid shows of it is kept /);
+  await expect(note).toHaveText(/^An R object \(\.rds\) cannot be read in parts: all 1\.0 KB of it is read once, and what Cellucid shows of it is kept /);
   await expect(note).toContainText('cellucid_prepare() in R, cellucid.prepare() in Python');
-  await expect(page.locator('.opening-overlay .opening-step')).toHaveText(/Reading seurat5_gzip\.rds whole, once/);
+  await expect(page.locator('.opening-overlay .opening-step')).toHaveText(/Reading matrix_dense\.rds whole, once/);
   release();
   await openCollapsedPanels(page);
-  await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
+  await expectOpened(page, SMALL.opened);
   expect(first.served.bytes).toBeGreaterThanOrEqual(bytes.length);
   const keeps = await workersKeepFiles(page);
   await expect.poll(() => conversionPlace(page)).toEqual(keeps ? KEPT_FOR_LATER : IN_MEMORY);
@@ -398,7 +409,7 @@ test('a linked .rds says up front that it is read whole, and a later visit downl
   await later.route(url, again.handler);
   await later.goto(`/?${PINNED}data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
   await openCollapsedPanels(later);
-  await expectOpened(later, { name: 'Corpus Seurat object', cells: 120 });
+  await expectOpened(later, SMALL.opened);
   if (keeps) {
     await expect.poll(() => conversionPlace(later)).toEqual(OPENED_FROM_STORAGE);
     // Only the link's check of the file (its size and version), none of its body.
@@ -421,12 +432,12 @@ function viewerHostUrl() {
 
 test('a served .rds says on its first open that it was read whole once, and on a later visit that it opens from what was kept', async ({ page, context }) => {
   const errors = watchErrors(page);
-  // `cellucid serve seurat.rds`: the server cannot read an R object, so it states no counts; the viewer lists
+  // `cellucid serve matrix.rds`: the server cannot read an R object, so it states no counts; the viewer lists
   // the dataset (which reads the file whole, once) and opens it from that read: the store its listing kept in
   // this browser's storage, or with none (WebKit here) the one it handed over in memory.
   const served = {
-    id: 'served-seurat', name: 'Served Seurat object', file: 'seurat5_gzip.rds', cells: null, genes: null,
-    bytes: await corpusFile('rds/seurat5_gzip.rds'),
+    id: 'served-matrix', name: 'Served matrix', file: SMALL.file, cells: null, genes: null,
+    bytes: await corpusFile(SMALL.path),
   };
   /** Serve it to `tab`, counting the bytes of the file the tab asks for, whole or in ranges. */
   const serve = async tab => {
@@ -441,7 +452,7 @@ test('a served .rds says on its first open that it was read whole once, and on a
     });
     await tab.goto(viewerHostUrl(), { waitUntil: 'domcontentloaded' });
     await openCollapsedPanels(tab);
-    await expectOpened(tab, { name: served.name, cells: 120 });
+    await expectOpened(tab, { name: served.name, cells: SMALL.opened.cells });
     return asked;
   };
   // The page's range cache is still starting, as on a slow machine: nothing answers for the bytes read so far.
@@ -474,9 +485,9 @@ test('a served .rds says on its first open that it was read whole once, and on a
 test('a MatrixMarket folder chosen again on a later visit opens from what the first kept', async ({ page, context, browserName }, testInfo) => {
   await start(page);
   const keeps = await workersKeepFiles(page);
-  const directory = await corpusFolder('mtx/cellranger3', testInfo.outputPath('cellranger3'));
+  const directory = await smallMatrixFolder(testInfo.outputPath('cellranger3'));
   await openZarrFolder(page, browserName, directory);
-  await expectOpened(page, { name: 'cellranger3', cells: 90 });
+  await expectOpened(page, { name: 'cellranger3', cells: 4 });
   await expect.poll(() => conversionPlace(page)).toEqual(keeps ? KEPT_FOR_LATER : IN_MEMORY);
   await expect(page.locator('#dataset-origin')).toHaveText('MatrixMarket folder · this computer');
   const kept = await keptStores(page);
@@ -487,15 +498,15 @@ test('a MatrixMarket folder chosen again on a later visit opens from what the fi
   const later = await context.newPage();
   await start(later);
   await openZarrFolder(later, browserName, directory);
-  await expectOpened(later, { name: 'cellranger3', cells: 90 });
+  await expectOpened(later, { name: 'cellranger3', cells: 4 });
   // Opened from what was kept, or read and converted again.
   await expect.poll(() => conversionPlace(later)).toEqual(keeps ? OPENED_FROM_STORAGE : IN_MEMORY);
   expect(await keptStores(later)).toEqual(kept);
 });
 
 test('an .rds on a host that serves only whole files is said up front, downloaded once, and not downloaded on a later visit', async ({ page, context }) => {
-  const url = `${SAMPLE_ORIGIN}/corpus/whole-only/seurat5_gzip.rds`;
-  const bytes = await corpusFile('rds/seurat5_gzip.rds');
+  const url = `${SAMPLE_ORIGIN}/corpus/whole-only/${SMALL.file}`;
+  const bytes = await corpusFile(SMALL.path);
   const served = { bodies: 0 };
   let release;
   const hold = new Promise(resolve => { release = resolve; });
@@ -517,11 +528,11 @@ test('an .rds on a host that serves only whole files is said up front, downloade
   await page.route(url, wholeOnly({ held: true }));
   await page.goto(`/?${PINNED}data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
   const note = page.locator('.opening-overlay .opening-note');
-  await expect(note).toHaveText(/serves this file only whole \(its host does not serve parts of files\): all 22 KB of it is downloaded once before it opens/);
-  await expect(page.locator('.opening-overlay .opening-step')).toHaveText(/^Downloading the whole file \(22 KB\)/);
+  await expect(note).toHaveText(/serves this file only whole \(its host does not serve parts of files\): all 1\.0 KB of it is downloaded once before it opens/);
+  await expect(page.locator('.opening-overlay .opening-step')).toHaveText(/^Downloading the whole file \(1\.0 KB\)/);
   release();
   await openCollapsedPanels(page);
-  await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
+  await expectOpened(page, SMALL.opened);
   const keeps = await workersKeepFiles(page);
   await expect.poll(() => conversionPlace(page)).toEqual(keeps ? KEPT_FOR_LATER : IN_MEMORY);
   await closePageWithApplicationRetirement(page);
@@ -531,7 +542,7 @@ test('an .rds on a host that serves only whole files is said up front, downloade
   await later.route(url, wholeOnly({ held: false }));
   await later.goto(`/?${PINNED}data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
   await openCollapsedPanels(later);
-  await expectOpened(later, { name: 'Corpus Seurat object', cells: 120 });
+  await expectOpened(later, SMALL.opened);
   if (keeps) {
     await expect.poll(() => conversionPlace(later)).toEqual(OPENED_FROM_STORAGE);
     // The link's check of the file only: its store opens without the file.
@@ -546,15 +557,15 @@ test('an .rds on a host that serves only whole files is said up front, downloade
 test('a second tab opens what the first tab kept while the first still has it open', async ({ page, context }, testInfo) => {
   await start(page);
   const keeps = await workersKeepFiles(page);
-  const seurat = testInfo.outputPath('seurat5_xz.rds');
-  await writeFile(seurat, await corpusFile('rds/seurat5_xz.rds'));
-  await chooseFiles(page.locator('#user-data-file-input'), seurat);
-  await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
+  const object = testInfo.outputPath(SMALL.file);
+  await writeFile(object, await corpusFile(SMALL.path));
+  await chooseFiles(page.locator('#user-data-file-input'), object);
+  await expectOpened(page, SMALL.opened);
   const kept = await keptStores(page);
   const other = await context.newPage();
   await start(other);
-  await chooseFiles(other.locator('#user-data-file-input'), seurat);
-  await expectOpened(other, { name: 'Corpus Seurat object', cells: 120 });
+  await chooseFiles(other.locator('#user-data-file-input'), object);
+  await expectOpened(other, SMALL.opened);
   expect(await keptStores(other)).toEqual(kept);
   if (keeps) {
     await expect.poll(() => conversionPlace(other)).toEqual(OPENED_FROM_STORAGE);

@@ -22,7 +22,13 @@
  * such a feature has, becomes its gene (`PDCD1`, the name written beside it),
  * so that what is run, recorded and exported names the gene; one of several
  * genes stays as it is typed, and is said to be (`common-names-lookup.js`).
+ * Enter on a name typed takes what the list finds best for it (`MS4`: MS4A1),
+ * once every name it could be is read: until then none stands ready for it.
  * The names of a published set are genes', and stay.
+ *
+ * What a person gives is handed on (`onChange`) by those names, once: while
+ * the names it needs are still read it is drawn and waits (`naming`), so that
+ * no run and no record in between is of a name the data do not have.
  *
  * Value: `[{ name, genes }]` (the `gene-sets` option kind of
  * `options/option-schema.js`); genes are kept as typed, matched to the
@@ -47,7 +53,7 @@ import { describeCommonName, isListed, otherNamesOf, rankGenesNamed } from '../.
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { notices } from '../../../../utils/notices.js';
 import { createWindowedListbox } from '../../../ui/components/windowed-listbox.js';
-import { createCommonNamesLookup } from '../../../ui/components/common-names-lookup.js';
+import { UNREAD_NAMES_LINE, createCommonNamesLookup } from '../../../ui/components/common-names-lookup.js';
 import { commonNameNote, commonNameTitle } from '../../../../data/library/common-names.js';
 import { createGeneNamesLookup, describeGeneNamesPlace } from '../../../ui/components/gene-names-offer.js';
 import { parseGeneFile, parseGeneText } from '../../../../data/gene-sets/gene-set-files.js';
@@ -57,7 +63,9 @@ import { libraryValueName } from '../../../../data/library/library-value.js';
 import { createGeneIndex, resolveGenes } from '../../shared/gene-sets.js';
 import { nounOf } from '../../data/named-gene.js';
 import { downloadBlob } from '../../../utils/download.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { focusField, refuseEntry } from '../../../ui/core/focus-field.js';
+import { createPressHold, pressEnded } from '../../../ui/core/press-hold.js';
 import { bindListKeys, focusRowControl, focusedRowControl } from '../../../ui/components/list-keys.js';
 import { createLibrarySetPicker } from './library-set-picker.js';
 
@@ -109,8 +117,9 @@ const copyOf = ({ name, genes, library }) => ({ name: String(name), genes: [...g
  *   the library's collections; without it the library is not offered
  * @param {boolean} [options.single] - One set, not a list of them
  * @param {(value: any) => void} [options.onChange] - The value: the sets, or of one set that set
+ * @param {() => void} [options.onNaming] - What was given waits for names still read (`naming`); `onChange` follows
  * @returns {{ root: HTMLDivElement, getValue: () => any, setValue: (value: any) => void,
- *   refresh: () => void, destroy: () => void }}
+ *   naming: () => Promise<void>|null, handOn: () => void, refresh: () => void, destroy: () => void }}
  */
 export function createGeneSetEditor({
   value: initialValue = [],
@@ -125,6 +134,7 @@ export function createGeneSetEditor({
   getOrganism = null,
   single = false,
   onChange = null,
+  onNaming = null,
 }) {
   if (typeof getGenes !== 'function') throw new TypeError('A gene set editor needs getGenes()');
   if (getMarkerSets !== null && typeof getMarkerSets !== 'function') {
@@ -163,6 +173,7 @@ export function createGeneSetEditor({
   elsewhere.hidden = true;
   const footer = document.createElement('div');
   footer.className = 'gene-set-actions';
+  const whenNotPressed = createPressHold(rowsEl, signal);
   root.append(rowsEl, elsewhere, footer);
   /** The names of any set no gene has, as the rows are drawn. */
   const missingOfAll = new Set();
@@ -200,14 +211,36 @@ export function createGeneSetEditor({
 
   /** The editor's value: the sets, or of a single editor its one set. */
   const valueOf = () => structuredClone(single ? sets[0] : sets);
-  const emit = () => {
+  /** The sets given and not handed on yet, for names still read: `read` settles once they are, `over` settles it. @type {{read: Promise<void>, over: () => void}|null} */
+  let held = null;
+  const release = () => {
+    const was = held;
+    held = null;
+    was?.over();
+  };
+  const handOn = () => {
+    release();
     onChange?.(valueOf());
+  };
+  /** The sets changed: handed on, once the names they were given are those of the data. */
+  const emit = () => {
+    if (toName.size === 0 && lookedUp === 0) {
+      handOn();
+      return;
+    }
+    if (held !== null) return;
+    let over = () => {};
+    const read = new Promise(resolve => { over = () => resolve(undefined); });
+    held = { read, over };
+    onNaming?.();
   };
 
   /** The names a set was given that were taken for a feature's, by that one: for as long as the editor stands. @type {Map<string, string>} */
   const givenAs = new Map();
   /** The sets given names while the features' are read. @type {Set<GeneSet>} */
   const toName = new Set();
+  /** How many looks for what common names mean wait for the names to be read. */
+  let lookedUp = 0;
   let readingFeatures = false;
   let known = { of: /** @type {ReadonlyArray<Object>|null} */ (null), byName: new Map() };
 
@@ -218,12 +251,18 @@ export function createGeneSetEditor({
     return known.byName;
   };
 
+  /**
+   * What `reading` answers, once no press in the rows is under way: names that land draw the rows again, and may make two genes
+   * one, while a gene's × removes by place.
+   */
+  const landed = reading => reading.then(answer => pressEnded(rowsEl).then(() => answer));
+
   /** The sets drawn again with more known of their names; a name being typed is looked for among them too. */
   const drawAgain = changed => {
     render();
     const input = /** @type {HTMLInputElement[]} */ ([...rowsEl.querySelectorAll('.gene-set-input input')]).find(each => each === document.activeElement);
     if (input !== undefined && input.value.length > 0) input.dispatchEvent(new Event('input'));
-    if (changed) emit();
+    if (changed || held !== null) emit();
   };
 
   /** Reads the features' names where they are not, once at a time, and draws the sets again with them; whether they are being read. */
@@ -231,7 +270,7 @@ export function createGeneSetEditor({
     const reading = readingFeatures ? null : features?.read() ?? null;
     if (reading === null) return readingFeatures;
     readingFeatures = true;
-    void reading.then(() => {
+    void landed(reading).then(() => {
       readingFeatures = false;
       if (signal.aborted) return;
       const waiting = [...toName];
@@ -257,6 +296,16 @@ export function createGeneSetEditor({
     return changed;
   };
 
+  /** The names Enter was pressed on in each set while names they could be are read: each is then taken as Enter takes it in the list. @type {Map<GeneSet, Set<string>>} */
+  const enteredIn = new Map();
+
+  /** What a name is looked for among (`utils/gene-lookup.js`), and what is found at a place of it: the name a set holds it by. */
+  const searched = () => {
+    const { names, lowered } = geneIndex();
+    const listed = features?.list() ?? [];
+    return { of: { keys: names, loweredKeys: lowered, features: listed, others }, at: position => (position < names.length ? names[position] : listed[position - names.length].name) };
+  };
+
   /** The names of these sets that a feature has and no gene, as the feature is named; whether any was. */
   const nameFeaturesOf = given => features !== null && renameIn(given, set => {
     const named = features.named(set.genes);
@@ -264,24 +313,42 @@ export function createGeneSetEditor({
     return named;
   });
 
-  /** Those that are a common name of one gene of the data as that gene, now or once the common names are read; whether any was now. */
+  /**
+   * Those that are a common name of one gene of the data as that gene, and those Enter was pressed on as the best match, now or
+   * once the common names are read; whether any was now.
+   */
   const nameGenesOf = given => {
-    if (commonNames === null) return false;
     const rename = names => renameIn(given, set => {
       const own = new Map();
       for (const name of unnamedOf(set)) {
-        const meant = names.called(name);
+        const { of, at } = searched();
+        const { matches, chosen } = enteredIn.get(set)?.has(name) ? rankGenesNamed({ ...of, commonNames: names }, name) : { matches: [], chosen: null };
+        if (chosen !== null) {
+          const { position, called } = matches[chosen];
+          if (called !== null) givenBy.set(at(position), called);
+          own.set(name, at(position));
+          if (commonNames?.ask().unread) notices.info(`${name} was taken as ${at(position)}. ${UNREAD_NAMES_LINE}`, { category: 'calculation' });
+          continue;
+        }
+        const meant = names?.called(name) ?? [];
         if (meant.length === 1 && meant[0].gene !== null) {
           givenBy.set(meant[0].gene, meant[0]);
           own.set(name, meant[0].gene);
         } else if (meant.length > 0) meantBy.set(name, meant);
       }
+      enteredIn.delete(set);
       return own;
     });
+    if (commonNames === null) return rename(null);
     const { names } = commonNames.ask();
     if (names !== null) return rename(names);
-    void commonNames.whenRead().then(read => {
-      if (read !== null && !signal.aborted) drawAgain(rename(read));
+    lookedUp += 1;
+    void landed(commonNames.whenRead()).then(read => {
+      lookedUp -= 1;
+      if (signal.aborted) return;
+      const changed = rename(read);
+      if (read !== null || changed) drawAgain(changed);
+      else if (held !== null) emit();
     });
     return false;
   };
@@ -298,7 +365,10 @@ export function createGeneSetEditor({
   function takeNames(given) {
     const changed = nameFeaturesOf(given);
     const left = given.filter(set => set.library === undefined && unnamedOf(set).length > 0);
-    if (left.length === 0) return changed;
+    if (left.length === 0) {
+      for (const set of given) enteredIn.delete(set);
+      return changed;
+    }
     // What a protein is called is no common name of a gene: those wait until the proteins are known.
     if (readFeatures()) {
       for (const set of left) toName.add(set);
@@ -365,6 +435,10 @@ export function createGeneSetEditor({
     let several = false;
     /** The gene of the set the name typed is of: typed again it adds nothing, least of all a gene named a little like it. @type {string|null} */
     let already = null;
+    /** Whether the name typed may be one still read: Enter takes it as it is, and what it is once they are. */
+    let awaited = false;
+    /** The entry Enter takes with nothing done in the list; -1 for none. */
+    let byDefault = -1;
     const list = createWindowedListbox({
       input,
       listbox,
@@ -400,30 +474,36 @@ export function createGeneSetEditor({
       const query = input.value.trim().toLowerCase();
       several = false;
       already = null;
+      awaited = false;
       if (query.length === 0 || /[\s,;]/.test(input.value.trim())) {
         closeList();
         return;
       }
       const present = new Set(sets[setIndex].genes);
-      const { names, lowered } = geneIndex();
-      const listed = features?.list() ?? [];
-      readFeatures();
-      const searched = { keys: names, loweredKeys: lowered, features: listed, others };
+      const readsFeatures = readFeatures();
+      const { of, at } = searched();
       const typed = input.value.trim();
-      const known = commonNames === null || isListed(searched, typed) ? { names: null, said: null } : commonNames.ask();
-      const ranked = rankGenesNamed({ ...searched, commonNames: known.names }, typed);
+      const itself = isListed(of, typed);
+      const known = commonNames === null || itself ? { names: null, said: null, awaited: false } : commonNames.ask();
+      awaited = !itself && (readsFeatures || known.awaited);
+      const ranked = rankGenesNamed({ ...of, commonNames: known.names }, typed);
       const suggested = ranked.matches.map(({ position, called }) => {
-        if (position < names.length) return { gene: names[position], label: names[position], called };
-        const { name, feature, modality } = listed[position - names.length];
+        if (position < of.keys.length) return { gene: at(position), label: at(position), called };
+        const { name, feature, modality } = of.features[position - of.keys.length];
         return { gene: name, label: `${feature} · ${modality}`, called };
       });
       matches = suggested.filter(({ gene }) => !present.has(gene));
       several = ranked.meant.length > 1;
       const first = ranked.chosen === null ? null : suggested[ranked.chosen];
-      if (first !== null && present.has(first.gene) && (first.called === null ? isListed(searched, typed) : !first.called.begins)) already = first.gene;
-      redrawSuggestions = () => {
-        if (document.activeElement === input) openList();
-      };
+      if (first !== null && present.has(first.gene) && (first.called === null ? itself : !first.called.begins)) already = first.gene;
+      redrawSuggestions = () => list.whenNotPressed(() => {
+        if (document.activeElement !== input) return;
+        // The entry the person has moved to stays the active one, wherever the names put it.
+        const active = list.getActiveIndex();
+        const moved = active >= 0 && active !== byDefault ? matches[active].gene : null;
+        openList();
+        if (moved !== null) list.setActive(matches.findIndex(({ gene }) => gene === moved));
+      });
       if (matches.length === 0) {
         closeList();
         return;
@@ -431,12 +511,15 @@ export function createGeneSetEditor({
       listbox.hidden = false;
       input.setAttribute('aria-expanded', 'true');
       list.reset(matches.length, { note: known.said ?? (already === null ? describeCommonName(input.value.trim(), ranked.meant) : `${already} is in the set.`) });
-      list.setActive(ranked.chosen === null || already !== null ? -1 : 0);
+      byDefault = ranked.chosen === null || already !== null || awaited ? -1 : 0;
+      list.setActive(byDefault);
     };
-    const commitText = text => {
+    /** @param {string} text @param {boolean} [entered] - One name, taken as Enter takes it in the list once it is known what it is */
+    const commitText = (text, entered = false) => {
       const genes = parseGeneText(text);
       input.value = '';
       closeList();
+      if (entered) enteredIn.set(sets[setIndex], new Set([...enteredIn.get(sets[setIndex]) ?? [], ...genes]));
       if (genes.length > 0) addGenes(setIndex, genes);
     };
     /** One of the list, whose name may hold what tells the names of a text apart, with the common name it was found by. */
@@ -467,7 +550,7 @@ export function createGeneSetEditor({
         if (one && isOpen() && active >= 0) commitGene(active);
         else if (one && already !== null) commitText('');
         // Of several genes, one is chosen in the list.
-        else if (!(one && isOpen() && several)) commitText(input.value);
+        else if (!(one && isOpen() && several)) commitText(input.value, one && awaited);
         return;
       }
       if (event.key === 'Backspace' && input.value.length === 0 && sets[setIndex].genes.length > 0) {
@@ -629,7 +712,7 @@ export function createGeneSetEditor({
       if (renamed) set.name = name;
       nameInput.value = set.name;
       if (!renamed) return;
-      if (!none) disclosure.header.querySelector('.disclosure-title').textContent = name;
+      if (!none) writeText(disclosure.header.querySelector('.disclosure-title'), name);
       geneInput.querySelector('input').setAttribute('aria-label', `Add genes to ${name}`);
       if (removeButton !== null) {
         removeButton.title = `Remove ${name}`;
@@ -827,6 +910,7 @@ export function createGeneSetEditor({
     if (!Array.isArray(value)) throw new TypeError('Gene sets must be an array');
     let next = value.map(copyOf);
     if (next.length === 0) next = [{ name: 'Set 1', genes: [] }];
+    release();
     if (sets !== undefined && sameSets(next, sets)) return;
     sets = next;
     openRows = new Set([...(openRows ?? [])].filter(i => i < sets.length));
@@ -840,6 +924,12 @@ export function createGeneSetEditor({
     root,
     getValue: valueOf,
     setValue,
+    /** Settles once what was given is handed on, by the names still read for it; null when nothing waits. */
+    naming: () => held?.read ?? null,
+    /** Hand on what waits as it was given: the editor goes. */
+    handOn() {
+      if (held !== null) handOn();
+    },
     /**
      * Re-match every set when the dataset's genes changed; show "From
      * markers" when a marker result exists. Nothing is rebuilt otherwise, so
@@ -851,7 +941,7 @@ export function createGeneSetEditor({
       index = null;
       commonNames?.forget();
       meantBy.clear();
-      render();
+      whenNotPressed(render);
     },
     destroy() {
       abort.abort();

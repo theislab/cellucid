@@ -60,14 +60,14 @@ other route has a path of its own, so nothing collides with it. The wire between
    code** (8 symbols of Crockford base32, 40 bits, ten minutes) in an `approval:<code>`
    Durable Object and shows the waiting page: who asks (Claude, ChatGPT, or the host that
    vouches for any other app, its own name only quoted), where the answer goes, the code, and
-   **Open Cellucid to approve** (`https://www.cellucid.com/#cellucid_connect=<code>`). The
+   **Open Cellucid to approve** (`https://app.cellucid.com/#cellucid_connect=<code>`). The
    page sets this browser's **approver cookie** (`__Host-cellucid-approver`: `HttpOnly`,
    `Secure`, `SameSite=Strict`, `Path=/`, ten minutes; one kept already is reused), whose
    digest the request keeps.
 3. The Cellucid tab takes the code out of the address before any module runs
    (`connect-fragment.js`), connects to `/tab` (pairing this browser first if needed) and
    **claims** it with `POST /oauth/claim` (`credentials: 'include'`, its tab secret in the
-   body): the browser adds the approver cookie, since www.cellucid.com and mcp.cellucid.com
+   body): the browser adds the approver cookie, since app.cellucid.com and mcp.cellucid.com
    are one site, and the relay shows the tab who asks only when the cookie is the one of
    the browser that shows the page. A code or link someone sent from their own browser
    is refused (`other-browser`): the remote phishing of a device code (RFC 8628 §5.4),
@@ -210,7 +210,7 @@ npx --yes wrangler@4.115.0 secret put ALLOWED_ORIGINS --config wrangler.relay.js
 ```
 
 - `RELAY_SIGNING_KEY`: the line the `node` command printed.
-- `ALLOWED_ORIGINS`: `https://www.cellucid.com`, comma separated, exact origins. A local
+- `ALLOWED_ORIGINS`: `https://app.cellucid.com`, comma separated, exact origins. A local
   development origin (`http://localhost:8000`) may be added for `/tab` and the MCP endpoint,
   but it cannot approve a connection here: the approver cookie travels only within the
   relay's site (`SameSite=Strict`), so local development approves against a local relay on
@@ -258,7 +258,7 @@ npx --yes wrangler@4.115.0 dev --config wrangler.relay.jsonc --host localhost:87
 **Live check** (after a deploy; not in CI, it needs the network): `node scripts/relay-live-check.mjs
 [--relay https://<relay>] [--idle 90] [--port 8000] [--out results.json]` is the MCP client of the deployed
 relay and a Chromium page of this checkout is the person's tab, in the relay's site as a claim
-needs: served as `https://www.cellucid.com` (an allowed origin) for the deployed relay, or on
+needs: served as `https://app.cellucid.com` (an allowed origin) for the deployed relay, or on
 `http://127.0.0.1:<port>` for a local relay (`--relay http://127.0.0.1:8787`, the relay started with
 `--host 127.0.0.1:8787` and `ALLOWED_ORIGINS=http://127.0.0.1:8000`):
 discovery, Dynamic Client Registration, PKCE, the waiting page shown in that browser (its approver

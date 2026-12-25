@@ -100,7 +100,7 @@ test('the privacy pages name the cookies there are, and those of Cellucid\'s ser
   const page = await privacyModel(t);
   if (page === null) return;
   // Google Analytics names its second cookie after the measurement id the public site's page loads its tag with.
-  const [tag] = runAnalyticsBootstrap('https://www.cellucid.com/').scripts;
+  const [tag] = runAnalyticsBootstrap('https://app.cellucid.com/').scripts;
   const measurement = new URL(tag.src).searchParams.get('id').replace(/^G-/, '');
   const policy = parsePage(await read('privacy.html'));
   assert.ok(page.includes(`\`_ga_${measurement}\``));

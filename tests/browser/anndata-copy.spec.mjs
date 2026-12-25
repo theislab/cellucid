@@ -22,7 +22,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { SKIP as PYTHON_SKIP, compareInPython } from '../helpers/anndata-copy-python.mjs';
@@ -85,9 +85,8 @@ async function writeAndCompare(page, name, sourceBase64, cells) {
     const sink = { write: bytes => (writable === null ? held.push(bytes.slice()) : writable.write(bytes)) };
     const picked = Uint8Array.from({ length: cells }, (_, position) => (position % 3 === 0 ? 1 : 0));
     // How far it is: its read activity's (the one channel reads are shown by), of the job that asked.
-    const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
     const reports = [];
-    const stop = getReadActivityLog().subscribe(report => {
+    const stop = window._cellucidReads.subscribe(report => {
       if (report.kind === 'cells' && report.label === 'a copy of the dataset') reports.push(report);
     });
     const started = performance.now();
@@ -168,7 +167,7 @@ async function writeAndCompare(page, name, sourceBase64, cells) {
       streamed: writable !== null,
       size: copyFile.size,
       progressEnds: (() => {
-        getReadActivityLog().flush();
+        window._cellucidReads.flush();
         stop();
         const last = reports.at(-1);
         return last?.status === 'done' && last.owner === 'job-save-copy' && last.progress?.done === last.progress?.total && last.progress.total > 0;
@@ -186,7 +185,7 @@ for (const { id, file: fixture, cells: CELLS } of INPUTS) {
   test(`${id}: a copy written in the browser holds every array of the source, and opens in Cellucid`, async ({ page, browserName }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await openCollapsedPanels(page);
     await chooseFiles(page.locator('#user-data-file-input'), fixture);

@@ -347,7 +347,7 @@ test('the page owns each access; a sign-out reaches every listener by ref', asyn
     stale: [403, 404],
     target: async ({ refresh }) => ({ url: `https://dl.example.org/${refresh ? 'fresh' : 'first'}` }),
   });
-  assert.deepEqual(Object.keys(descriptor).sort(), ['changed', 'limited', 'provider', 'ref', 'signedIn', 'stale', 'unreadable', 'versioned']);
+  assert.deepEqual(Object.keys(descriptor).sort(), ['changed', 'copy', 'limited', 'provider', 'ref', 'signedIn', 'stale', 'unreadable', 'versioned']);
   assert.equal(descriptor.unreadable, null);
   assert.throws(() => registerSourceAccess({ provider: 'gdrive', target: async () => ({ url: 'https://x.test/' }), unreadable: { text: ' ', confirm: async () => true } }),
     { code: 'source-access-unreadable-text' });

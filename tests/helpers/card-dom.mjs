@@ -53,8 +53,11 @@ class CardNode {
     return false;
   }
 
+  /** Taken out, also to be put elsewhere, it takes the focus from what it holds. */
   remove() {
     if (this.parentNode === null) return;
+    const { ownerDocument: dom } = this;
+    if (this instanceof CardElement && dom.activeElement !== dom.body && this.contains(dom.activeElement)) dom.activeElement = dom.body;
     this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1);
     this.parentNode = null;
   }
@@ -208,10 +211,22 @@ export class CardElement extends CardNode {
     return false;
   }
 
+  closest(selector) {
+    for (let each = this; each !== null; each = each.parentElement) if (each.matches(selector)) return each;
+    return null;
+  }
+
+  scrollIntoView() {}
+
   get clientWidth() { return this.ownerDocument.room; }
   get scrollWidth() { return Math.min(this.textContent.length, Number.MAX_SAFE_INTEGER); }
 
-  addEventListener(type, listener) { this.#listeners.set(type, [...this.#listeners.get(type) ?? [], listener]); }
+  /** As the platform has it, the `signal` holds what listens by it until it ends, an element taken away as well. */
+  addEventListener(type, listener, { signal = null } = {}) {
+    if (signal?.aborted) return;
+    this.#listeners.set(type, [...this.#listeners.get(type) ?? [], listener]);
+    signal?.addEventListener('abort', () => this.removeEventListener(type, listener), { once: true });
+  }
   removeEventListener(type, listener) { this.#listeners.set(type, (this.#listeners.get(type) ?? []).filter(each => each !== listener)); }
   setCustomValidity(reason) { this.validationMessage = reason; }
   /** The keyboard's focus, or with `focusVisible: false` the one a press of the pointer leaves on a button. */
@@ -225,16 +240,21 @@ export class CardElement extends CardNode {
   }
   blur() { this.ownerDocument.activeElement = this.ownerDocument.body; }
 
-  /** A person's click. */
+  /** A person's click, told to it and then to each element it is in. */
   click() {
-    if (this.disabled) return;
-    for (const listener of this.#listeners.get('click') ?? []) listener({ type: 'click', target: this, currentTarget: this });
+    if (!this.disabled) this.#tell('click');
   }
 
-  /** A person's change of a control: what it holds then (`{checked}`, `{valueAsNumber}` …), and the event it says so by. */
+  #tell(type) {
+    for (let each = this; each !== null; each = each.parentElement) {
+      for (const listener of each.#listeners.get(type) ?? []) listener({ type, target: this, currentTarget: each });
+    }
+  }
+
+  /** A person's change of a control: what it holds then (`{checked}`, `{valueAsNumber}` …), and the event it says so by, told as a click is. */
   change(holds) {
     Object.assign(this, holds);
-    for (const listener of this.#listeners.get('change') ?? []) listener({ type: 'change', target: this, currentTarget: this });
+    this.#tell('change');
   }
 
   /** Its box: a card document lays nothing out, so every box is empty, at the top left. */

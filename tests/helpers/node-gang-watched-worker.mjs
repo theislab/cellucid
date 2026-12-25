@@ -37,12 +37,27 @@ const load = async id => programOf(programs, id);
 
 const passes = memberPasses();
 
+/** Whether one of `calls` is Node's own code. */
+const isNodeAmong = (error, calls) => calls.some(call => call.getFileName()?.startsWith('node:internal') === true);
+
+/**
+ * Whether Node's own code is among the last ten calls: then it made the array for itself as it loaded one of its modules
+ * lazily, or a member made it as a message arrived (its copy of a call's answer, `member.js` `takeDown`). Asked of the
+ * calls themselves, for every array a member makes: the text of a stack works out each call's line first.
+ */
+function calledByNode() {
+  const was = Error.prepareStackTrace;
+  Error.prepareStackTrace = isNodeAmong;
+  const { stack } = new Error();
+  Error.prepareStackTrace = was;
+  return stack;
+}
+
 /** The buffers made while a run of this worker goes on, and those of them it posted. @type {{made: Array<ArrayBufferLike>, sent: Set<ArrayBufferLike>}|null} */
 let watched = null;
 watchArrays((kind, made) => {
   if (watched === null) return;
-  // What Node makes for itself as it loads its own modules lazily is no member's.
-  if (new Error().stack?.includes('node:internal') === true) return;
+  if (calledByNode()) return;
   // A typed array's buffer is made with it (a small one's when it is first asked for).
   watched.made.push(ArrayBuffer.isView(made) ? made.buffer : /** @type {ArrayBufferLike} */ (made));
 });

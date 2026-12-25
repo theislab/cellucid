@@ -18,7 +18,8 @@
 import { expect, test } from './helpers/test.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -91,8 +92,9 @@ test('the density ink draws the same bytes each time, by colours, by values and 
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await waitForPageAtRest(page);
   await page.evaluate(() => {
     const viewer = window._cellucidViewer;
     viewer.setPointSize(4);
@@ -133,6 +135,8 @@ test('the density ink draws the same bytes each time, by colours, by values and 
   const before = await page.evaluate(() => window._cellucidViewer.getSnapshotViews().length);
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(before + 1);
+  // The view is there before the action that keeps it has given it its colors.
+  await whenActionsDone(page);
   await page.evaluate(() => window._cellucidViewer.setViewLayout('grid', 'live'));
   const kept = await page.evaluate(() => {
     const viewer = window._cellucidViewer;
@@ -172,8 +176,9 @@ test('a person chooses density ink, sets its strength and mix, and a session and
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await waitForPageAtRest(page);
   await page.evaluate(() => {
     const viewer = window._cellucidViewer;
     viewer.setPointSize(4);
@@ -203,7 +208,7 @@ test('a person chooses density ink, sets its strength and mix, and a session and
   await strength.focus();
   for (let step = 0; step < 25; step++) await page.keyboard.press('ArrowRight');
   await expect(shown).toHaveText('2.00×');
-  expect(await inkSettings(page)).toEqual({ strength: 2, mix: 'values' });
+  await expect.poll(() => inkSettings(page)).toEqual({ strength: 2, mix: 'values' });
   expect(await captureTwice(page, 'walkStrong')).toBeNull();
   expect((await compareCaptures(page, ['walkTypical', 0], ['walkStrong', 0])).mismatched, 'the strength moves the ink').toBeGreaterThan(0);
 
@@ -213,7 +218,7 @@ test('a person chooses density ink, sets its strength and mix, and a session and
   await expect(mix).toHaveValue('values');
   expect(await captureTwice(page, 'walkValues')).toBeNull();
   await mix.selectOption('colors');
-  expect(await inkSettings(page)).toEqual({ strength: 2, mix: 'colors' });
+  await expect.poll(() => inkSettings(page)).toEqual({ strength: 2, mix: 'colors' });
   expect(await captureTwice(page, 'walkColours')).toBeNull();
   expect((await compareCaptures(page, ['walkValues', 0], ['walkColours', 0])).mismatched, 'the mix moves the ink').toBeGreaterThan(0);
 
@@ -225,14 +230,14 @@ test('a person chooses density ink, sets its strength and mix, and a session and
   await expect(shown).toHaveText('0.25×');
   await quality.selectOption('full');
   await expect(inkRows).toBeHidden();
-  expect(await inkSettings(page)).toEqual({ strength: 0.25, mix: 'values' });
+  await expect.poll(() => inkSettings(page)).toEqual({ strength: 0.25, mix: 'values' });
   await loadSession(page, sessionPath);
   await expect(quality).toHaveValue('ink');
   await expect(inkRows).toBeVisible();
   await expect(shown).toHaveText('2.00×');
   await expect(mixRow).toBeVisible();
   await expect(mix).toHaveValue('colors');
-  expect(await inkSettings(page)).toEqual({ strength: 2, mix: 'colors' });
+  await expect.poll(() => inkSettings(page)).toEqual({ strength: 2, mix: 'colors' });
 
   // An agent reaches both through the settings, and reads what they show.
   const listed = await dispatch(page, 'settings.list', {});
@@ -243,7 +248,7 @@ test('a person chooses density ink, sets its strength and mix, and a session and
   await expect(shown).toHaveText('0.50×');
   await dispatch(page, 'setting.set', { setting: 'hp-ink-mix', value: 'values' });
   await expect(mix).toHaveValue('values');
-  expect(await inkSettings(page)).toEqual({ strength: 0.5, mix: 'values' });
+  await expect.poll(() => inkSettings(page)).toEqual({ strength: 0.5, mix: 'values' });
 
   // Back to a categorical field: the mix goes, the strength stays.
   await dispatch(page, 'color.by', { field: CELL_TYPE });

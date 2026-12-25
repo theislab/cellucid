@@ -345,7 +345,7 @@ const ANNDATA_NATIVE_FORMATS = new Set(['h5ad', 'zarr', 'h5mu', 'mudata-zarr', '
  */
 export function explainFormatError(error, format) {
   const known = format !== null && isInputFormatId(format) ? inputFormat(format) : null;
-  const writeAgain = known?.writeAgain ?? 'Write it again with anndata, or serve it with cellucid serve, then open the new file.';
+  const writeAgain = known?.writeAgain ?? 'Write it again with anndata, or serve it with "cellucid serve", then open the new file.';
   if (error instanceof LayoutRefusal) {
     // A recognized file Cellucid does not show; its message says what to do.
     return explained('file-layout-refused', error.message, error, { reason: error.reason });
@@ -540,7 +540,7 @@ async function decompressedCopyOf(file, { environment, signal }) {
   const identity = { kind: 'file', name: file.name ?? '', size: file.size, lastModified: Number.isFinite(file.lastModified) ? file.lastModified : null };
   const copyOf = kept => ({ name: file.name ?? '', size: kept.file.size, identity, downloaded: kept.file, downloadedChecks: kept.checks });
   const found = await findKeptDownload(identity, file.name ?? '', environment);
-  if (found !== null) return copyOf(found);
+  if (found) return copyOf(found);
   const { pieces } = await decompressed(blobPieces(file, signal), { signal, bytes: file.size });
   return copyOf(await keepDownload(identity, pieces, { name: file.name ?? '', environment }));
 }

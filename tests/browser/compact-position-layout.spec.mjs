@@ -10,7 +10,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { showMap } from './helpers/shown-map.mjs';
@@ -264,7 +264,7 @@ test('1D, 2D and 3D views each keep their own layout through switching, kept vie
     `/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Compact layout fixture',

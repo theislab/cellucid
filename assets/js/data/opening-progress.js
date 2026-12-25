@@ -48,7 +48,6 @@ import { realmHosts } from '../formats/io/hosts.js';
 import { formatBytes, formatDuration, formatRemaining } from '../utils/format-units.js';
 import { createDeadline } from '../utils/deadline.js';
 import { awaitPerson, onWaitingOnPerson } from '../utils/person-wait.js';
-import { afterWelcome } from '../utils/startup-sequence.js';
 import { STARTUP_STEP_DEADLINE_MS, onStartupStepDeadline } from '../utils/startup-step-deadline.js';
 import { isCancellation, cancelled, onAbort } from '../utils/abort.js';
 import { lowerFirst } from '../utils/text-case.js';
@@ -462,9 +461,8 @@ export class OpeningProgress {
       // opening waits for the person to say what to open of it, shown with
       // its options; Cancel stops it as any opening. A wait on the person
       // (`utils/person-wait.js`: the dispatch's whose action opens it, where
-      // one claims it), asked once the welcome is closed: nothing is put on
-      // top of it (`utils/startup-sequence.js`).
-      choose: ({ question, options, amount = null, preferred = null, facts = [] }) => awaitPerson(afterWelcome().then(() => new Promise((resolve, reject) => {
+      // one claims it).
+      choose: ({ question, options, amount = null, preferred = null, facts = [] }) => awaitPerson(new Promise((resolve, reject) => {
         if (opening.state !== 'running') {
           reject(openingCancelledError(holder.title));
           return;
@@ -480,7 +478,7 @@ export class OpeningProgress {
           resolve(answer);
         };
         this._publish();
-      }))),
+      })),
       get cancelled() {
         return opening.state === 'cancelled';
       },

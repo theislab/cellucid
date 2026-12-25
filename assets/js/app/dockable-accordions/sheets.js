@@ -8,12 +8,15 @@
  * a bottom sheet instead:
  *
  * - full width, at one of three heights — 40%, 75% or all of the screen —
- *   chosen by dragging, tapping or arrowing its 24 px grip; while the
- *   panel's bar shows, the sheet stands on it, no taller than the screen
- *   above it, so the way back to the panel is never covered;
+ *   chosen by dragging, tapping or arrowing its 24 px grip; the strip at the
+ *   top of the screen stays free, where the open panel is closed and the line
+ *   for the notices stands, and while the panel's bar shows, the sheet stands
+ *   on it, so the way to and from the panel is never covered;
  * - a tap on its header collapses it to the header, as anywhere else;
  * - one sheet shows at a time: the frontmost window. When there are several,
  *   a tab strip above the sheet names them all and brings one to the front.
+ *   The floating root names the one that shows (`data-sheet`), so the notices
+ *   stand beside it (`ui/components/phone-fill.js`).
  *
  * The layout follows the viewport live: whether it is a phone's is asked
  * whenever the sheets are laid out, and a change of it lays them out again
@@ -49,14 +52,25 @@ function titleOf(details) {
   return text.length > 0 ? text : 'Window';
 }
 
-function nearestSnap(fraction) {
-  let best = 0;
-  for (let index = 1; index < SNAP_FRACTIONS.length; index += 1) {
-    if (Math.abs(SNAP_FRACTIONS[index] - fraction) < Math.abs(SNAP_FRACTIONS[best] - fraction)) {
-      best = index;
-    }
-  }
-  return best;
+/**
+ * How high a sheet stands at each of its heights, in px: that share of the
+ * screen, or all its style leaves it (`--sheet-area`).
+ */
+function snapHeights(frame) {
+  const area = Number.parseFloat(getComputedStyle(frame).maxHeight);
+  return SNAP_FRACTIONS.map(fraction => Math.min(fraction * window.innerHeight, area));
+}
+
+function nearestSnap(frame, height) {
+  const away = snapHeights(frame).map(each => Math.abs(each - height));
+  return away.indexOf(Math.min(...away));
+}
+
+/** The height after `index`, round to the smallest: the next that stands higher or lower (on a low screen 75% is all of it). */
+function snapAfter(frame, index) {
+  const heights = snapHeights(frame);
+  const order = heights.map((_, step) => (index + step + 1) % heights.length);
+  return order.find(each => Math.abs(heights[each] - heights[index]) >= 1) ?? index;
 }
 
 /**
@@ -80,8 +94,7 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
     const frame = panelFrame(details);
     if (frame === null) return;
     const percent = Math.round(SNAP_FRACTIONS[clamped] * 100);
-    // A share of the screen; standing on the panel's bar while it shows,
-    // the sheet is no taller than the screen above it (_analysis-windows.css).
+    // A share of the screen, or all its style leaves it (`--sheet-area`, _analysis-windows.css).
     StyleManager.setVariable(frame, '--sheet-height', `${percent}dvh`);
     const grip = frame.querySelector(':scope > .floating-sheet-grip');
     if (grip !== null) {
@@ -154,6 +167,8 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
       frame.classList.toggle('sheet-active', frame === front?.frame);
       frame.classList.toggle('has-sheet-tabs', frame === front?.frame && frames.length > 1);
     }
+    if (front === null) delete floatingRoot.dataset.sheet;
+    else floatingRoot.dataset.sheet = front.frame.dataset.sheetId;
     if (front === null || frames.length < 2) {
       tabs?.remove();
       return;
@@ -226,8 +241,18 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
         details.open = true;
         setSnap(details, next);
       }, { signal });
+      // A tap steps to the next height, round to the smallest. It steps by its click, the last event of a press: a
+      // sheet that moves before it lets the click of a finger fall on what is under it then, its own header (which
+      // collapses it) or a control of the panel.
+      let dragged = false;
+      grip.addEventListener('click', () => {
+        if (dragged) return;
+        details.open = true;
+        setSnap(details, snapAfter(frame, snapOf(details)));
+      }, { signal });
       grip.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
+        dragged = false;
         // The press keeps its default, which focuses the grip (a separator
         // keys move too), as a window's resize handle does.
         const pointerId = event.pointerId;
@@ -253,14 +278,9 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
           grip.removeEventListener('pointercancel', onUp);
           releasePointer(grip, pointerId);
           frame.classList.remove('resizing');
-          if (travelled < TAP_TRAVEL_PX) {
-            // A tap steps to the next height, round to the smallest.
-            details.open = true;
-            setSnap(details, (snapOf(details) + 1) % SNAP_FRACTIONS.length);
-            return;
-          }
-          const fraction = (foot - up.clientY) / window.innerHeight;
-          setSnap(details, nearestSnap(fraction));
+          if (travelled < TAP_TRAVEL_PX) return;
+          dragged = true;
+          setSnap(details, nearestSnap(frame, foot - up.clientY));
         };
         grip.addEventListener('pointermove', onMove, { signal });
         grip.addEventListener('pointerup', onUp, { signal });

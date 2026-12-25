@@ -29,7 +29,7 @@ exported <- if ("--export" %in% args) args[match("--export", args) + 1:2] else N
 unknown <- setdiff(args, c("--check", "--export", exported))
 if (length(unknown) > 0L || anyNA(exported)) stop("It takes --check, or --export and the RNA and the hashtag file of GSE108313.", call. = FALSE)
 here <- normalizePath(".")
-if (!file.exists(file.path(here, "scripts", "generate-hashtags-reference.R"))) stop("Run from the cellucid repository's root.")
+if (!file.exists(file.path(here, "scripts", "generate-hashtags-reference.R"))) stop("Run from the root of Cellucid's web repository.")
 source(file.path(here, "scripts", "lib", "reference-platform.R"))
 reference_platform_hold("generate-hashtags-reference.R")
 folder <- file.path(here, "tests", "fixtures", "compute", "hashtags-reference")

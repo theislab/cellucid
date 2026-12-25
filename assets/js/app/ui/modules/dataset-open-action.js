@@ -190,7 +190,7 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = r
     code: 'dataset-file-person-only', type,
   });
 
-  /** What `question` answers of a file this browser keeps; refused where its storage gives no answer in time. */
+  /** What `question` answers of a file this browser keeps; refused (`dataset-file-unread`) where its storage gives no answer in time. */
   async function keptFileOf(question, type) {
     try {
       return await question();
@@ -203,11 +203,18 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = r
   /**
    * Why a file or folder of the person's computer (a dataset of My datasets)
    * cannot be opened for an agent now, or null: the browser no longer holds
-   * it, or lets only the person open it again.
+   * it, lets only the person open it again, or has no answer from its storage
+   * (`dataset-file-unread`).
    */
   async function localFileRefusal(entry, type) {
     if (entry.source.kind !== 'file') return null;
-    const kept = await keptFileOf(() => datasetControls.keptLocalFile(entry.source.dataset), type);
+    let kept;
+    try {
+      kept = await keptFileOf(() => datasetControls.keptLocalFile(entry.source.dataset), type);
+    } catch (error) {
+      if (error instanceof ActionRefused) return error;
+      throw error;
+    }
     if (kept === null) return noLongerHeld(entry, type);
     return kept.granted ? null : onlyThePerson(entry, type);
   }
@@ -333,13 +340,13 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = r
  *   listMine?: () => Promise<object[]>,
  *   listSaved?: () => Promise<Array<{dataset: {ids: string[]}, current?: boolean, bytes: number}>>,
  *   listOfShown?: () => Promise<Array<{current?: boolean}>>,
- *   listKept?: () => Promise<Array<{name: string|null, host: string|null, bytes: number, kind: string}>>,
+ *   listKept?: () => Promise<Array<{name: string|null, host: string|null, bytes: number, kind: string}>|null>,
  *   opening?: ReturnType<typeof getOpeningProgress>,
  *   savedHistories?: () => import('../../history/current.js').SavedHistories|null,
  *   openSessionAddress?: ReturnType<typeof import('./session-controls.js').initSessionControls>['openSessionAddress']|null,
  * }} options - `listMine`, `listSaved`: reject while the browser's storage gives no answer (`STORAGE_SILENT`), so that
  *   an agent is refused with that, never told that there are none; `listOfShown`: those of the dataset shown; `listKept`: what the Stored machinery keeps (`listKeptStores`), whose part of each
- *   dataset My datasets' facts name (`keptOf`); `savedHistories`: this browser's saved states
+ *   dataset My datasets' facts name (`keptOf`), null while the storage gives no answer; `savedHistories`: this browser's saved states
  *   (`history.saved.open` opens one as the Session's Open… does);
  *   `openSessionAddress`: opens the session file at an address (`session.open`); null: this page opens none
  * @returns {() => void} removes the four implementations and the download gate
@@ -350,7 +357,7 @@ export function installDatasetOpenActions({
   // The State section's list marks the history shown now (`current`): not a state kept from before.
   listSaved = () => getSavedHistories()?.list({ pressed: true }) ?? readSavedStates(undefined, { pressed: true }),
   listOfShown = () => getSavedHistories()?.ofShown() ?? Promise.resolve([]),
-  listKept = () => askStorage(globalThis, listKeptStores, []).catch(() => []),
+  listKept = () => askStorage(globalThis, listKeptStores, null).catch(() => []),
   opening = getOpeningProgress(),
   savedHistories = () => getSavedHistories(),
   openSessionAddress = null,
@@ -409,22 +416,33 @@ export function installDatasetOpenActions({
     return { sourceType, metadata };
   }
 
-  /** Whether the browser lets this page read a dataset again without the person's click, from one of the places it opens from. */
+  /** Whether a refused place of a dataset may open once this browser's storage answers. */
+  const unread = why => why.code === 'dataset-file-unread';
+
+  /**
+   * Whether an agent can open a dataset from one of the places it opens from, as `wayForAgent` finds one: a file is
+   * read again without the person's click where the browser lets the page. Null while the storage gives no answer of
+   * a file and no other place can be opened.
+   */
   async function agentCanOpen({ ways }) {
     if (ways.some(way => way.source.kind !== 'file')) return true;
-    const kept = await Promise.all(ways.map(way => datasetControls.keptLocalFile(way.source.dataset).catch(() => null)));
-    return kept.some(file => file !== null && file.granted === true);
+    const refusals = await Promise.all(ways.map(way => naming.localFileRefusal(way, 'datasets.list').catch(error => error)));
+    if (refusals.includes(null)) return true;
+    return refusals.some(unread) ? null : false;
   }
 
-  /** The first place an agent can open `entry` from; refused, as the place last opened is, where there is none. */
+  /**
+   * The first place an agent can open `entry` from; where there is none, refused as a place the storage gives no
+   * answer of is (it may open in a moment), else as the place last opened.
+   */
   async function wayForAgent(entry) {
-    let refusal = null;
+    const refusals = [];
     for (const way of entry.ways) {
       const why = await naming.localFileRefusal(way, 'dataset.open');
       if (why === null) return way;
-      refusal ??= why;
+      refusals.push(why);
     }
-    throw refusal;
+    throw refusals.find(unread) ?? refusals[0];
   }
 
   /** The saved states: none where the browser refuses them (a private window), its silence passed on. */
@@ -455,7 +473,7 @@ export function installDatasetOpenActions({
           saved_states: states.filter(each => each.current !== true).length,
           size: entry.storage?.bytes ?? null,
           saved_states_bytes: states.reduce((sum, each) => sum + each.bytes, 0),
-          kept_bytes: keptOf(entry, kept)?.bytes ?? 0,
+          kept_bytes: kept === null ? null : keptOf(entry, kept)?.bytes ?? 0,
           agent_can_open: await agentCanOpen(entry),
         };
       })),
@@ -465,8 +483,9 @@ export function installDatasetOpenActions({
   /** The dataset open now, as `dataset.open` answers. */
   async function outcomeOf(kind, alreadyOpen) {
     const shown = openNow();
-    // The dataset is open, whatever the storage says of its histories.
-    const saved = (await listOfShown().catch(() => [])).filter(each => each.current !== true);
+    // The dataset is open, whatever the storage says of its histories: null where it gives no answer.
+    const saved = await listOfShown().then(states => states.filter(each => each.current !== true).length)
+      .catch(error => (error?.code === STORAGE_SILENT ? null : 0));
     const cells = Number.isSafeInteger(state.pointCount) ? state.pointCount : 0;
     return {
       name: shown?.metadata.name ?? '',
@@ -477,7 +496,7 @@ export function installDatasetOpenActions({
       // The dataset's cells, whatever share is open (its metadata counts the cells open).
       total_cells: state.cellIdentity?.nOriginal ?? cells,
       genes: shown?.metadata.stats?.n_genes ?? null,
-      saved_states: saved.length,
+      saved_states: saved,
       already_open: alreadyOpen,
     };
   }

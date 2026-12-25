@@ -21,12 +21,14 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openPhoneSheet, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { showLayout, showMap } from './helpers/shown-map.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -51,7 +53,7 @@ function collectBrowserErrors(page) {
 
 async function openRepresentations(page) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), REPRESENTATIONS_H5AD);
@@ -89,10 +91,15 @@ async function keepView(page, count) {
   await expect(page.locator('.split-badge')).toHaveCount(count);
 }
 
-/** Select row `index` (1-based) and show `layoutKey` in it by the line Map. */
-async function showInRow(page, index, layoutKey) {
+/** Select row `index` (1-based), and wait until its view is the one the settings drive. */
+async function selectRow(page, index) {
   await page.locator('.split-badge').nth(index - 1).locator('.split-badge-select').click();
   await expect(page.locator('#map-title')).toHaveText(`View ${index} map`);
+}
+
+/** Select row `index` (1-based) and show `layoutKey` in it by the line Map. */
+async function showInRow(page, index, layoutKey) {
+  await selectRow(page, index);
   await showLayout(page, layoutKey);
   const viewId = await page.evaluate(() => window._cellucidState.getActiveViewId());
   await expect.poll(() => shows(page, viewId)).toBe(layoutKey);
@@ -157,12 +164,12 @@ test('views of several representations: a 3D view orbits beside a 2D view, camer
     const [live, second] = await viewIds(page);
     await expect(page.locator('#camera-lock-btn')).toBeEnabled();
     await expect(page.locator('#camera-lock-btn')).toHaveAttribute('aria-pressed', 'true');
-    expect(await page.evaluate(() => window._cellucidViewer.getCameraLinkGroups())).toEqual([[live, second]]);
+    await expect.poll(() => page.evaluate(() => window._cellucidViewer.getCameraLinkGroups())).toEqual([[live, second]]);
     await expect(page.locator('.split-badge').nth(0).locator('.split-badge-link')).toHaveText('linked');
     await expect(page.locator('.split-badge').nth(2).locator('.split-badge-link')).toHaveCount(0);
 
     // Turning the focused (live) camera moves its linked twin, not the PHATE view.
-    await page.locator('.split-badge').nth(0).locator('.split-badge-select').click();
+    await selectRow(page, 1);
     const before = await page.evaluate(id => window._cellucidViewer.getViewCameraState(id), third);
     await page.evaluate(() => {
       const viewer = window._cellucidViewer;
@@ -226,6 +233,8 @@ test('four views of four representations pick, highlight, build LOD, label, expo
   await showInRow(page, 2, keys.phate);
   await showInRow(page, 3, keys.umap2d);
   await showInRow(page, 4, keys.tsne);
+  // A view names its new embedding before the switch has given it its mode and its labels' places.
+  await whenActionsDone(page);
   const ids = await viewIds(page);
   expect(await Promise.all(ids.map(id => shows(page, id)))).toEqual([keys.umap3d, keys.phate, keys.umap2d, keys.tsne]);
   expect(await Promise.all(ids.map(id => modeOf(page, id)))).toEqual(['orbit', 'orbit', 'planar', 'planar']);
@@ -290,7 +299,7 @@ test('four views of four representations pick, highlight, build LOD, label, expo
     () => window._cellucidState.highlightArray.reduce((count, value) => count + (value > 0 ? 1 : 0), 0)
   )).toBe(4000);
   for (const index of [1, 2, 3, 0]) {
-    await page.locator('.split-badge').nth(index).locator('.split-badge-select').click();
+    await selectRow(page, index + 1);
     expect(await page.evaluate(
       () => window._cellucidState.getTotalHighlightedCellCount()
     )).toBe(4000);
@@ -341,16 +350,19 @@ test('four views of four representations pick, highlight, build LOD, label, expo
   await expect.poll(() => page.evaluate(() => [...window._cellucidState.viewContexts.keys()].map(
     id => window._cellucidState.getViewLayoutKey(id)
   ))).toEqual(saved.map(view => view.layout));
-  const restored = await page.evaluate(() => [...window._cellucidState.viewContexts.keys()].map(id => ({
-    layout: window._cellucidState.getViewLayoutKey(id),
-    mode: window._cellucidViewer.getViewNavigationMode(id),
-    theta: window._cellucidViewer.getViewCameraState(id).orbit.theta,
-  })));
-  for (let index = 0; index < saved.length; index++) {
-    expect(restored[index].layout).toBe(saved[index].layout);
-    expect(restored[index].mode).toBe(saved[index].mode);
-    expect(restored[index].theta).toBeCloseTo(saved[index].theta, 6);
-  }
+  // The views have their embeddings before the session has given them their modes and cameras.
+  await expect(async () => {
+    const restored = await page.evaluate(() => [...window._cellucidState.viewContexts.keys()].map(id => ({
+      layout: window._cellucidState.getViewLayoutKey(id),
+      mode: window._cellucidViewer.getViewNavigationMode(id),
+      theta: window._cellucidViewer.getViewCameraState(id).orbit.theta,
+    })));
+    for (let index = 0; index < saved.length; index++) {
+      expect(restored[index].layout).toBe(saved[index].layout);
+      expect(restored[index].mode).toBe(saved[index].mode);
+      expect(restored[index].theta).toBeCloseTo(saved[index].theta, 6);
+    }
+  }).toPass({ timeout: testInfo.config.metadata.expectTimeoutMs });
   expect(errors).toEqual([]);
 });
 
@@ -394,10 +406,11 @@ test('a number key pressed while a switch is under way is not dropped, and the c
     await page.keyboard.press('1');
     await expect(page.locator('#notification-center .notification').filter({ hasText: 'No 1D embedding is on' })).toHaveCount(1);
     expect(await shows(page, 'live')).toBe(umap2d);
-    // A key of another dimension: done once the switch has ended.
+    // A key of another dimension: done once the switch has ended. Its notice takes the place of the switch's at once,
+    // so that the switch said its own, once, is read from the record of what the page said, not from the screen.
     await page.keyboard.press('3');
     await page.evaluate(() => window.__heldSwitch.release());
-    await expect(page.locator('#notification-center .notification').filter({ hasText: '2D · t-SNE (2 of 2)' })).toHaveCount(1);
+    await expect.poll(async () => (await notificationsShown(page)).filter(({ states }) => states.some(({ text }) => text.includes('2D · t-SNE (2 of 2)'))).length).toBe(1);
     await expect.poll(() => page.evaluate(() => window._cellucidState.getDimensionLevel())).toBe(3);
   });
 

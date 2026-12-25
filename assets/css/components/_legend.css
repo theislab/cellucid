@@ -184,8 +184,9 @@
   margin-top: 0;
 }
 
+/* A line of its own, less its indent (.ml-4). */
 #centroid-controls > #label-size-block {
-  flex: 1 0 100%;
+  flex: 1 0 calc(100% - var(--space-4));
 }
 
 /* The categorical legend's palette and order side by side, each menu under its name. */

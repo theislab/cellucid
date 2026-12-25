@@ -27,8 +27,6 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import v8 from 'node:v8';
-import vm from 'node:vm';
 
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
 import { transcodeOnce } from '../assets/js/data/anndata/transcode/session.js';
@@ -43,6 +41,7 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { ANSWER_WITHIN_MS } from '../assets/js/utils/indexed-db-open.js';
+import { collected } from './helpers/collect-garbage.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import { until } from './helpers/until.mjs';
 import { onTimers } from './helpers/virtual-time.mjs';
@@ -100,38 +99,28 @@ test('one pass writes one kept directory whose store reads as the store kept in 
   assert.deepEqual(await allKeys(kept.store), await allKeys(memory.store));
 });
 
-// A full collection on demand, from a turn of its own: nothing of the code under way is on the stack.
-v8.setFlagsFromString('--expose-gc');
-const collectGarbage = vm.runInNewContext('gc');
-const collected = async () => {
-  await new Promise(resolve => { setImmediate(resolve); });
-  collectGarbage();
-};
-
 test('a file is held until its opening is answered: a pass, a journal, a download, a gene index', async t => {
   const disk = opfsOnDisk({ meanwhile: collected });
   t.after(disk.cleanup);
   const { environment } = disk;
-  /** What `asked` answers; lost, a word of it (an answer that never comes ends no test by itself). */
-  const answerOf = asked => Promise.race([asked, new Promise((_, reject) => { setTimeout(reject, 20_000, new Error('The storage was asked and its answer was lost.')).unref(); })]);
   const file = await fileOf('seurat5_gzip.rds');
   const { byteReaderOf } = counted();
-  const kept = await answerOf(TRANSCODERS.rds.transcode({ file }, { byteReaderOf, environment }));
+  const kept = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf, environment });
   const memory = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf, memory: true });
   assert.deepEqual(await allKeys(kept.store), await allKeys(memory.store));
   // A large vector goes to a file of its own as it streams.
-  const space = await answerOf(openTranscodeSpace({ kind: 'file', name: 'large' }, { environment }));
+  const space = await openTranscodeSpace({ kind: 'file', name: 'large' }, { environment });
   for (let at = 0; at < 3; at++) {
-    const writer = await answerOf(space.sink.open(4));
+    const writer = await space.sink.open(4);
     writer.write(Uint8Array.of(1, 2, 3, 4));
     assert.equal(writer.close().byteLength, 4);
   }
   await space.discard();
-  const journal = await answerOf(openKeptJournal({ parts: { kind: 'remote', key: 'url:a' }, size: 10 }, { environment, tab: 'tab', manifest: { kind: 'parts', size: 10 } }));
+  const journal = await openKeptJournal({ parts: { kind: 'remote', key: 'url:a' }, size: 10 }, { environment, tab: 'tab', manifest: { kind: 'parts', size: 10 } });
   await journal.discard();
-  const download = await answerOf(keepDownload({ kind: 'remote', key: 'url:b' }, (async function* pieces() { yield Uint8Array.of(5, 6); })(), { name: 'b.h5ad', url: 'https://host.test/b.h5ad', size: 2, environment }));
+  const download = await keepDownload({ kind: 'remote', key: 'url:b' }, (async function* pieces() { yield Uint8Array.of(5, 6); })(), { name: 'b.h5ad', url: 'https://host.test/b.h5ad', size: 2, environment });
   assert.deepEqual([...new Uint8Array(await download.file.arrayBuffer())], [5, 6]);
-  const index = await answerOf(openIndexFiles(['i.bin', 'v.bin'], environment));
+  const index = await openIndexFiles(['i.bin', 'v.bin'], environment);
   index['i.bin'].close();
   index['v.bin'].close();
   await index.release();

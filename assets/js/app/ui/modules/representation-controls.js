@@ -46,6 +46,7 @@ import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { ofViewInFocus, resolveViewName, viewLabelOf, viewNameOf, withViewLabel } from '../../actions/targets/views.js';
 import { throwIfAborted } from '../../../utils/abort.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { mapsInTwoDimensions, representationOptionText } from '../../../data/representation-names.js';
 import { openMapMaker, showStoredMap } from './no-map-offers.js';
 
@@ -149,7 +150,7 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
   }
   const { line, label, dimensionGroup, dimensions, select, none, offers, make, after } = dom;
   const showButton = dom.showStored;
-  make.textContent = MAKE_ONE;
+  writeText(make, MAKE_ONE);
   const ownerDocument = select.ownerDocument;
   const lifecycle = new AbortController();
   let destroyed = false;
@@ -177,7 +178,7 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
     stored = state.getStoredEmbeddingToShow();
     none.textContent = stored === null ? NO_EMBEDDING_YET : NO_EMBEDDING_ON;
     showButton.hidden = stored === null;
-    showButton.textContent = stored === null ? '' : showStored(stored.key);
+    writeText(showButton, stored === null ? '' : showStored(stored.key));
     showButton.title = stored === null ? '' : `Show obsm['${stored.key}'], which the file stores`;
   }
 

@@ -15,7 +15,7 @@ import { VIEWER_PAGE_MODE_PARAMETER } from '../assets/js/data/viewer-protocol.js
 import { runAnalyticsBootstrap } from './helpers/head-script.mjs';
 
 const MEASUREMENT_ID = 'G-K4774ZWGEQ';
-const SITE = 'https://www.cellucid.com/';
+const SITE = 'https://app.cellucid.com/';
 const DOCUMENTATION = 'https://docs.cellucid.com/en/latest/';
 
 /** The page asked Google for nothing and holds nothing of its tag. */
@@ -29,7 +29,7 @@ function assertSilent(page, where) {
 test('analytics is loaded exactly once on the public site', () => {
   const production = runAnalyticsBootstrap(
     `${SITE}?data=https%3A%2F%2Flab.example%2Fa.h5ad%3FX-Amz-Signature%3DSECRET`,
-    { referrer: 'https://www.cellucid.com/?data=https%3A%2F%2Flab.example%2Fb.h5ad%3Ftoken%3DSECRET' }
+    { referrer: 'https://app.cellucid.com/?data=https%3A%2F%2Flab.example%2Fb.h5ad%3Ftoken%3DSECRET' }
   );
   assert.deepEqual(production.scripts, [
     { src: `https://www.googletagmanager.com/gtag/js?id=${MEASUREMENT_ID}`, async: true },
@@ -52,8 +52,8 @@ test('analytics is loaded exactly once on the public site', () => {
   // open (a signed link, a private server), neither its own address nor the
   // address it came from.
   const page = {
-    page_location: 'https://www.cellucid.com/',
-    page_referrer: 'https://www.cellucid.com/',
+    page_location: 'https://app.cellucid.com/',
+    page_referrer: 'https://app.cellucid.com/',
   };
   assert.deepEqual(calls[2], ['set', page]);
   assert.deepEqual(calls[3], ['config', MEASUREMENT_ID, {

@@ -49,6 +49,7 @@ import { createDomId } from '../../../utils/dom-id.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { formatCount } from '../../../../utils/format-units.js';
 import { lowerFirst } from '../../../../utils/text-case.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { focusField } from '../../../ui/core/focus-field.js';
 import { choiceChildren, missingOption, setOptions } from './select-options.js';
 
@@ -295,12 +296,12 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
 
     const word = picking !== null ? CELL_STATE_WORDS.picking
       : held === null ? '' : held.cell === null ? CELL_STATE_WORDS.earliest : CELL_STATE_WORDS[how];
-    if (stateWord.textContent !== word) stateWord.textContent = word;
+    writeText(stateWord, word);
     clearButton.hidden = held === null || held.cell === null || picking !== null || categoryMissing;
     if (held !== null && held.cell !== null) learnName(held.cell);
     showInvalid();
     const text = sentence(held);
-    if (now.textContent !== text) now.textContent = text;
+    writeText(now, text);
   }
 
   /** Commit a value made here, and how its cell was given. */

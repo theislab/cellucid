@@ -12,7 +12,7 @@ import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
-import { join, posix, relative, sep } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -29,6 +29,7 @@ import {
   staleWorkerFiles,
 } from '../scripts/build-worker-bundles.mjs';
 import { contentTypeForAssetPath } from '../scripts/generate-web-asset-inventory.mjs';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import * as scripts from '../assets/workers/scripts.js';
 import {
   SOURCES_MARK,
@@ -45,7 +46,7 @@ async function shippedScripts(directory = join(ROOT, 'assets', 'js')) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) found.push(...await shippedScripts(path));
-    else if (entry.name.endsWith('.js')) found.push(relative(ROOT, path).split(sep).join('/'));
+    else if (entry.name.endsWith('.js')) found.push(relativePath(ROOT, path));
   }
   return found;
 }
@@ -194,7 +195,7 @@ function moduleClosures(sources) {
     const program = ts.createProgram({ rootNames: [join(ROOT, ...source.split('/'))], options, host, oldProgram: previous });
     previous = program;
     closures.set(source, program.getSourceFiles()
-      .map(file => relative(ROOT, file.fileName).split(sep).join('/'))
+      .map(file => relativePath(ROOT, file.fileName))
       .filter(path => path.startsWith('assets/js/')));
   }
   return closures;
@@ -420,7 +421,7 @@ test('workers start the way their page\'s code was loaded: from their sources on
   const local = 'http://127.0.0.1:4173';
   assert.equal(startsFromBundles(scriptsAddress(local), page(local, local)), false, 'the working tree\'s page');
   for (const [origin, mark] of [
-    ['https://www.cellucid.com', undefined],
+    ['https://app.cellucid.com', undefined],
     ['http://deployed.localhost:4173', undefined],
     // A package's viewer, and its copy of a working tree's page (its web cache filled from that server).
     ['http://127.0.0.1:8765', undefined],

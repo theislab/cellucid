@@ -2,17 +2,18 @@
  * Analysis on a phone: every analysis row is reachable at a finger's size,
  * the page never scrolls sideways, and a floating analysis window is a bottom
  * sheet (`app/dockable-accordions/sheets.js`) — full width, 40% / 75% / 100%
- * of the screen by its 24 px grip, collapsed by a tap on its header, one
+ * of the screen under its top strip by its 24 px grip, collapsed by a tap on its header, one
  * sheet shown with a tab strip for the others — that turns back into a
  * window, at its own place and size, when the screen is wider than 720 px.
  */
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
 import { shownPlot } from './helpers/shown-plot.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 import { rowsOf } from '../../assets/js/app/analysis/options/analysis-rows.js';
 import { ACCORDION_SECTIONS } from '../../assets/js/app/compute/rows.js';
 
@@ -36,11 +37,16 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  await whenStartupCodeLoaded(page);
+  await waitForPageAtRest(page);
+  // Beside a sheet a card of the opening is folded into a line, which stays and lies over the sheet's grip at full height.
+  await clearNotices(page);
 }
+
+/** The height of the strip at the top of the screen that no sheet covers: the open panel's own. */
+const topStrip = page => page.locator('#sidebar').evaluate(sidebar => Number.parseFloat(getComputedStyle(sidebar).paddingTop));
 
 function noSidewaysScroll(page) {
   return page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
@@ -122,7 +128,8 @@ test("on a phone: every analysis row at a finger's size, a plot a finger scrolls
     // A tap steps up; from the top it goes round to the smallest.
     await grip.tap();
     await expect(grip).toHaveAttribute('aria-valuenow', '100');
-    await expect.poll(async () => Math.round((await first.boundingBox()).height)).toBe(844);
+    const highest = 844 - await topStrip(page);
+    await expect.poll(async () => Math.abs((await first.boundingBox()).height - highest)).toBeLessThanOrEqual(1);
     await grip.tap();
     await expect(grip).toHaveAttribute('aria-valuenow', '40');
     // Arrow keys on the grip.
@@ -217,22 +224,32 @@ test('the panel\'s bar stays in reach over every window: a sheet stands on it, a
   ]);
   expect(paper[0]).not.toBe('rgba(0, 0, 0, 0)');
   expect(paper[0]).toBe(paper[1]);
-  const foot = Math.round((await bar.boundingBox()).y);
-  expect(foot).toBeLessThan(844);
+  const footOf = async () => Math.round((await bar.boundingBox()).y);
 
   // The sheet stands on the bar at each of its heights (shares of the
-  // screen, no taller than the screen above the bar), and the bar takes a
-  // tap at every one.
+  // screen, no taller than the screen between the bar and the top strip), and
+  // the bar takes a tap at every one. On a low screen the sheet's header comes
+  // to stand where its grip was: the tap that moves it does not press the header.
   const grip = sheet.locator('> .floating-sheet-grip');
-  for (const share of [75, 100, 40]) {
-    await expect(grip).toHaveAttribute('aria-valuenow', String(share));
+  for (const height of [568, 844]) {
+    await page.setViewportSize({ width: 390, height });
     await expect.poll(async () => {
-      const box = await sheet.boundingBox();
-      return [Math.round(box.y + box.height), Math.abs(box.height - Math.min(844 * share / 100, foot)) <= 2];
-    }).toEqual([foot, true]);
-    expect(await barTakesTap(page)).toBe(true);
-    if (share !== 40) await grip.tap();
+      const box = await bar.boundingBox();
+      return Math.round(box.y + box.height);
+    }).toBe(height);
+    const foot = await footOf();
+    const highest = foot - await topStrip(page);
+    for (const share of [75, 100, 40]) {
+      await expect(grip).toHaveAttribute('aria-valuenow', String(share));
+      await expect.poll(async () => {
+        const box = await sheet.boundingBox();
+        return [Math.round(box.y + box.height), Math.abs(box.height - Math.min(height * share / 100, highest)) <= 2];
+      }, { message: `${share}% of ${height} px` }).toEqual([foot, true]);
+      expect(await barTakesTap(page)).toBe(true);
+      await grip.tap();
+    }
   }
+  const foot = await footOf();
 
   // The floating panel moved down as far as it goes stops above the bar.
   await sheet.locator('> details > summary').tap();

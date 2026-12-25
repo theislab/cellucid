@@ -44,7 +44,7 @@ import { goOffline } from './helpers/offline.mjs';
 import { workersKeepFiles } from './helpers/origin-storage.mjs';
 import { shownPlot } from './helpers/shown-plot.mjs';
 import { stepsKept, waitForHistory } from './helpers/state-history.mjs';
-import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
 
 test.use({ serviceWorkers: 'allow' });
@@ -68,7 +68,7 @@ const LOCAL_DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset
 
 async function openDataset(page, url) {
   await page.goto(url, { waitUntil: 'load' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 }
 
@@ -153,7 +153,6 @@ test('after one visit Cellucid opens with no connection, and a file of this comp
     expect(await keptFiles(page)).toEqual(expect.arrayContaining(OFFLINE_FILES));
     lasts = await workersKeepFiles(page);
     await page.locator('#kept-stores-manage-btn').click();
-    // The dialog opens once it has read what is kept: an Escape before that closes nothing.
     await expect(page.locator('#kept-stores-dialog')).toBeVisible();
     await expect(page.locator('#kept-stores-where dt:text-is("Opens offline") + dd'))
       .toHaveText(lasts ? /^yes · [\d.]+ MB$/ : /^yes, until the tab closes · [\d.]+ MB$/);
@@ -163,7 +162,7 @@ test('after one visit Cellucid opens with no connection, and a file of this comp
   await test.step('no connection: the page opens, says so, and opens a file of this computer', async () => {
     await goOffline(context);
     await page.goto(`${DEPLOYED_APP_ORIGIN}/`, { waitUntil: 'load' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(notice).toBeVisible();
     await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
     await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
@@ -207,7 +206,7 @@ test('after one visit Cellucid opens with no connection, and a file of this comp
     await expect(notice).toHaveCount(0);
     expect(await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content')).toBe(later);
     await expect.poll(() => keptUnder(page, later)).toContain(KEPT_PAGE);
-    expect(await keptUnder(page, earlier)).not.toContain(KEPT_PAGE);
+    await expect.poll(() => keptUnder(page, earlier)).not.toContain(KEPT_PAGE);
     await goOffline(context);
     await page.reload({ waitUntil: 'load' });
     expect(await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content')).toBe(later);
@@ -301,7 +300,7 @@ async function readerWorker(page) {
  */
 function startsItsOwnWorker(worker) {
   return worker.evaluate(script => new Promise(resolve => {
-    const nested = new Worker(new URL(script, self.location.origin), { type: 'module' });
+    const nested = self.__nested = new Worker(new URL(script, self.location.origin), { type: 'module' });
     nested.onmessage = event => {
       nested.terminate();
       resolve(event.data.id === 7 ? 'answers' : 'answers something else');

@@ -10,7 +10,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { newFieldFrom } from './helpers/new-field.mjs';
 import { act } from './helpers/compute-rows.mjs';
@@ -34,7 +34,7 @@ async function openNames(page) {
     ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ schema: 2, default: 'long-names', datasets: [{ id: 'long-names', path: FILE }] }) })
     : fulfillFile(route, bytes)));
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=long-names`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await whenStartupCodeLoaded(page);
 }
@@ -127,6 +127,7 @@ test('long names of a list are told apart in every row, follow its width, and st
     await newFieldFrom(page, 'categorical', 'Group categories');
     await expectToldApart(page.locator('#group-categories-rows .group-categories-category'), NAMES);
     await page.keyboard.press('Escape');
+    await expect(page.locator('#group-categories-rows')).toBeHidden();
   });
 
   await test.step('the groups to choose from, and a search among them', async () => {

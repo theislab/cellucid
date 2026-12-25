@@ -29,7 +29,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
-import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { endInterpreter, viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const PYTHON = viewerInterpreter('CELLUCID_PYTHON');
 const PYTHON_SOURCE = path.join(
@@ -230,10 +230,6 @@ test('commands, events, binary frames, a dropped socket and a stop travel the on
     await expect.poll(() => page.evaluate(() => window.__channel.ends)).toEqual(['stopped']);
     expect(await page.evaluate(() => window.__channel.commands.at(-1))).toBe('freeze');
   } finally {
-    if (child.exitCode === null) {
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-    }
+    await endInterpreter(child, { said: () => stderr });
   }
 });

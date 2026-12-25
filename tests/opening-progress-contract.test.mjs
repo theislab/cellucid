@@ -603,17 +603,11 @@ test('notices kept until the next opening are handed over once, as it begins', (
   assert.throws(() => progress.untilNextOpening(undefined), TypeError, 'a notice that was never published has no id');
 });
 
-test('an opening\'s question waits for the welcome: asked once it is closed, never on top of it; its answer says how far the opening is anew', async () => {
+test('an opening asks its question; its answer says how far the opening is anew', async () => {
   const { log, progress, seen } = harness();
-  const { holdStartupFor } = await import('../assets/js/utils/startup-sequence.js');
-  let close;
-  holdStartupFor(new Promise(resolve => { close = resolve; }));
   const opening = progress.begin({ title: 'objects.rda' });
   const answer = opening.choose({ question: 'Which object?', options: ['a', 'b'], preferred: 1 });
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(seen.at(-1).choice ?? null, null, 'not asked while the welcome is up');
-  close();
-  await until(() => (seen.at(-1).choice ?? null) !== null, 'the question once the welcome closed');
+  await until(() => (seen.at(-1).choice ?? null) !== null, 'the question');
   assert.deepEqual([seen.at(-1).choice.question, seen.at(-1).choice.amount, seen.at(-1).choice.preferred], ['Which object?', null, 1]);
   seen.at(-1).choice.choose(1);
   assert.equal(await answer, 1);

@@ -5,9 +5,10 @@ import { expect, test } from './helpers/test.mjs';
 import { openDatasetAsAgent } from './helpers/agent-dataset-open.mjs';
 import { currentUiLike, listCatalogDatasets } from './helpers/catalog-datasets.mjs';
 import { APP_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { databasesAnswer, silenceDatabases } from './helpers/origin-storage.mjs';
 import { outOfReach } from './helpers/dialog-keys.mjs';
+import { notificationsShown } from './helpers/what-pages-said.mjs';
 import {
   AUTH_USER,
   AUTH_USER_KEY,
@@ -646,7 +647,7 @@ async function runtimeSnapshot(page) {
 
 async function openCatalogDeepLink(page) {
   await page.goto(deepLink(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
@@ -659,7 +660,7 @@ async function openCatalogWithoutAnnotationRepo(page) {
       '&acceptance=community-annotation-github-discovery-lifecycle',
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
@@ -690,20 +691,14 @@ function waitForRepoRequestFailure(page, repo) {
   });
 }
 
-function waitForWorkerRequestFailure(
-  page,
-  { path, method, timeout = 10_000 },
-) {
-  return page.waitForEvent('requestfailed', {
-    predicate: request => {
-      const url = new URL(request.url());
-      return (
-        url.origin === WORKER_ORIGIN &&
-        url.pathname === path &&
-        request.method() === method
-      );
-    },
-    timeout,
+function waitForWorkerRequestFailure(page, { path, method }) {
+  return page.waitForEvent('requestfailed', request => {
+    const url = new URL(request.url());
+    return (
+      url.origin === WORKER_ORIGIN &&
+      url.pathname === path &&
+      request.method() === method
+    );
   });
 }
 
@@ -711,6 +706,11 @@ async function settleBrowserContinuations(page) {
   await page.evaluate(() => new Promise(resolve => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   }));
+}
+
+/** The words of every notification the page published, in each state it went through, the ones that have left too. */
+async function everSaid(page) {
+  return (await notificationsShown(page)).flatMap(({ states }) => states.map(({ text }) => text)).join('\n');
 }
 
 async function startGitHubPublication(page) {
@@ -1769,7 +1769,7 @@ test(
         '&acceptance=community-annotation-destroy-dataset-owner',
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );
@@ -2056,6 +2056,12 @@ test(
     expect(await runtimeSnapshot(page)).toMatchObject(connected);
 
     await databasesAnswer(page);
+    // The next Pull waits the app's five seconds here: the database the page asked for is made first, however long the disk takes.
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('cellucid_community_annotation_file_cache');
+      open.onsuccess = () => { open.result.close(); resolve(); };
+      open.onerror = () => reject(open.error);
+    }));
     await pull.click();
     await expect(modal.getByRole('status')).toHaveText('Pulled latest annotations.');
     expect(await runtimeSnapshot(page)).toMatchObject(connected);
@@ -3345,15 +3351,13 @@ test(
     await expect(terminalError).toContainText(
       UNKNOWN_PUBLICATION_GUIDANCE,
     );
-    expect(
-      await page.locator('.notification-success').allTextContents(),
-    ).not.toContain('Canceled.');
     expect(mutationRequests).toHaveLength(1);
     await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
       authenticated: false,
       role: 'unknown',
       currentRepo: null,
     });
+    expect(await everSaid(page)).not.toContain('Canceled.');
   },
 );
 
@@ -3431,9 +3435,7 @@ test(
     });
     await settleBrowserContinuations(page);
     await expect(page.locator('.notification-error')).toHaveCount(0);
-    expect(
-      (await page.locator('.notification').allTextContents()).join('\n'),
-    ).not.toContain(UNKNOWN_PUBLICATION_GUIDANCE);
+    expect(await everSaid(page)).not.toContain(UNKNOWN_PUBLICATION_GUIDANCE);
     expect(mutationCount).toBe(0);
   },
 );
@@ -3864,7 +3866,7 @@ test(
     await page.goto(deepLink(FIRST_REPO, { includeBranch: false }), {
       waitUntil: 'domcontentloaded',
     });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );
@@ -4006,7 +4008,7 @@ test(
         '&cellucid_github_token=their-token&cellucid_github_token_expires_in=28800',
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );

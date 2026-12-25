@@ -23,7 +23,7 @@ import {
   readRecord,
   startUrl,
 } from './helpers/dataset-loading.mjs';
-import { callUpStart } from './helpers/welcome.mjs';
+import { startOver } from './helpers/start.mjs';
 import {
   createDrag,
   dragAndDrop,
@@ -132,7 +132,7 @@ test('what can be dropped opens, what cannot is refused', async ({ page }) => {
   });
 });
 
-test('before the data controls exist a dropped file is refused and never navigates; after, one dropped on the start window closes it', async ({
+test('before the data controls exist a dropped file is refused and never navigates; after, one dropped on the ways to open data opens', async ({
   page,
 }) => {
   const productErrors = await observePage(page);
@@ -162,15 +162,13 @@ test('before the data controls exist a dropped file is refused and never navigat
   releaseCatalog();
   await expectSettledOn(page, START);
   expect(page.url()).toBe(address);
-  await callUpStart(page);
+  await startOver(page);
   const ready = await dragAndDrop(
     page,
     await createDrag(page, { files: [await filePayload(H5AD_PATH)] }),
   );
   expect(ready.dropTargetReady).toBe(true);
   expect(ready.overlayShown).toBe(true);
-  // What the opening asks or tells would wait behind the window.
-  await expect(page.locator('#welcome-modal')).toBeHidden();
   await expectSettledOn(page, H5AD);
   expect(productErrors).toEqual([]);
 });

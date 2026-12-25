@@ -51,7 +51,7 @@ function requireById(ownerDocument, id) {
  */
 export function initCombineFieldsDialog({ ownerDocument = document, state, actions = getActions() }) {
   const dom = Object.fromEntries(Object.entries(IDS).map(([name, id]) => [name, requireById(ownerDocument, id)]));
-  const owner = wireAppDialog(dom.dialog, { ofDataset: true });
+  const owner = wireAppDialog(dom.dialog, { ofDataset: true, onClose: letGo });
   const controller = new AbortController();
   const { signal } = controller;
   /** The field the dialog was opened on, by its name. @type {string|null} */
@@ -68,6 +68,14 @@ export function initCombineFieldsDialog({ ownerDocument = document, state, actio
 
   /** The name suggested: the two fields', free beside the fields there are. */
   const nameNow = () => makeUniqueLabel(labelOfParts([first, dom.other.value]), shownFields().map(({ key }) => key));
+
+  /** The dialog is closed: the combinations on show and the reading under way go. */
+  function letGo() {
+    preview?.abort();
+    preview = null;
+    combined = null;
+    dom.rows.replaceChildren();
+  }
 
   function renderApply() {
     setControlAvailability(dom.apply, busy ? 'The fields are being combined' : combined === null ? 'Choose a field to combine with' : null);
@@ -141,15 +149,17 @@ export function initCombineFieldsDialog({ ownerDocument = document, state, actio
   async function apply() {
     if (combined === null || busy) return;
     const name = dom.name.value.trim();
+    const opening = owner.opening();
     busy = true;
     renderApply();
     try {
       await actions.dispatch('field.combine', { fields: combined.map(key => ({ source: FieldSource.OBS, key })), ...(name === '' ? {} : { name }) });
-      owner.close();
+      opening.close();
     } catch (error) {
-      if (error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
+      if (opening.isShown() && error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
       else reportActionFailure(error, { failure: 'The fields could not be combined', category: 'filter' });
     }
+    if (!opening.isShown()) return;
     busy = false;
     renderApply();
   }
@@ -159,12 +169,6 @@ export function initCombineFieldsDialog({ ownerDocument = document, state, actio
   dom.form.addEventListener('submit', event => {
     event.preventDefault();
     void apply();
-  }, { signal });
-  dom.dialog.addEventListener('close', () => {
-    preview?.abort();
-    preview = null;
-    combined = null;
-    dom.rows.replaceChildren();
   }, { signal });
 
   return {

@@ -96,7 +96,7 @@ test('the local instructions fit what an agent app shows of them; the guide is t
     'one shared text',
   );
   assert.match(document.instructions, /a Cellucid viewer on this computer/);
-  assert.equal(document.guide.includes('https://www.cellucid.com'), false, 'a local connection needs no deployed site');
+  assert.equal(document.guide.includes('https://app.cellucid.com'), false, 'a local connection needs no deployed site');
   const names = new Set([...document.tools, ...ownTools(document)].map(tool => tool.name));
   for (const text of [document.instructions, document.guide, document.guideUnseen, ...ownTools(document).map(tool => tool.description)]) {
     for (const name of toolNamesIn(text)) assert.ok(names.has(name), `"${name}" is named, which is no tool`);

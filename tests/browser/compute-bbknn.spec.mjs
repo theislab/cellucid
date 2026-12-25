@@ -17,7 +17,7 @@ import { SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helper
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const HE = Object.freeze({ id: 'he', cells: 71_650, batch: 'sample_ID', batches: 12 });
 
@@ -40,7 +40,7 @@ test('the batches of a lung atlas are joined in one neighbor graph, which the ne
   try {
     await openSessionSectionsOnLoad(page);
     await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he&acceptance=compute-bbknn`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? null), { timeout: 120_000 }).toBe(HE.cells);
     await waitForHistory(page);
     await whenActionsDone(page);

@@ -9,6 +9,7 @@
 
 import { notices } from '../../utils/notices.js';
 import { upperFirst } from '../../utils/text-case.js';
+import { writeText } from './dom-utils.js';
 
 /** How long a button says "Copied" / "Copy failed" before its own label comes back. */
 const BUTTON_FEEDBACK_MS = 1400;
@@ -77,9 +78,9 @@ export async function copyText(text, {
     button.dataset.label = label;
     // As wide as its own label: what stands after it keeps its place.
     button.style.minWidth = `${button.offsetWidth}px`;
-    button.textContent = copied ? 'Copied' : 'Copy failed';
+    writeText(button, copied ? 'Copied' : 'Copy failed');
     globalThis.setTimeout(() => {
-      button.textContent = button.dataset.label;
+      writeText(button, button.dataset.label);
       button.style.minWidth = '';
     }, BUTTON_FEEDBACK_MS);
   }

@@ -60,7 +60,7 @@ function createFakeDocument() {
   const logo = { getAttribute: name => (name === 'src' ? 'assets/img/cellucid-logo.svg?v=0123456789ab' : null) };
   return {
     body,
-    querySelector: selector => (selector === '.welcome-logo' ? logo : null),
+    querySelector: selector => (selector === '.sidebar-logo' ? logo : null),
     location: { pathname: '/', search: '?dataset=missing' },
     createElement: makeElement,
     getElementById(id) {
@@ -121,7 +121,7 @@ test('startup parameters reject duplicates, empty values, and boolean coercion',
   );
 });
 
-test('welcome policy is exact for catalog and user-served startup intents', async t => {
+test('whether an address names what to open is exact for catalog and user-served startup intents', async t => {
   const viewerHostConfig = {
     serverUrl: 'http://127.0.0.1:8765',
     viewerId: 'viewer-1',
@@ -135,12 +135,12 @@ test('welcome policy is exact for catalog and user-served startup intents', asyn
     ['data link lookalike', 'dataset_link=gh%3Aowner%2Frepo'],
     ['Viewer host lookalike', 'viewerHostMode=true'],
   ]) {
-    await t.test(`${name} shows onboarding`, () => {
+    await t.test(`${name} names nothing`, () => {
       const intent = resolveStartupUrlIntent(
         new URLSearchParams(search),
         null
       );
-      assert.equal(intent.shouldShowWelcome, true);
+      assert.equal(intent.namesWhatToOpen, false);
     });
   }
 
@@ -171,12 +171,12 @@ test('welcome policy is exact for catalog and user-served startup intents', asyn
       viewerHostConfig
     ],
   ]) {
-    await t.test(`${name} suppresses onboarding`, () => {
+    await t.test(`${name} names what to open`, () => {
       const intent = resolveStartupUrlIntent(
         new URLSearchParams(search),
         config
       );
-      assert.equal(intent.shouldShowWelcome, false);
+      assert.equal(intent.namesWhatToOpen, true);
     });
   }
 
@@ -363,7 +363,7 @@ test('terminal startup failure has one persistent accessible visible owner', () 
   );
   assert.equal(documentOwner.body.children.length, 1);
   const [card] = surface.children;
-  assert.equal(card.className, 'welcome-content');
+  assert.equal(card.className, 'brand-card');
   const [header, body] = card.children;
   assert.equal(header.children[0].attributes.get('src'), 'assets/img/cellucid-logo.svg?v=0123456789ab', 'the page\'s own logo, which this browser keeps');
   const [title, sentence, actions, details, links] = body.children;

@@ -1,6 +1,0 @@
-{
-  "version": 3,
-  "sources": ["../js/utils/sentences.js"],
-  "mappings": "wCAgBO,SAASA,EAAcC,EAAM,CAClC,MAAO,qBAAqB,KAAKA,CAAI,IAAI,CAAC,GAAKA,CACjD,CAFgBC,EAAAF,EAAA",
-  "names": ["firstSentence", "text", "__name"]
-}

@@ -6,6 +6,7 @@
  */
 
 import { createDialogHead, wireAppDialog } from './app-dialog.js';
+import { createDrawnQuestions } from '../core/drawn-question.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { escapeHtml } from '../../utils/dom-utils.js';
 
@@ -39,6 +40,9 @@ let activeCancel = null;
  * of a note; `inputMaxLength: null` sets no length limit; `validate(value)`
  * says why a value cannot be taken, and the dialog stays open. Both answers
  * get `(value, optionChecked)`.
+ *
+ * Only a press that began once the question was drawn goes on with it
+ * (`core/drawn-question.js`); Cancel and Escape always act.
  */
 export function showConfirmDialog({
   title,
@@ -139,6 +143,7 @@ export function showConfirmDialog({
     then();
   };
 
+  const drawn = createDrawnQuestions(document.defaultView);
   const cancelBtn = dialog.querySelector('.confirm-dialog-cancel');
   const confirmBtn = dialog.querySelector('.confirm-dialog-confirm');
   const alternativeBtn = dialog.querySelector('.confirm-dialog-alternative');
@@ -187,13 +192,14 @@ export function showConfirmDialog({
   }
 
   cancelBtn.addEventListener('click', cancel);
-  confirmBtn.addEventListener('click', () => {
-    if (!accepted()) return;
+  confirmBtn.addEventListener('click', event => {
+    if (!drawn.answeredBy(event, dialog) || !accepted()) return;
     const note = wantsInput ? String(textarea?.value || '') : null;
     const option = checked();
     answer(() => onConfirm?.(note, option));
   });
-  alternativeBtn?.addEventListener('click', () => {
+  alternativeBtn?.addEventListener('click', event => {
+    if (!drawn.answeredBy(event, dialog)) return;
     const option = checked();
     answer(() => onAlternative(option));
   });
@@ -208,6 +214,8 @@ export function showConfirmDialog({
   }
   // Closed while it opened (`wireAppDialog`): its onClose has run already.
   if (!dialog.open) return cancel;
+  // A press made before the question was drawn, which a busy page hears of now, does not go on with what it asks about.
+  drawn.asks(dialog);
   if (wantsInput) textarea.select();
   activeCancel = cancel;
   return cancel;

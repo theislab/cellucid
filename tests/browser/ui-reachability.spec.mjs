@@ -19,7 +19,7 @@
  *   description, or a hint or status line in its group).
  *
  * Surfaces walked: every sidebar panel with every panel, disclosure and
- * analysis mode open; a floating panel and an analysis window; the welcome,
+ * analysis mode open; a floating panel and an analysis window; the
  * license, confirm and figure-export dialogs; the selection bar; and the
  * community annotation GitHub sync dialog, signed out and signed in, on every
  * step. Layouts: 1440×900 and 1280×720 with a mouse, 390×844 and 844×390 with
@@ -29,9 +29,10 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { callUpStart, dismissWelcome } from './helpers/welcome.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { capability } from './helpers/community-annotation-github.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -242,16 +243,6 @@ async function expectReachable(page, scope, label, minimum = 1) {
   expect(offenders, `${label}: unreachable controls`).toEqual([]);
 }
 
-async function dismissNotifications(page) {
-  await page.evaluate(async () => {
-    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-    getNotificationCenter().dismissAll();
-  });
-  // A dismissed card fades out before it leaves; a fading card's button is
-  // not a control anyone can use.
-  await expect(page.locator('#notification-center .notification')).toHaveCount(0);
-}
-
 /**
  * The opening is over (`waitForPageAtRest`), so what it still had to say is
  * not said over a surface under audit, after the cards were dismissed (a
@@ -261,7 +252,7 @@ const openingDone = page => waitForPageAtRest(page, { timeout: 60_000 });
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openingDone(page);
   // A phone opens on the plot with the panel closed, and a closed panel is
@@ -275,8 +266,9 @@ async function openDataset(page) {
 async function chooseCellTypes(page) {
   await setSheetOpen(page, true);
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
-  await dismissNotifications(page);
+  await clearNotices(page);
 }
 
 const isPhone = page => page.viewportSize().width <= 720;
@@ -490,15 +482,10 @@ for (const layout of LAYOUTS) {
 
       await test.step('dialogs keep every control reachable', async () => {
         await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-        await dismissWelcome(page);
+        await expectStarted(page);
         await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
         await openingDone(page);
-        await dismissNotifications(page);
-        await callUpStart(page);
-        await expectReachable(page, '#welcome-modal', `${layout.name} start`, 2);
-        await page.keyboard.press('Escape');
-        await expect(page.locator('#welcome-modal')).toBeHidden();
-
+        await clearNotices(page);
         await page.evaluate(() => document.getElementById('license-link').click());
         await expect(page.locator('#license-modal')).toBeVisible();
         await expectReachable(page, '#license-modal', `${layout.name} license`, 1);
@@ -548,7 +535,7 @@ for (const layout of LAYOUTS) {
           if (toggle.getAttribute('aria-checked') !== 'true') toggle.click();
         });
         await expect(page.locator('#select-bar-mode')).toHaveAttribute('aria-checked', 'true');
-        await dismissNotifications(page);
+        await clearNotices(page);
         await expectReachable(page, '#select-bar', `${layout.name} selection bar`, 4);
         // Select mode off again, as it was.
         await page.evaluate(() => document.getElementById('select-bar-mode').click());
@@ -575,7 +562,7 @@ for (const layout of LAYOUTS) {
         // Its copy of the analysis fills in too (`aria-busy` until it has).
         await expect(analysisWindow.locator('[aria-busy="true"]')).toHaveCount(0);
         await setSheetOpen(page, false);
-        await dismissNotifications(page);
+        await clearNotices(page);
         await expectReachable(
           page, '#floating-panels-root .analysis-window-frame', `${layout.name} analysis window`, 3,
         );
@@ -589,7 +576,7 @@ for (const layout of LAYOUTS) {
         await undock.click();
         await expect(frame).toHaveClass(/\baccordion-floating\b/);
         await setSheetOpen(page, false);
-        await dismissNotifications(page);
+        await clearNotices(page);
         await expectReachable(
           page, '.accordion-panel:has(> #coloring-filtering-section)', `${layout.name} floating panel`, 8,
         );
@@ -656,7 +643,7 @@ for (const layout of LAYOUTS) {
       const dialog = page.getByRole('dialog', { name: 'GitHub sync', exact: true });
       await expect(dialog).toBeVisible();
       await expect(dialog.locator('.community-annotation-repo-card').first()).toBeVisible();
-      await dismissNotifications(page);
+      await clearNotices(page);
       const next = dialog.locator('.community-annotation-wizard-next');
       for (let step = 1; step <= 4; step += 1) {
         await expectReachable(

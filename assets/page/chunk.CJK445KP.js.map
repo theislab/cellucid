@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": ["../js/app/analysis/shared/performance-config.js"],
+  "mappings": "gDAuBO,SAASA,EAAoBC,EAAc,WAAY,CAC5D,OAAO,KAAK,IAAI,GAAIC,EAAcD,CAAW,GAAK,GAAK,CAAC,CAC1D,CAFgBE,EAAAH,EAAA",
+  "names": ["analysisWorkerCount", "environment", "reportedCores", "__name"]
+}

@@ -17,6 +17,7 @@
 
 import { describeHostFault } from './data-source.js';
 import { LAYOUT_REASONS } from './layout-reasons.js';
+import { NO_ANSWER } from '../utils/storage-wait.js';
 
 /** By code. */
 const BY_CODE = Object.freeze({
@@ -116,7 +117,9 @@ const BY_CODE = Object.freeze({
   'host-unreachable-or-no-cors': 'The host was not reached',
   'huggingface-unreachable': 'Hugging Face did not answer',
   'link-copy-changed': 'The file changed at its host',
+  'link-copy-none': 'No copy of it is kept here',
   'link-copy-part': 'Only a part of it is kept here',
+  'link-copy-unread': NO_ANSWER,
   'link-download-failed': 'The download failed',
   'link-download-http-error': 'The host answered an error',
   'link-download-short': 'The download stopped early',

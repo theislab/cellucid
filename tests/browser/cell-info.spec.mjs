@@ -9,7 +9,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { REST_MS, TOUCH_HOLD_MS } from '../../assets/js/app/ui/modules/cell-info.js';
@@ -18,7 +18,7 @@ const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=curre
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
   await expect(page.locator('.legend-item')).toHaveCount(3);
@@ -107,6 +107,11 @@ async function enable(page) {
   await page.locator('#cell-info-toggle').check();
 }
 
+/** The field the live view is colored by: one just chosen is read first. */
+function coloredBy(page) {
+  return page.evaluate(() => window._cellucidState.getFieldForView('live')?.key ?? null);
+}
+
 // One opening, the card walked in turn. The long names come last: they rename the field.
 test('the hover card in one pane: off it shows nothing; on it names the category, a continuous value, drawn cells under level of detail, and long names whole', async ({ page }) => {
   await openDataset(page);
@@ -162,6 +167,7 @@ test('the hover card in one pane: off it shows nothing; on it names the category
 
   await test.step('a continuous field shows its value on the color scale', async () => {
     await page.locator('#continuous-field').selectOption({ label: 'score' });
+    await expect.poll(() => coloredBy(page)).toBe('score');
     await enable(page);
     const cell = await findCell(page);
     await page.mouse.move(cell.x - 10, cell.y - 10);
@@ -436,8 +442,11 @@ test('the card comes back after a press the selection tool handled, a drag endin
     await rest();
 
     // A movement key held while the window loses focus never sends its keyup.
-    await keyEvent('keydown', { key: 'w', code: 'KeyW' });
+    // The zoom key: it moves the camera on the spot, so the cells stay in view
+    // however long a slow page holds it.
+    await keyEvent('keydown', { key: '=', code: 'Equal' });
     expect(await inMotion()).toBe(true);
+    await expect(page.locator('#cell-info-card')).toBeHidden();
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
     await expect.poll(inMotion).toBe(false);
     await rest();
@@ -479,6 +488,7 @@ test('the card comes back after a press the selection tool handled, a drag endin
     // Let go, and the plot drawn anew: no card until the pointer is on the plot again.
     await captured(false);
     await page.locator('#continuous-field').selectOption({ label: 'score' });
+    await expect.poll(() => coloredBy(page)).toBe('score');
     await outlastCardTimer(page, REST_MS);
     await expect(card).toBeHidden();
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
@@ -570,13 +580,26 @@ test.describe('touch', () => {
     await touch(['pointerdown'], 13);
     await expect(card).toBeHidden();
     await touch(['pointerup'], 13);
+
+    // A tap whose end a busy page hears of only once the time of a hold has passed, its card up already: still a tap, and
+    // the card goes. An event carries the time it was made.
+    const release = await page.evaluateHandle(({ x, y }) => {
+      const [press, end] = ['pointerdown', 'pointerup'].map(kind => new PointerEvent(kind, {
+        bubbles: true, cancelable: true, pointerType: 'touch', pointerId: 14, isPrimary: true, clientX: x, clientY: y,
+      }));
+      document.getElementById('glcanvas').dispatchEvent(press);
+      return end;
+    }, { x: cell.x, y: cell.y });
+    await expect(card).toBeVisible();
+    await release.evaluate(event => { document.getElementById('glcanvas').dispatchEvent(event); });
+    await expect(card).toBeHidden();
   });
 });
 
 test('on a view of 250,000 cells or more the lookup is built off the main thread; a hover before it lands says so, then names the cell', async ({ page }) => {
   test.setTimeout(180_000);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   // The card off while the cells open: a card that is on asks for a large
   // pane's tree itself, once the page is idle (`prepareCellPicking`), and a

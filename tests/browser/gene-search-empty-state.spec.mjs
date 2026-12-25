@@ -1,8 +1,9 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const CATALOG_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -37,7 +38,7 @@ function observeProductErrors(page) {
 
 async function openGeneSearch(page) {
   await page.goto(CATALOG_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -185,6 +186,8 @@ test('the gene search\'s empty state: live status, fit, keyboard, themes', async
     await expect(search).toHaveValue(names[1]);
     await expect(search).toHaveAttribute('aria-expanded', 'false');
 
+    // The gene shown, its legend drawn for good: one drawn again would take the focus and close the menu.
+    await whenActionsDone(page);
     // The continuous legend's palette menu is a disclosure that Escape closes.
     const palette = page.locator('.colorbar-gradient');
     await expect(palette).toHaveAttribute('aria-expanded', 'false');

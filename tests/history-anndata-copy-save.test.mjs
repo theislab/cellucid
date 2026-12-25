@@ -67,7 +67,9 @@ async function page({
     pool: { get: hash => values.get(hash), hold: () => () => {}, load: async () => () => {} },
     historyRecord: id => session.histories.find(each => each.id === id),
   };
-  const dispatcher = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
+  const dispatcher = createActionDispatcher({
+    catalog: createActionCatalog(ACTION_DEFINITIONS), download: (blob, name) => calls.push(['download', name, blob.size]),
+  });
   const spool = {
     parts: [],
     async write(part) { this.parts.push(part); calls.push(['spool.write', part.size]); },
@@ -105,6 +107,9 @@ async function page({
     },
   };
   const notices = [];
+  // The job's card, once it is shown: its options, `onCancel` its Cancel.
+  const cards = {};
+  cards.next = new Promise(resolve => { cards.shown = resolve; });
   // An outcome is told by a notice of its own, or by the job's card where the work ran long enough to show it: the same words.
   const succeeded = (message, options = {}) => notices.push(['success', message, ...(options.reason === undefined ? [] : [options.reason])]);
   const failed = (message, options = {}) => {
@@ -132,17 +137,16 @@ async function page({
     // The page's computed data: no result's values here; it follows the file once a save changed it.
     computed: { statusOf: () => null, fileChanged: async (snapshot, { signal }) => calls.push(['fileChanged', snapshot, signal?.aborted === true]) },
     createSpool: async () => { calls.push(['spool']); return spool; },
-    download: (blob, name) => calls.push(['download', name, blob.size]),
     notifications: {
       warning: message => notices.push(['warning', message]),
       // Each notice: its kind, its words and its key (`reason`), when it has one.
       success: succeeded,
       error: failed,
-      progress: () => 'n1', updateProgress: () => {}, complete: (_id, ...told) => succeeded(...told), fail: (_id, ...told) => failed(...told), dismiss: () => {}, reveal: () => {},
+      progress: (_title, _share, options) => { cards.shown(options); return 'n1'; }, updateProgress: () => {}, complete: (_id, ...told) => succeeded(...told), fail: (_id, ...told) => failed(...told), cancelled: () => calls.push(['card.canceled']), dismiss: () => {}, reveal: () => {},
     },
     version: () => '0.9.7',
   });
-  return { dispatcher, calls, notices, actions, stop };
+  return { dispatcher, calls, notices, actions, spool, card: cards.next, stop };
 }
 
 function copied() {
@@ -216,6 +220,23 @@ test('a copy that fails: the spool\'s files are removed and nothing is downloade
   await assert.rejects(dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'r' }), /The link failed/);
   assert.deepEqual(calls.filter(([kind]) => kind.startsWith('spool') || kind === 'download'), [['spool'], ['spool.write', 7], ['spool.discard']]);
   stop();
+});
+
+test('a copy canceled on its card while the spool ends: the spool\'s files are removed and nothing is downloaded', async () => {
+  const run = await page();
+  const { finish } = run.spool;
+  run.spool.finish = async function finishCanceled() {
+    const file = await finish.call(this);
+    (await run.card).onCancel();
+    return file;
+  };
+  await assert.rejects(run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'r' }), isCancellation);
+  assert.deepEqual(run.calls.filter(([kind]) => kind.startsWith('spool') || kind === 'download'), [
+    ['spool'], ['spool.write', 2], ['spool.finish'], ['spool.discard'],
+  ]);
+  assert.deepEqual(run.calls.at(-1), ['card.canceled']);
+  assert.deepEqual(run.notices, []);
+  run.stop();
 });
 
 test('the person\'s click: a new file in the save dialog, closed once whole; a cancel mid-copy aborts it, never closes it', async () => {

@@ -1597,9 +1597,9 @@ test('every method has a validation test that runs its kernel', () => {
 /**
  * The engine's chain of `method` at `shape`, with each method it makes first at the options a run gives it
  * (`makerParams`), as `resolve.js` plans them, every pass read from a source that fetches it on each traversal; and
- * what a price of it downloads: each traversal a step reads from the source (`reads`), the bytes its pass fetches,
- * as `price.js` sums them for such a source. Null where the method computes from counts and the shape holds none
- * (`resolvedOn`).
+ * the bytes each pass fetches, by the step that reads it (`fetches`), and what a price of it is made of, as text
+ * (`madeOf`): its steps, each by its program's id, and the facts of its passes, which say how long a traversal takes to
+ * read. Null where the method computes from counts and the shape holds none (`resolvedOn`).
  */
 function fetchedChainAt(method, shape) {
   const run = [];
@@ -1618,8 +1618,13 @@ function fetchedChainAt(method, shape) {
   const fetches = methods.flatMap(own => own.fills.filter(fill => fill.pass !== undefined && fill.part !== 'order').map(fill => ({ step: fill.step, bytes: own.passes[fill.pass].facts.cost.fetchBytes })));
   // A second part laid out at the most before the first made its lengths is priced at the most too.
   const secondAtMost = methods.some(own => (own.second ?? null) !== null && own.second.least !== true);
-  return { steps, secondAtMost, downloadOf: price => fetches.reduce((sum, { step, bytes }) => sum + price.steps[step].reads * bytes, 0) };
+  const facts = methods.map(own => Object.values(own.passes).map(pass => pass.facts));
+  const madeOf = JSON.stringify({ steps, secondAtMost, fetches, facts }, (key, value) => (key === 'program' ? value.id : value));
+  return { steps, secondAtMost, fetches, madeOf };
 }
+
+/** What a chain downloads at `price`: each traversal a step reads from the source, the bytes its pass fetches, as `price.js` sums them for such a source. */
+const downloadOf = (price, fetches) => fetches.reduce((sum, { step, bytes }) => sum + price.steps[step].reads * bytes, 0);
 
 test('every method\'s chain is priced, one priced at the most it can take says why only a run tells, and a share of the cells never costs more time, download or memory than a larger share, on either transport and in any room; memory only where every cell fits the room on some number of workers', t => {
   holdMachine({ cores: 8, gangWorkers: null, kernelRuns: null });
@@ -1631,6 +1636,26 @@ test('every method\'s chain is priced, one priced at the most it can take says w
     if (isolated === undefined) delete globalThis.crossOriginIsolated;
     else Object.defineProperty(globalThis, 'crossOriginIsolated', isolated);
   });
+  // The chains of the shares of each method, on sizes on both sides of where the exact search gives way, and a latent of
+  // many columns; on a matrix of counts and one of other values, with an embedding of 2 dimensions and one of 3 (the
+  // drift grid's shapes). Shapes a method's chains are the same on (most ask nothing of counts or of an embedding) are
+  // one entry: a price is of the chain, the transport and the room alone.
+  const entries = [];
+  for (const [cells, width] of [[7_000, 24], [60_000, 24], [400_000, 50]]) {
+    for (const method of METHODS) {
+      const distinct = [];
+      for (const [holdsCounts, dims] of [true, false].flatMap(counts => [2, 3].map(dims => [counts, dims]))) {
+        const shares = [10, 25, 50, 100].map(percent => ({ percent, chain: fetchedChainAt(method, shapeFor(method, shapeAt(Math.round((cells * percent) / 100), width, holdsCounts, dims), usualAsked(method))) }));
+        // A method that computes from counts has no chain on a matrix of none.
+        if (shares.some(({ chain }) => chain === null)) continue;
+        const shape = `${holdsCounts ? 'counts' : 'no counts'}, ${dims} dimensions`;
+        const same = distinct.find(entry => entry.shares.every(({ chain }, at) => chain.madeOf === shares[at].chain.madeOf));
+        if (same === undefined) distinct.push({ method, size: `${cells} cells of ${width} columns`, shapes: [shape], shares });
+        else same.shapes.push(shape);
+      }
+      entries.push(...distinct);
+    }
+  }
   const gaps = [];
   const ceilings = new Set();
   const allowance = memoryAllowanceBytes();
@@ -1639,39 +1664,29 @@ test('every method\'s chain is priced, one priced at the most it can take says w
     // The whole allowance, and rooms where the larger chains fit on fewer workers, or on none.
     for (const room of [allowance, 2 * 2 ** 30, 2 ** 29]) {
       setWorkingSet('elsewhere', allowance - room);
-      // Sizes on both sides of where the exact search gives way, and a latent of many columns; a matrix of counts and one
-      // of other values, an embedding of 2 dimensions and one of 3 (the drift grid's shapes).
-      for (const [cells, width] of [[7_000, 24], [60_000, 24], [400_000, 50]]) {
-        for (const [holdsCounts, dims] of [true, false].flatMap(counts => [2, 3].map(dims => [counts, dims]))) {
-          for (const method of METHODS) {
-            const chains = [10, 25, 50, 100].map(percent => ({ percent, chain: fetchedChainAt(method, shapeFor(method, shapeAt(Math.round((cells * percent) / 100), width, holdsCounts, dims), usualAsked(method))) }));
-            // A method that computes from counts has no chain on a matrix of none.
-            if (chains.some(({ chain }) => chain === null)) continue;
-            const shares = chains.map(({ percent, chain }) => ({ percent, ...chain }));
-            // A share's plan is bounded by the plan of every cell (`kernel-run.js` `planFor`), as `price.js` asks it.
-            const whole = shares[shares.length - 1].steps;
-            const wholePrice = priceChain(whole);
-            // The one exception: where every cell fits the room on no number of workers, a share is planned on the most
-            // workers its own memory allows, as it is alone, and a smaller share may hold more than a larger one.
-            const unbound = wholePrice.peakBytes > wholePrice.roomBytes;
-            const where = `${method.id} (${transport}, a room of ${formatBytes(room)}, ${cells} cells of ${width} columns, ${holdsCounts ? 'counts' : 'no counts'}, ${dims} dimensions)`;
-            let before = null;
-            for (const { percent, steps, secondAtMost, downloadOf } of shares) {
-              const price = steps === whole ? wholePrice : priceChain(steps, { whole });
-              if (price.upTo || secondAtMost) ceilings.add(method.id);
-              if (unbound && steps !== whole) {
-                const alone = priceChain(steps);
-                if (price.workers !== alone.workers || price.peakBytes !== alone.peakBytes || price.ms !== alone.ms) gaps.push(`${where}: every cell fits on no number of workers, and a ${percent}% share is not planned as it is alone (${price.workers} workers, ${formatBytes(price.peakBytes)} against ${alone.workers}, ${formatBytes(alone.peakBytes)})`);
-              }
-              const said = { percent, ms: price.ms, bytes: price.peakBytes, download: downloadOf(price), workers: price.workers };
-              if (price.ms === null) gaps.push(`${where}: a program of it states no rate, so it has no price before its first run`);
-              else if (before !== null && (said.ms < before.ms || (!unbound && said.bytes < before.bytes) || said.download < before.download)) {
-                const of = ({ ms, bytes, download, workers }) => `${(ms / 1000).toFixed(1)} s, ${formatBytes(bytes)} held, ${formatBytes(download)} downloaded on ${workers} workers`;
-                gaps.push(`${where}: a ${before.percent}% share costs more than a ${percent}% one (${of(before)} against ${of(said)})`);
-              }
-              before = said;
-            }
+      for (const { method, size, shapes, shares } of entries) {
+        // A share's plan is bounded by the plan of every cell (`kernel-run.js` `planFor`), as `price.js` asks it.
+        const whole = shares[shares.length - 1].chain.steps;
+        const wholePrice = priceChain(whole);
+        // The one exception: where every cell fits the room on no number of workers, a share is planned on the most
+        // workers its own memory allows, as it is alone, and a smaller share may hold more than a larger one.
+        const unbound = wholePrice.peakBytes > wholePrice.roomBytes;
+        const where = `${method.id} (${transport}, a room of ${formatBytes(room)}, ${size}, ${shapes.join(' or ')})`;
+        let before = null;
+        for (const { percent, chain: { steps, secondAtMost, fetches } } of shares) {
+          const price = steps === whole ? wholePrice : priceChain(steps, { whole });
+          if (price.upTo || secondAtMost) ceilings.add(method.id);
+          if (unbound && steps !== whole) {
+            const alone = priceChain(steps);
+            if (price.workers !== alone.workers || price.peakBytes !== alone.peakBytes || price.ms !== alone.ms) gaps.push(`${where}: every cell fits on no number of workers, and a ${percent}% share is not planned as it is alone (${price.workers} workers, ${formatBytes(price.peakBytes)} against ${alone.workers}, ${formatBytes(alone.peakBytes)})`);
           }
+          const said = { percent, ms: price.ms, bytes: price.peakBytes, download: downloadOf(price, fetches), workers: price.workers };
+          if (price.ms === null) gaps.push(`${where}: a program of it states no rate, so it has no price before its first run`);
+          else if (before !== null && (said.ms < before.ms || (!unbound && said.bytes < before.bytes) || said.download < before.download)) {
+            const of = ({ ms, bytes, download, workers }) => `${(ms / 1000).toFixed(1)} s, ${formatBytes(bytes)} held, ${formatBytes(download)} downloaded on ${workers} workers`;
+            gaps.push(`${where}: a ${before.percent}% share costs more than a ${percent}% one (${of(before)} against ${of(said)})`);
+          }
+          before = said;
         }
       }
     }

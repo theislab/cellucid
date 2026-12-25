@@ -2,23 +2,15 @@ import { expect, test } from './helpers/test.mjs';
 import { whenActionsShown } from './helpers/dataset-ready.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { heldTimers, holdTimers, runOut } from './helpers/held-timers.mjs';
 import {
   TRANSPORT_BAR_HIDE_DELAY_MS,
 } from '../../assets/js/app/ui/modules/cinematic-camera/transport-bar.js';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=camera-transport-ci`;
-
-/* The assertions below straddle the product's own idle deadline. A margin of a
-   fifth of it on either side of every boundary is far larger than input
-   delivery latency, and a loaded runner can only make the product's timer fire
-   later, never earlier. */
-const STRADDLE_MARGIN_MS = Math.ceil(TRANSPORT_BAR_HIDE_DELAY_MS / 5);
-// Timer and performance.now() rounding differ by engine; a hide is "early"
-// only when it lands more than this before the deadline.
-const TIMER_ROUNDING_TOLERANCE_MS = 50;
 
 function observeProductErrors(page) {
   const errors = [];
@@ -38,7 +30,7 @@ function observeProductErrors(page) {
 
 async function openCameraPathWithTwoKeyframes(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -55,12 +47,11 @@ async function openCameraPathWithTwoKeyframes(page) {
   await whenActionsShown(page);
 }
 
-// One opening. The first step saves one keyframe, the second adds the one that makes a path;
-// the kept view of the last step comes after everything that reads a single view.
-test('navigation and Camera Path: the Navigation panel and Go to, the transport bar as a bounded strip, keyframes edited by keyboard, and the bar clear of the view title chips', async ({ page, browserName }) => {
+// One opening. The first step saves one keyframe, the second adds the one that makes a path.
+test('navigation and Camera Path: the Navigation panel and Go to, and the transport bar as a bounded strip', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -184,6 +175,12 @@ test('navigation and Camera Path: the Navigation panel and Go to, the transport 
 
     expect(productErrors).toEqual([]);
   });
+});
+
+// One opening: the kept view of the last step comes after everything that reads a single view.
+test('Camera Path: keyframes edited by keyboard, and the transport bar clear of the view title chips', async ({ page, browserName }) => {
+  const productErrors = observeProductErrors(page);
+  await openCameraPathWithTwoKeyframes(page);
 
   await test.step('keyframe list editing is keyboard operable, rejects bad durations, and keeps focus', async () => {
     const items = page.locator('.cinematic-keyframe-item');
@@ -258,6 +255,7 @@ test('navigation and Camera Path: the Navigation panel and Go to, the transport 
 
     // Escape abandons the edit and keeps focus on the label.
     await page.keyboard.press('Enter');
+    await expect(items.first().locator('.cinematic-keyframe-rename')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(items.first().locator('.cinematic-keyframe-rename')).toHaveCount(0);
     await expect(items.first().locator('.cinematic-keyframe-label')).toBeFocused();
@@ -324,55 +322,37 @@ test('sidebar work keeps the transport bar alive, and idle time still retires it
     return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
   });
 
-  // Working in the sidebar is activity: the Camera Path accordion that feeds
-  // this bar lives there. The last activity before this point is the second
-  // keyframe save. One sidebar move part-way through the countdown, then a
-  // check past the point where the *unrenewed* countdown would have expired,
-  // proves the move re-armed it: without the renewal the bar is already gone.
-  const renewAfterMs = TRANSPORT_BAR_HIDE_DELAY_MS - STRADDLE_MARGIN_MS * 2;
-  await page.waitForTimeout(renewAfterMs);
-  await expect(bar).toHaveClass(/visible/);
+  // The bar hides once this long passed without activity: its countdowns are held from here on, and run out when the
+  // test says so.
+  await holdTimers(page, TRANSPORT_BAR_HIDE_DELAY_MS);
+
+  // Working in the sidebar is activity: the Camera Path accordion that feeds this bar lives there. Each move starts the
+  // countdown again, so the one that stood before it retires nothing.
+  await page.mouse.move(sidebarPoint.x, sidebarPoint.y);
+  await expect.poll(async () => (await heldTimers(page)).length).toBeGreaterThan(0);
+  const before = await heldTimers(page);
   await page.mouse.move(sidebarPoint.x + 1, sidebarPoint.y + 1);
-  await page.waitForTimeout(STRADDLE_MARGIN_MS * 3);
+  await expect.poll(async () => (await heldTimers(page)).some(id => !before.includes(id))).toBe(true);
+  await runOut(page, before);
   await expect(bar).toHaveClass(/visible/);
 
-  // A pointer resting on the bar itself holds it open past the deadline.
-  await page.locator('.cinematic-transport-inner').hover();
-  await page.waitForTimeout(TRANSPORT_BAR_HIDE_DELAY_MS + STRADDLE_MARGIN_MS);
+  // A pointer resting on the bar itself holds it open: whatever runs out meanwhile, the bar stays.
+  const inner = page.locator('.cinematic-transport-inner');
+  const underPointer = () => inner.evaluate(element => element.matches(':hover'));
+  await inner.hover();
+  await expect.poll(underPointer).toBe(true);
+  await runOut(page);
   await expect(bar).toHaveClass(/visible/);
 
-  // Move the pointer off every surface and let it go idle. Timestamp the last
-  // activity the product sees and the moment the bar actually retires, in the
-  // page's own clock: it must survive the full deadline and then retire.
-  await page.evaluate(() => {
-    const target = document.querySelector('.cinematic-transport-bar');
-    const probe = { lastActivityAt: null, retiredAt: null };
-    const markActivity = () => {
-      probe.lastActivityAt = performance.now();
-    };
-    document.addEventListener('mousemove', markActivity, { passive: true });
-    document.addEventListener('mouseleave', markActivity, { capture: true });
-    new MutationObserver((records, observer) => {
-      if (!target.classList.contains('visible')) {
-        probe.retiredAt = performance.now();
-        observer.disconnect();
-        document.removeEventListener('mousemove', markActivity);
-        document.removeEventListener('mouseleave', markActivity, { capture: true });
-      }
-    }).observe(target, { attributes: true, attributeFilter: ['class'] });
-    window.__cellucidTransportIdleProbe = probe;
-  });
+  // The pointer off every surface: the bar stays until the countdown its last move started runs out, and then retires.
   await page.mouse.move(
     Math.round(page.viewportSize().width / 2),
     page.viewportSize().height - 20
   );
+  await expect.poll(underPointer).toBe(false);
+  await expect(bar).toHaveClass(/visible/);
+  await runOut(page);
   await expect(bar).not.toHaveClass(/visible/);
-  const idle = await page.evaluate(() => window.__cellucidTransportIdleProbe);
-  expect(idle.lastActivityAt).not.toBeNull();
-  expect(idle.retiredAt).not.toBeNull();
-  expect(idle.retiredAt - idle.lastActivityAt).toBeGreaterThanOrEqual(
-    TRANSPORT_BAR_HIDE_DELAY_MS - TIMER_ROUNDING_TOLERANCE_MS
-  );
 
   expect(productErrors).toEqual([]);
 });

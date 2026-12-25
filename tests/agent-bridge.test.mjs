@@ -404,7 +404,7 @@ test('the agent instructions: one text for every surface, the essentials first, 
   // A local agent connection (`cellucid mcp`): the connector's way of telling the settings, its own status tool, no deployed site.
   assert.match(instructionsFor('local'), /Cellucid tells you the person's settings after a tool result/);
   assert.ok(instructionsFor('local').includes('`cellucid_status`'));
-  assert.equal(instructionsFor('local').includes('https://www.cellucid.com'), false);
+  assert.equal(instructionsFor('local').includes('https://app.cellucid.com'), false);
   assert.equal(instructionsFor('local').split('\n\nConnection')[0], instructionsFor('connector').split('\n\nConnection')[0], 'one shared text');
   assert.throws(() => instructionsFor('email'), RangeError);
 });

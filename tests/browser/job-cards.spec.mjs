@@ -8,7 +8,8 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const APP_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&acceptance=job-cards`;
 /** A desktop window, and a phone's (the cards are as wide as it). */
@@ -16,13 +17,9 @@ const WIDTHS = Object.freeze([{ width: 1280, height: 800 }, { width: 390, height
 
 async function openQuietApp(page) {
   await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForPageAtRest(page);
-  await page.evaluate(async () => {
-    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-    getNotificationCenter().dismissAll();
-  });
-  await expect(page.locator('#notification-center > *')).toHaveCount(0);
+  await clearNotices(page);
 }
 
 /** The states a card can be in, by name (`partsThatDoNotFit` says what each is). */
@@ -40,6 +37,17 @@ async function jobNames(page) {
   const named = 'a column whose name is far longer than any card is wide (raw counts, first batch)';
   return [...titles.map(title => ({ title })), { title: `Load field: ${named}`, shortTitle: 'Load a field' }];
 }
+
+/**
+ * The cards looked at: every name in a card at work and in one that ended,
+ * whose buttons differ, and every state under the longest name. A title is
+ * made of the name alone and a line of the state alone (`job-card.js`), so
+ * every name in every state would measure the same texts again.
+ */
+const cardsOf = jobs => [
+  ...jobs.flatMap(names => ['every figure known', 'done'].map(state => ({ names, state }))),
+  ...STATES.map(state => ({ names: jobs.at(-1), state })),
+];
 
 /**
  * Show one card in one state, take it off again, and return its title or
@@ -88,16 +96,15 @@ function partsThatDoNotFit(page, names, state) {
   }, { names, state });
 }
 
-test('no job card\'s title or line takes more than one line, or is cut, at any state or width', async ({ page }) => {
-  await openQuietApp(page);
-  const jobs = await jobNames(page);
-  for (const size of WIDTHS) {
+for (const size of WIDTHS) {
+  test(`no job card's title or line takes more than one line, or is cut, at any state in a window ${size.width} px wide`, async ({ page }) => {
     await page.setViewportSize(size);
+    await openQuietApp(page);
     const wrong = [];
-    for (const names of jobs) for (const state of STATES) wrong.push(...await partsThatDoNotFit(page, names, state));
-    expect(wrong, `at ${size.width} px`).toEqual([]);
-  }
-});
+    for (const { names, state } of cardsOf(await jobNames(page))) wrong.push(...await partsThatDoNotFit(page, names, state));
+    expect(wrong).toEqual([]);
+  });
+}
 
 test('a card follows the width of the window with the title that fits, and the page raises no error for it', async ({ page }) => {
   // A card that says another title changes the size of the stack, which an observer watches: the change belongs to
@@ -117,7 +124,8 @@ test('a card follows the width of the window with the title that fits, and the p
     return first;
   }, whole);
   const title = page.locator(`[id="${id}"] .job-card-title`);
-  for (const [width, words] of [[1280, whole], [320, 'Load a field'], [1280, whole], [390, whole], [320, 'Load a field']]) {
+  // Each width's title differs from the one before it: a title read before the card followed is then the wrong one.
+  for (const [width, words] of [[320, 'Load a field'], [1280, whole], [320, 'Load a field'], [390, whole], [320, 'Load a field']]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(title, `at ${width} px`).toHaveText(words);
   }

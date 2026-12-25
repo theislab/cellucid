@@ -14,7 +14,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { pressAcross } from './helpers/press-across.mjs';
 import { lookAt } from './helpers/walk.mjs';
@@ -37,7 +37,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );
@@ -132,7 +132,13 @@ test("Detailed's Variable type select keeps the first choice in every direction;
     await inPanel.getByRole('button', { name: 'More options' }).click();
     await inPanel.locator('.analysis-options-group > .disclosure-header-row > .disclosure-header[aria-expanded="false"]').first().click();
     await lookAt(page, testInfo, 'correlation-variables', { subject: correlation });
+    // Half typed, it stays when the form lists its choices again, as it does for a page made elsewhere.
     await geneSearch.click();
+    await geneSearch.fill('GAP');
+    await page.evaluate(() => window._cellucidActions.dispatch('highlight.page.create', { name: 'Another' }).then(() => null));
+    await expect(inPanel.getByRole('button', { name: 'Another, no cells, cannot be selected' })).toBeVisible();
+    await expect(geneSearch).toHaveValue('GAP');
+    await expect(geneSearch).toBeFocused();
     await geneSearch.fill('GAPDH');
     await page.locator('.dropdown-item', { hasText: 'GAPDH' }).first().click();
     // Correlation runs on Run, never on a choice.

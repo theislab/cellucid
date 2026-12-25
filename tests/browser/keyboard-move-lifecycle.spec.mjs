@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { dispatchAppDrag } from './helpers/app-drag.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
 /* Cellucid moves things with the pointer in three places: a sidebar panel is
@@ -34,7 +34,7 @@ function observeProductErrors(page) {
 
 async function openPreparedDataset(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'

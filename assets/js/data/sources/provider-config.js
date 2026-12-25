@@ -29,7 +29,7 @@ export const PROVIDER_CONFIG = Object.freeze({
      * `cellucid serve`; elsewhere the app says where Drive works.
      */
     registeredOrigins: Object.freeze([
-      'https://www.cellucid.com',
+      'https://app.cellucid.com',
       'http://127.0.0.1:8765',
       'http://localhost:8765',
     ]),

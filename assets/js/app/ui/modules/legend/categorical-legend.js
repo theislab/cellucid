@@ -55,7 +55,7 @@ import { bindListKeys, focusRowControl, focusedRowControl } from '../../componen
 import { undoKeys } from '../state/shared.js';
 import { createShape } from '../../components/shape.js';
 import { voteCountNodes } from '../community-annotation/dom.js';
-import { createPressHold } from '../../core/press-hold.js';
+import { createPressHold, pressUnderWay } from '../../core/press-hold.js';
 import { writeText } from '../../../utils/dom-utils.js';
 
 const CATEGORY_DRAG_MIME = 'application/x-cellucid-category';
@@ -457,9 +457,13 @@ export function initCategoricalLegend(options) {
   const lifecycle = new AbortController();
   const transientClosers = new Set();
   let destroyed = false;
-  // A vote, the repository's access or its connection changing elsewhere
-  // builds the legend again: never under a press in it (`press-hold.js`).
+  // A vote, the repository's access or its connection changing elsewhere, a
+  // category renamed, merged or moved there: each builds the field's legend
+  // again, never under a press in it (`press-hold.js`).
   const holdForPress = createPressHold(legendEl, lifecycle.signal);
+  // Whether that waits for a press now. The field may have other categories
+  // than the rows stand for meanwhile, so nothing is written into them.
+  let rebuildWaits = false;
 
   // Dragging a native color picker fires `input` many times per frame, and
   // every recolor rebuilds the whole color buffer: the swatch follows each
@@ -658,7 +662,7 @@ export function initCategoricalLegend(options) {
       );
     }
     // Highlight buttons exist only while annotating.
-    if (!renderedAnnotating) return;
+    if (!renderedAnnotating || rebuildWaits) return;
     const field = state.getActiveField();
     if (field === null || field.kind !== FieldKind.CATEGORY) return;
     const model = requireCategoricalLegendModel(
@@ -680,7 +684,9 @@ export function initCategoricalLegend(options) {
     if (destroyed) {
       throw new Error('Categorical legend received an event after destruction');
     }
+    rebuildWaits = pressUnderWay(legendEl);
     holdForPress(() => {
+      rebuildWaits = false;
       const field = state.getActiveField();
       if (field === null || field.kind !== FieldKind.CATEGORY) return;
       const model = state.getLegendModel(field);
@@ -766,6 +772,7 @@ export function initCategoricalLegend(options) {
       activeField,
       state.getLegendModel(activeField)
     );
+    if (renderedField === activeField && rebuildWaits) return;
     if (renderedField !== activeField) {
       // The active field changed (another view was selected, or the view was
       // recolored) and its legend has not been drawn yet: draw it.
@@ -818,7 +825,7 @@ export function initCategoricalLegend(options) {
       writeText(renderedPrediction.limit, predictionLimitLine(model));
     }
     renderedMissingRow?.(counts);
-    if (annotationAvailabilityChanged) renderCategoricalLegend(field, model);
+    if (annotationAvailabilityChanged) buildAgain(field, model);
   }
 
   /**
@@ -854,7 +861,8 @@ export function initCategoricalLegend(options) {
    * included): rows already drawn for this field from the same basis stay
    * the same elements and follow its state and counts in place, so a
    * re-selection detaches nothing, keeps the list's scroll and leaves an
-   * open rename or color picker where it is. Otherwise the legend is built.
+   * open rename or color picker where it is. Otherwise the legend is built:
+   * another field's at once, this one's once no press in it is under way.
    */
   function showCategoricalLegend(field, model) {
     if (destroyed) {
@@ -874,7 +882,14 @@ export function initCategoricalLegend(options) {
         return;
       }
     }
-    renderCategoricalLegend(field, model);
+    if (renderedField === field) buildAgain(field, model);
+    else renderCategoricalLegend(field, model);
+  }
+
+  /** The legend of the field shown, built again: what is pressed in it acts by its name, so that waits for the press. */
+  function buildAgain(field, model) {
+    if (pressUnderWay(legendEl)) rerenderIfActiveCategory();
+    else renderCategoricalLegend(field, model);
   }
 
   // Of the field the legend shows, beside its heading, whatever its list is scrolled to.
@@ -896,6 +911,7 @@ export function initCategoricalLegend(options) {
 
     closeTransientInteractions();
     isRendering = true;
+    rebuildWaits = false;
     try {
       // A redraw of the field shown (a rename, a vote, a count, a choice of
       // the field it is already colored by) keeps the list where the person
@@ -1226,6 +1242,8 @@ export function initCategoricalLegend(options) {
     const categories = model.categories;
     const labels = categories.map(formatCategoryLabel);
     shownNames = nameList(labels, shownNames);
+    // Every row is built anew.
+    shownNames.keep([]);
     // As every list of the field's categories (`utils/category-order.js`).
     const rowIndices = model.order;
 
@@ -1375,6 +1393,7 @@ export function initCategoricalLegend(options) {
           if (first < windowStart) windowEl.prepend(buildRows(first, windowStart));
           if (last > windowEnd) windowEl.append(buildRows(windowEnd, last));
         }
+        shownNames.keep(windowEl.querySelectorAll('.legend-label-main'));
         windowStart = first;
         windowEnd = last;
         StyleManager.setVariable(windowEl, '--legend-virtual-offset', `${first * stride}px`);
@@ -2012,7 +2031,7 @@ export function initCategoricalLegend(options) {
    * stopped) leaves no checkbox showing it.
    */
   function syncCategoryState() {
-    if (destroyed || isRendering || renderedField === null) return;
+    if (destroyed || isRendering || rebuildWaits || renderedField === null) return;
     const field = state.getActiveField();
     if (field !== renderedField || renderedModel === null) return;
     syncRows(field, renderedModel);

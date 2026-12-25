@@ -45,7 +45,6 @@ const REQUIRED_ROOT_ASSETS = Object.freeze([
   // The in-app Cite dialog reads the citation from here at runtime, so a
   // server that serves a cached build must carry it too.
   'CITATION.cff',
-  'browserconfig.xml',
   // The accessibility statement, linked from the app's footer.
   'accessibility.html',
   // Browsers ask for /favicon.ico on their own; every page links this one.
@@ -91,7 +90,6 @@ const MIME_BY_EXTENSION = Object.freeze({
   '.wasm': 'application/wasm',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.woff2': 'font/woff2',
-  '.xml': 'application/xml; charset=utf-8',
 });
 
 export function assertPortableAssetPath(path) {
@@ -145,12 +143,12 @@ function extractBuildId(indexBytes) {
   ));
   if (matches.length !== 1) {
     throw new ContractError('inventory-build-id-meta',
-      'index.html must contain exactly one exact cellucid web build id meta tag.'
+      'index.html must contain exactly one exact Cellucid web build id meta tag.'
     );
   }
   const buildId = matches[0][1];
   if (!BUILD_ID_PATTERN.test(buildId)) {
-    throw new ContractError('inventory-build-id-form', 'The cellucid web build id is not canonical.');
+    throw new ContractError('inventory-build-id-form', 'The Cellucid web build id is not canonical.');
   }
   return buildId;
 }
@@ -166,7 +164,7 @@ export const STAMPED_BUILD_ID_PATTERN = /^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/;
 function normalizeIndexForDigest(indexBytes) {
   const html = indexBytes.toString('utf8');
   if (!BUILD_ID_META.test(html)) {
-    throw new ContractError('inventory-build-id-meta', 'index.html must carry the cellucid web build id meta tag.');
+    throw new ContractError('inventory-build-id-meta', 'index.html must carry the Cellucid web build id meta tag.');
   }
   return Buffer.from(html.replace(BUILD_ID_META, '$1BUILD$3'), 'utf8');
 }
@@ -386,7 +384,7 @@ export async function stampedStylesheets({ rootDir, paths }) {
 export async function staleStylesheets({ rootDir, stylesheets }) {
   const exactRoot = resolve(rootDir);
   const stale = [];
-  for (const [path, text] of [...stylesheets].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [path, text] of [...stylesheets].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
     const absolutePath = join(exactRoot, ...path.split('/'));
     const bytes = Buffer.from(text, 'utf8');
     if (!(await readFile(absolutePath)).equals(bytes)) stale.push({ path, absolutePath, bytes });
@@ -904,7 +902,7 @@ export async function stalePages({ rootDir, paths, stylesheets, page }) {
 // footer links and carry their own canonicals; they are not listed, because
 // the build date is not the day they changed.
 const SITEMAP_FILENAME = 'sitemap.xml';
-export const SITE_URL = 'https://www.cellucid.com/';
+export const SITE_URL = 'https://app.cellucid.com/';
 
 // /.well-known/security.txt (RFC 9116): where to report a vulnerability. Its
 // contact is the one SECURITY.md names, its policy is SECURITY.md as GitHub
@@ -924,7 +922,7 @@ export function renderSecurityTxt(buildId) {
   const built = new Date(`${buildId.slice(0, 10)}T00:00:00Z`);
   const expires = new Date(built.getTime() + SECURITY_TXT_LIFETIME_DAYS * 86_400_000);
   return Buffer.from(
-    '# Report security problems in Cellucid (www.cellucid.com and its\n'
+    '# Report security problems in Cellucid (app.cellucid.com and its\n'
       + '# packages) privately to the contact below, as the policy describes.\n'
       + `Contact: ${SECURITY_CONTACT}\n`
       + `Expires: ${expires.toISOString().replace('.000Z', 'Z')}\n`

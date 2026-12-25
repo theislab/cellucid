@@ -13,12 +13,13 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
-import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
+import { notificationsMark, notificationsShown, whenNotified } from './helpers/what-pages-said.mjs';
 import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -44,7 +45,7 @@ function collectBrowserErrors(page) {
 
 async function openFullFixture(page, input, file) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator(input), file);
@@ -184,7 +185,7 @@ for (const [format, input, file] of [
       await clickLoadSession(page);
       await (await chooserPromise).setFiles(sessionPath);
       await expect.poll(() => mappingGroup(page, 'knn')).toBe('scvi_connectivities');
-      expect(await edgeCount(page)).toBe(EXPECTED.knn.scvi_connectivities.n_edges);
+      await expect.poll(() => edgeCount(page)).toBe(EXPECTED.knn.scvi_connectivities.n_edges);
 
       // None removes the graph: no edges, and the KNN tool says so.
       await page.locator('#data-mapping-knn').selectOption('');
@@ -362,6 +363,7 @@ for (const [format, input, file] of [
       const method = form.getByRole('combobox', { name: 'Method' });
       const unfold = async () => {
         await more.click();
+        await expect(testOptions).toBeVisible();
         if ((await testOptions.getAttribute('aria-expanded')) !== 'true') await testOptions.click();
       };
       await unfold();
@@ -392,7 +394,7 @@ for (const [format, input, file] of [
       await expression.selectOption('X');
       await apply(page);
       await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
-      await expect(page.locator('.notification', { hasText: 'Removed: coloring of PPBP' })).toBeVisible();
+      await whenNotified(page, /Removed: coloring of PPBP/);
       expect(await activeGene(page)).toBeNull();
 
       expect(errors).toEqual([]);
@@ -562,7 +564,11 @@ for (const [format, input, file] of [
       // PCA columns 2 and 3 turned on as the 2D default, with velocity_pca read
       // at the same columns.
       const pca = rowOf(page, 'X_pca');
-      await pca.locator('.data-mapping-enable').check();
+      // It comes into the vectors' list beside a box pressed just then, which does what it says.
+      await pressAcross(page, box('X_tsne', 'velocity_tsne'), () => pca.locator('.data-mapping-enable').evaluate(input => input.click()));
+      await expect(box('X_tsne', 'velocity_tsne')).not.toBeChecked();
+      await box('X_tsne', 'velocity_tsne').check();
+      await expect(pca.locator('.data-mapping-enable')).toBeChecked();
       await pca.locator('.data-mapping-edit').click();
       await pca.locator('.data-mapping-axes').selectOption('2');
       const index = await pca.getAttribute('data-row');

@@ -26,7 +26,7 @@ import { emptyAreas } from './helpers/expanded-view.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { pressWithoutFocus } from './helpers/press-without-focus.mjs';
 import { linesUnderRun, resultFacts, resultLine } from './helpers/result-line.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
 
 const DATASET = 'analysis-enrichment';
@@ -63,7 +63,7 @@ async function openEnrichment(page) {
     ? route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: JSON.stringify({ schema: 2, default: DATASET, datasets: [{ id: DATASET, path: file }] }) })
     : fulfillFile(route, bytes)));
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   await waitForPageAtRest(page);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });

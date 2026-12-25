@@ -15,7 +15,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
@@ -107,7 +107,7 @@ function observeProductErrors(page) {
 async function openDE(page) {
   await serve(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // The opening over (a step taken before the history begins is not recorded) and the analyses loaded.
   await waitForDatasetReady(page, CELLS);
   await whenStartupCodeLoaded(page);
@@ -117,10 +117,11 @@ async function openDE(page) {
   await header.click();
   const panel = page.locator('#analysis-panel-differential');
   await expect(panel).toBeVisible();
+  await page.evaluate(() => { window.__openedWith = structuredClone(window._comparisonModule.getUI('differential')._options); });
   return panel;
 }
 
-/** Puts back every option the panel opened with (kept on the page by the test). */
+/** Puts back every option the panel opened with (`openDE` keeps them on the page). */
 function resetOptions(page) {
   return page.evaluate(() => {
     window._comparisonModule.getUI('differential').setOptions(structuredClone(window.__openedWith));
@@ -163,11 +164,10 @@ const categories = (a, b) => ({
   categoriesB: { mode: 'subset', ids: b },
 });
 
-// One opening, the runs in turn. A step starts from the options the panel opened with.
-test('differential expression options: categories and swap, overlapping and small groups, Within, every category across samples, a number, samples of unequal depth, and a field made while the panel is open', async ({ page }) => {
+// Each test one opening, its runs in turn. A step starts from the options the panel opened with.
+test('differential expression options: categories and swap, overlapping and small groups, Within, and a field made while the panel is open', async ({ page }) => {
   const errors = observeProductErrors(page);
   const panel = await openDE(page);
-  await page.evaluate(() => { window.__openedWith = structuredClone(window._comparisonModule.getUI('differential')._options); });
 
   await test.step('categories as groups, swap, and a free p threshold drawn without testing again', async () => {
     await setOptions(page, categories(['A'], ['B', 'C']));
@@ -258,6 +258,46 @@ test('differential expression options: categories and swap, overlapping and smal
     expect(errors).toEqual([]);
   });
 
+  await test.step("a field made while the panel is open is a choice at once, and an agent's groups keep one form", async () => {
+    // Every option back to what the panel opened with: the step sets its own in full.
+    await resetOptions(page);
+    await setOptions(page, categories(['A'], ['B']));
+    const outcome = await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      const actions = getActions();
+      const tree = () => window._cellucidHistories.current().active;
+      const stepsBefore = tree().steps.size;
+      await actions.dispatch('highlight.category', { field: { source: 'obs', key: 'cluster' }, categories: ['A'], page: 'Probe' });
+      await actions.dispatch('field.create-from-pages', { key: 'probe_field', pages: [{ page: 'Probe', label: 'In A' }], uncovered_label: 'Elsewhere' });
+      // Named at once, with groups in another order than the field's: kept in the field's order.
+      const set = await actions.dispatch('analysis.differential.set', {
+        options: { field: 'probe_field', categoriesA: { mode: 'subset', ids: ['Elsewhere'] }, categoriesB: { mode: 'subset', ids: ['In A'] } },
+      });
+      const ab = await actions.dispatch('analysis.differential.set', {
+        options: { field: 'cluster', categoriesA: { mode: 'subset', ids: ['C', 'A'] }, categoriesB: { mode: 'subset', ids: ['B'] } },
+      });
+      // Every step the actions and their observed state changes record is in
+      // once the history is idle (no fixed wait: the condition itself).
+      await window._cellucidHistories.current().idle();
+      // The steps from the first action on (the setup's own `_setOptions` above is a change outside the history).
+      const all = [...tree().steps.values()].slice(stepsBefore).map(step => step.type);
+      const steps = all.slice(all.indexOf('highlight.category'));
+      return { changed: set.outcome?.changed ?? null, abChanged: ab.outcome?.changed ?? null, steps, options: window._comparisonModule.getUI('differential')._options.categoriesA };
+    });
+    expect(outcome.changed).toContain('field');
+    expect(outcome.abChanged).toContain('categoriesA');
+    expect(outcome.options).toEqual({ mode: 'subset', ids: ['A', 'C'] });
+    expect(outcome.steps).not.toContain('history.outside-change');
+    // The person's selects offer it too (Field, Within and Replicates list the categorical fields).
+    await expect.poll(() => panel.locator('select option[value="probe_field"]').count()).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+  });
+});
+
+test('differential expression across samples: every category in one run, each stage over a reference, two visits, a number, and days within each donor', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const panel = await openDE(page);
+
   await test.step('every category in one run: the genes that differ among three stages, a category opened by a press, and back', async () => {
     await resetOptions(page);
     // Several groups are compared across samples, so Replicates is asked for.
@@ -299,6 +339,7 @@ test('differential expression options: categories and swap, overlapping and smal
     await run(panel);
     await expect(resultLine(panel)).toHaveText(/^\d of 2 comparisons (?:with significant genes|differ)$/);
     const show = panel.getByLabel('Comparison with early shown');
+    await expect(show.locator('option')).toHaveCount(4);
     const listed = await show.locator('option').allTextContents();
     expect(listed[0]).toBe('Every comparison');
     expect([...listed].sort()).toEqual(['Any difference', 'Every comparison', 'late over early', 'mid over early']);
@@ -384,6 +425,11 @@ test('differential expression options: categories and swap, overlapping and smal
     await more.click();
     expect(errors).toEqual([]);
   });
+});
+
+test('differential expression of samples: counts of unequal depth, enough donors, and one category against another', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const panel = await openDE(page);
 
   await test.step('counts of samples of unequal depth: the caution offers the quasi-likelihood, which the workers fit', async () => {
     await resetOptions(page);
@@ -457,41 +503,6 @@ test('differential expression options: categories and swap, overlapping and smal
     expect(results.filter(({ adjustedPValue }) => adjustedPValue < 0.05)).toEqual([]);
     // What it is a difference in is said where the panel has the room for it, which each engine's text widths decide.
     await expect(panel.locator('.js-plotly-plot .xtitle')).toHaveText(/^Difference( in log2FC)?, A less B$/);
-    expect(errors).toEqual([]);
-  });
-
-  await test.step("a field made while the panel is open is a choice at once, and an agent's groups keep one form", async () => {
-    // Every option back to what the panel opened with: the step sets its own in full.
-    await resetOptions(page);
-    await setOptions(page, categories(['A'], ['B']));
-    const outcome = await page.evaluate(async () => {
-      const { getActions } = await import('/assets/js/app/actions/index.js');
-      const actions = getActions();
-      const tree = () => window._cellucidHistories.current().active;
-      const stepsBefore = tree().steps.size;
-      await actions.dispatch('highlight.category', { field: { source: 'obs', key: 'cluster' }, categories: ['A'], page: 'Probe' });
-      await actions.dispatch('field.create-from-pages', { key: 'probe_field', pages: [{ page: 'Probe', label: 'In A' }], uncovered_label: 'Elsewhere' });
-      // Named at once, with groups in another order than the field's: kept in the field's order.
-      const set = await actions.dispatch('analysis.differential.set', {
-        options: { field: 'probe_field', categoriesA: { mode: 'subset', ids: ['Elsewhere'] }, categoriesB: { mode: 'subset', ids: ['In A'] } },
-      });
-      const ab = await actions.dispatch('analysis.differential.set', {
-        options: { field: 'cluster', categoriesA: { mode: 'subset', ids: ['C', 'A'] }, categoriesB: { mode: 'subset', ids: ['B'] } },
-      });
-      // Every step the actions and their observed state changes record is in
-      // once the history is idle (no fixed wait: the condition itself).
-      await window._cellucidHistories.current().idle();
-      // The steps from the first action on (the setup's own `_setOptions` above is a change outside the history).
-      const all = [...tree().steps.values()].slice(stepsBefore).map(step => step.type);
-      const steps = all.slice(all.indexOf('highlight.category'));
-      return { changed: set.outcome?.changed ?? null, abChanged: ab.outcome?.changed ?? null, steps, options: window._comparisonModule.getUI('differential')._options.categoriesA };
-    });
-    expect(outcome.changed).toContain('field');
-    expect(outcome.abChanged).toContain('categoriesA');
-    expect(outcome.options).toEqual({ mode: 'subset', ids: ['A', 'C'] });
-    expect(outcome.steps).not.toContain('history.outside-change');
-    // The person's selects offer it too (Field, Within and Replicates list the categorical fields).
-    await expect.poll(() => panel.locator('select option[value="probe_field"]').count()).toBeGreaterThan(0);
     expect(errors).toEqual([]);
   });
 });

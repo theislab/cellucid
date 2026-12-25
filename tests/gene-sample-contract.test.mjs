@@ -26,7 +26,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 // The plans asserted here weigh this machine's speed: held at rest (`helpers/machine-at-rest.mjs`).
-import './helpers/machine-at-rest.mjs';
+import { holdMachineAtRest } from './helpers/machine-at-rest.mjs';
 
 import { annData, countingStore, dataFrame, dense, mapping, sparse, strings } from './helpers/anndata-store.mjs';
 import { indexesKept } from './helpers/kept-indexes.mjs';
@@ -1511,12 +1511,12 @@ function entryEnds(values) {
  * sample the opening fitted, the matrix chunks its first gene fetched
  * (`fetched`: none of what is kept), and its values checked on the sample.
  */
-async function keptVisit(disk, tree, values, link, { grow = false } = {}) {
+async function keptVisit(disk, tree, values, link, { grow = false, cellSubset = { mode: 'auto' } } = {}) {
   const identity = { kind: 'remote', key: 'host:atlas', version: `md5:${'2'.repeat(32)}:1` };
   const counting = countingStore(tree);
   const root = await openZarr(counting.store, { decodedChunkCacheBytes: 0 });
   const reader = new AnnDataReader();
-  await reader.open(root, { format: ZARR_FORMAT, name: 'atlas.zarr', link, cellSubset: { mode: 'auto' }, keptIndexes: { identity, environment: disk.environment } });
+  await reader.open(root, { format: ZARR_FORMAT, name: 'atlas.zarr', link, cellSubset, keptIndexes: { identity, environment: disk.environment } });
   const sample = reader.geneSample;
   const subset = reader.cellSubset;
   const before = counting.fetched.length;
@@ -1524,7 +1524,7 @@ async function keptVisit(disk, tree, values, link, { grow = false } = {}) {
   const fetched = counting.fetched.slice(before).filter(key => key.startsWith('X/'));
   const cells = await openCells(reader);
   const gene = geneOf(values, 3);
-  for (let i = 0; i < (sample?.cells ?? N_OBS); i++) assert.equal(column[i], gene[cells[i]], `open cell ${i}`);
+  for (let i = 0; i < (sample?.cells ?? cells.length); i++) assert.equal(column[i], gene[cells[i]], `open cell ${i}`);
   // The top-up's first step: genes for the cells the target priced.
   let grown = null;
   if (grow && sample?.fit?.growTo != null) {
@@ -1600,6 +1600,57 @@ test('a later visit over a link nothing has measured nor remembered reads its fi
     priced[rate] = growTo;
   }
   assert.ok(priced[1] <= priced[4], `a lower-bound link prices no more (${priced[1]} at a quarter of the rate, ${priced[4]})`);
+});
+
+test('genes read for every open cell on one visit are read for every open cell on the next, from the index it kept, however slow the link or the machine measures then', async t => {
+  const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
+  const { tree, values } = atlas();
+  const fast = () => slowLink(1e6);
+  t.after(() => holdMachineAtRest());
+  for (const [cells, cellSubset] of [['every cell', { mode: 'auto' }], ['a uniform share', { mode: 'subsample', method: 'uniform', fraction: 0.5, seed: 3 }]]) {
+    const disk = opfsOnDisk();
+    t.after(() => disk.cleanup());
+    const first = await keptVisit(disk, tree, values, fast(), { cellSubset });
+    assert.deepEqual([first.sample, first.cellOrder], [null, null], `${cells}: over a fast link, in the order they open in without a sample`);
+    assert.ok(first.fetched.some(key => !key.startsWith('X/indptr/')), `${cells}: the first visit reads the matrix`);
+    for (const [again, link, machine] of [['a slower link', slowLink(4), {}], ['a machine slow to decode', fast(), { decodeBytesPerMs: 40 }]]) {
+      // The same cells with nothing kept are sampled: the measure alone would choose another order.
+      holdMachineAtRest(machine);
+      const empty = opfsOnDisk();
+      t.after(() => empty.cleanup());
+      const without = await keptVisit(empty, tree, values, link, { cellSubset });
+      assert.equal(without.cellOrder?.method, 'blocks', `${cells}, ${again}: a sample where nothing is kept`);
+      const later = await keptVisit(disk, tree, values, link, { cellSubset });
+      holdMachineAtRest();
+      assert.deepEqual([later.sample, later.cellOrder], [null, null], `${cells}, ${again}: no sample, in the order the index is kept under`);
+      assert.deepEqual(later.cells, first.cells);
+      assert.deepEqual(later.fetched.filter(key => !key.startsWith('X/indptr/')), [], `${cells}, ${again}: no entry of the matrix is read again`);
+    }
+  }
+});
+
+test('a kept index of every open cell counts only where it serves them, and in the first gene\'s time', async () => {
+  const { tree } = atlas();
+  const root = await openZarr(countingStore(tree).store, { decodedChunkCacheBytes: 0 });
+  const context = { valuesOnDemand: true, decodedChunkBytes: 1e9, budgets: { allowanceBytes: 1e12, columnIndexBytes: 1e12 }, link: slowLink(60).snapshot(), geneTargetMs: 2000 };
+  const nothing = { rows: 0, ends: [], values: true };
+  const uniform = { mode: 'subsample', method: 'uniform', k: 2000, seed: 3 };
+  const orderWith = async (request, keptIndexRows, more = {}) => (await resolveCellSubset(root, request, { ...context, ...more, keptIndexRows })).cellOrder?.method ?? null;
+  const inFileOrder = index => async spec => (spec === null ? index : nothing);
+  const inOwnOrder = index => async spec => (spec?.method === 'uniform' && spec.cellOrder === undefined ? index : nothing);
+  // Its row pointers, which it is held against, come in the first gene's time over this link; its values would not.
+  assert.equal(await orderWith({ mode: 'auto' }, inFileOrder({ rows: N_OBS, ends: [N_OBS], values: true })), null);
+  assert.equal(await orderWith({ mode: 'auto' }, inFileOrder({ rows: N_OBS, ends: [N_OBS], values: false })), 'blocks');
+  // Not of every open cell; nor one memory does not hold.
+  assert.equal(await orderWith({ mode: 'auto' }, inFileOrder({ rows: 5000, ends: [5000], values: true })), 'blocks');
+  assert.equal(await orderWith({ mode: 'auto' }, inFileOrder({ rows: N_OBS, ends: [N_OBS], values: true }), { budgets: { allowanceBytes: 1e12, columnIndexBytes: 40_000 } }), 'blocks');
+  // A share's own, ending with its last cell; a larger share's may hold these cells in no order of theirs.
+  assert.equal(await orderWith(uniform, inOwnOrder({ rows: 2000, ends: [2000], values: true })), null);
+  assert.equal(await orderWith(uniform, inOwnOrder({ rows: 3000, ends: [3000], values: true })), 'blocks');
+  // Every cell's, for a share whose rows are read in open order (few of the store's chunks): its genes do not go through it.
+  assert.equal(await orderWith(uniform, inFileOrder({ rows: N_OBS, ends: [N_OBS], values: true })), 'blocks');
+  // Every open cell asked for: the order they are kept in, whatever a sample's order holds of them.
+  assert.equal(await orderWith({ mode: 'all', genes: 'all' }, async spec => (spec === null ? { rows: N_OBS, ends: [N_OBS], values: true } : { rows: 300, ends: [300], values: true })), null);
 });
 
 test('over a link nothing has measured, a first gene with nothing kept reads the fewest cells in the file\'s cell order; a local file\'s link is not such a link', async () => {
@@ -1902,6 +1953,34 @@ test('a person\'s Genes read for takes over from the top-up, which stops keeping
   });
   assert.deepEqual(steps.map(step => step.to), [50_000], 'the top-up stopped before its step read anything');
   assert.equal(state.getGeneSampleGrowth(), null);
+});
+
+test('between two steps of the top-up, Stop ends it, and a person\'s Genes read for is the only read after it', async () => {
+  // Between two steps no read is under way: what a person does then falls on the next step's price.
+  const between = async act => {
+    const { state, clock, steps } = await toppingState({ cells: 1000, of: 50_000 });
+    const priced = state.geneSampleCost.bind(state);
+    const ended = Promise.withResolvers();
+    let asked = null;
+    state.geneSampleCost = (...args) => {
+      if (steps.length === 1 && asked === null) asked = act(state, ended.promise);
+      return priced(...args);
+    };
+    await onClock(() => clock.now, async () => {
+      await state.topUpGeneSample(3000);
+      ended.resolve();
+      await asked;
+    });
+    assert.notEqual(asked, null, 'the top-up was about to make a second step');
+    return steps.map(step => step.to);
+  };
+  assert.equal((await between(async state => state.stopReadingGenesForMoreCells())).length, 1);
+  const read = await between((state, ended) => {
+    // The cells' totals take longer than any step the top-up would still make: none comes in between.
+    state.prepareCellTotals = () => ended;
+    return state.readGenesForMoreCells(50_000, { heavy: async () => {} });
+  });
+  assert.deepEqual([read.length, read[1]], [2, 50_000]);
 });
 
 test('an analysis about to read genes holds the sample still: the top-up stops, settles, and makes no further step', async () => {

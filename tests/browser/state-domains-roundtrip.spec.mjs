@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
@@ -201,7 +201,7 @@ function legendRow(page, label) {
 
 async function openCurrentUi(page) {
   await page.goto(CURRENT_UI_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForDatasetReady(page, 120);
@@ -258,8 +258,10 @@ async function highlightCellCategory(page, skip = 0) {
   await page.mouse.up();
   await page.keyboard.up('Alt');
   await page.mouse.move(point.x + 40, point.y + 40);
+  // The controls go with the press; the group is there once its step is done.
   await page.locator('#annotation-confirm-btn').click();
   await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
+  await whenActionsDone(page);
 }
 
 async function dragCanvas(page, dx, dy) {
@@ -273,7 +275,7 @@ async function dragCanvas(page, dx, dy) {
   await page.mouse.up();
 }
 
-test('every domain changed through the interface comes back exactly', async ({ page }) => {
+test('what the cells show, changed through the interface, comes back exactly: the field, its filter, colors and names, and the highlights', async ({ page }) => {
   test.setTimeout(240_000);
   const errors = collectProductErrors(page);
   await openCurrentUi(page);
@@ -352,6 +354,13 @@ test('every domain changed through the interface comes back exactly', async ({ p
     return Array.from(state.cellIdentity.toOriginal(group.cellIndices)).sort((a, b) => a - b);
   });
   expect(highlights.pages[0].groups[0].cells).toEqual(gammaRows);
+  expect(errors).toEqual([]);
+});
+
+test('how the page stands, changed through the interface, comes back exactly: the camera and its path, the settings and the panels', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors = collectProductErrors(page);
+  await openCurrentUi(page);
 
   await roundTrip(page, {
     name: 'camera',
@@ -411,6 +420,13 @@ test('every domain changed through the interface comes back exactly', async ({ p
   });
   await expect(page.locator('#sidebar')).not.toHaveClass(/hidden/);
   await expect(page.locator('#floating-panels-root #navigation-section')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('the analyses, the cells hidden one by one, the gene sets and the views, changed, come back exactly', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors = collectProductErrors(page);
+  await openCurrentUi(page);
 
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   // Which row is open is how the page is arranged; what is chosen in one is the analyses' own.
@@ -475,14 +491,17 @@ test('per-view state comes back for the live view and a kept view alike', async 
   const errors = collectProductErrors(page);
   await openCurrentUi(page);
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await page.locator('#split-keep-view-btn').click();
   await expect(page.locator('.split-badge')).toHaveCount(2);
   // The kept view is focused: its own filter, color, field and hidden cells.
   await legendRow(page, 'alpha').locator('.legend-checkbox').uncheck();
   await legendRow(page, 'beta').locator('.legend-color-input').fill('#123456');
+  await whenActionsDone(page);
   await page.evaluate(() => window._cellucidState.setCellVisibility(Uint32Array.of(3), false));
   // The live view: another field.
   await page.locator('.split-badge').nth(0).locator('.split-badge-select').click();
+  await whenActionsDone(page);
   await page.locator('#continuous-field').selectOption({ label: 'score' });
 
   await roundTrip(page, {
@@ -493,8 +512,10 @@ test('per-view state comes back for the live view and a kept view alike', async 
       await p.locator('#categorical-field').selectOption({ label: 'cell_type' });
       await legendRow(p, 'gamma').locator('.legend-checkbox').uncheck();
       await p.locator('.split-badge').nth(1).locator('.split-badge-select').click();
+      await whenActionsDone(p);
       await legendRow(p, 'alpha').locator('.legend-checkbox').check();
       await legendRow(p, 'beta').locator('.legend-color-input').fill('#654321');
+      await whenActionsDone(p);
       await p.evaluate(() => window._cellucidState.setCellVisibility(null, true));
       await dragCanvas(p, 40, 10);
     },
@@ -517,7 +538,7 @@ test('after a data-mapping change, the mapping, every view\'s embedding and the 
   const errors = collectProductErrors(page);
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), path.join(FIXTURES, 'data-mapping-multi.h5ad'));
   await expect(page.locator('#dataset-name')).toHaveText('data-mapping-multi');
@@ -561,7 +582,6 @@ test('on a subsample, cells are named by original position and come back on the 
   const bytes = await readFile(path.join(FIXTURES, 'data-mapping-full.h5ad'));
   const url = `${SAMPLE_ORIGIN}/state-domains/data-mapping-full.h5ad`;
   await page.route(url, route => fulfillFile(route, bytes));
-  // A data link opens its dataset without the welcome dialog.
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(url)}&cells=40%25&sample=uniform&seed=3`, { waitUntil: 'domcontentloaded' });
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, 120);

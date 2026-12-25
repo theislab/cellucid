@@ -1,6 +1,0 @@
-{
-  "version": 3,
-  "sources": ["../js/utils/media-query.js"],
-  "mappings": "wCA6BO,SAASA,EAAaC,EAAMC,EAAO,CACxC,OAAOD,EAAK,WAAWC,CAAK,EAAE,OAChC,CAFgBC,EAAAH,EAAA,gBAYT,SAASI,EAAcH,EAAMC,EAAOG,EAAU,CACnD,GAAI,OAAOA,GAAa,WAAY,MAAM,IAAI,UAAU,4CAA4C,EACpG,IAAMC,EAAOL,EAAK,WAAWC,CAAK,EAC5BK,EAAWJ,EAAAK,GAASH,EAASG,EAAM,OAAO,EAA/B,YACjB,OAAAF,EAAK,iBAAiB,SAAUC,CAAQ,EACjC,IAAMD,EAAK,oBAAoB,SAAUC,CAAQ,CAC1D,CANgBJ,EAAAC,EAAA",
-  "names": ["mediaMatches", "view", "query", "__name", "onMediaChange", "listener", "list", "onChange", "event"]
-}

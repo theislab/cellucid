@@ -70,7 +70,7 @@ export const FIXTURE_GENERATORS = [
   ].map(script => ({ script, how: /** @type {const} */ ('references') })),
 
   ...[
-    'generate-action-catalog.mjs', 'generate-category-default-colors.mjs', 'generate-history-golden.mjs',
+    'generate-action-catalog.mjs', 'generate-brand-files.mjs', 'generate-category-default-colors.mjs', 'generate-history-golden.mjs',
     'generate-history-model.mjs', 'generate-protocol-documents.mjs', 'generate-round-trip-cases.mjs',
   ].map(script => ({ script, how: /** @type {const} */ ('shared'), by: 'tests/shared-files-contract.test.mjs' })),
 

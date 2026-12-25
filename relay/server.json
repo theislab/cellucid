@@ -3,8 +3,8 @@
   "name": "com.cellucid/cellucid",
   "title": "Cellucid",
   "description": "Explore single-cell data in your open Cellucid tab: color, filter, compare and export views.",
-  "version": "0.9.9",
-  "websiteUrl": "https://www.cellucid.com/",
+  "version": "0.9.10",
+  "websiteUrl": "https://app.cellucid.com/",
   "repository": {
     "url": "https://github.com/theislab/cellucid",
     "source": "github",
@@ -12,12 +12,12 @@
   },
   "icons": [
     {
-      "src": "https://www.cellucid.com/assets/img/favicon.svg",
+      "src": "https://app.cellucid.com/assets/img/favicon.svg",
       "mimeType": "image/svg+xml",
       "sizes": ["any"]
     },
     {
-      "src": "https://www.cellucid.com/assets/img/android-chrome-512x512.png",
+      "src": "https://app.cellucid.com/assets/img/android-chrome-512x512.png",
       "mimeType": "image/png",
       "sizes": ["512x512"]
     }

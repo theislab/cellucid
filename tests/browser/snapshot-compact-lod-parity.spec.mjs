@@ -11,7 +11,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
@@ -27,7 +27,7 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
 }) => {
   test.setTimeout(300_000);
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await loadSyntheticDataset(page, { pointCount: POINT_COUNT, pattern: 'atlas' });
   await page.locator('#split-keep-view-btn').click();

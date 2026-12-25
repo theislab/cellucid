@@ -15,7 +15,6 @@
 import { abortReason, cancel, onAbort, requireSignal } from '../../utils/abort.js';
 import { fetchCatalogFile } from '../../data/data-source.js';
 import { getOpeningProgress } from '../../data/opening-progress.js';
-import { afterWelcome } from '../../utils/startup-sequence.js';
 import { isOtherSessionFormat } from '../session/bundle/format.js';
 import {
   classifyAdvertisedDatasetStateRestoreError,
@@ -118,11 +117,7 @@ export function createPublishedDatasetState({
         // with the dataset, which opens on the store's own default view.
         if (isOtherSessionFormat(error)) {
           console.info('[Main] The sample view is of another session format for now:', error.message);
-          // After the welcome, never on top of it (`utils/startup-sequence.js`).
-          const shownNow = dataSourceManager.getCurrentIdentityId();
-          void afterWelcome().then(() => {
-            if (dataSourceManager.getCurrentIdentityId() === shownNow) notifications.info(SAMPLE_VIEW_NOT_YET, { category: 'data' });
-          });
+          notifications.info(SAMPLE_VIEW_NOT_YET, { category: 'data' });
           return { status: 'ready' };
         }
         const message = error instanceof Error
@@ -132,10 +127,8 @@ export function createPublishedDatasetState({
           '[Main] Dataset loaded, but its advertised default state failed:',
           error
         );
-        // About this dataset: withdrawn when the next one opens; said after
-        // the welcome, never on top of it.
-        const shownNow = dataSourceManager.getCurrentIdentityId();
-        void afterWelcome().then(() => dataSourceManager.getCurrentIdentityId() === shownNow && getOpeningProgress().untilNextOpening(notifications.error(
+        // About this dataset: withdrawn when the next one opens.
+        getOpeningProgress().untilNextOpening(notifications.error(
           'The dataset is open, but its published sample view could not be applied.',
           {
             category: 'data',
@@ -143,7 +136,7 @@ export function createPublishedDatasetState({
             title: 'Sample view unavailable',
             details: message
           }
-        )));
+        ));
         return {
           error,
           status: 'ready-state-error'

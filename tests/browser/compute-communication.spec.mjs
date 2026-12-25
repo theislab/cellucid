@@ -68,6 +68,7 @@ test('the ligands and receptors the cell types express together are ranked from 
   await about.click();
   await expect(tip.locator('.compute-status-steps')).toContainText('Downloaded first');
   await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
 
   // Each type has 100 cells: one more, and there is none to take.
   await row.getByRole('button', { name: 'More options' }).click();
@@ -75,7 +76,7 @@ test('the ligands and receptors the cell types express together are ranked from 
   await least.fill('101');
   await least.press('Tab');
   await expect(run).toBeDisabled();
-  expect(await run.getAttribute('title')).toMatch(/lower Min cells/);
+  await expect(run).toHaveAttribute('title', /lower Min cells/);
   await look(page, testInfo, 'too-few-cells', 'ligand-receptor');
   // A number the option refuses holds Run too, which goes to its box rather than running with the number before.
   await least.fill('5');
@@ -111,6 +112,7 @@ test('the ligands and receptors the cell types express together are ranked from 
   await expect(tip.locator('.compute-status-steps')).toContainText('more by what it finds first');
   await look(page, testInfo, 'priced-from-the-least', 'ligand-receptor', { with: '.info-tooltip:not([hidden])' });
   await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
 
   const computed = await openRow(page, 'computed');
   await computed.locator('.compute-result-header').click();

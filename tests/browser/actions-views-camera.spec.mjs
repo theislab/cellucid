@@ -13,7 +13,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
@@ -38,7 +38,7 @@ async function openDataset(page, { obs = {} } = {}) {
     root: ROOT, datasetId: DATASET_ID, name: 'Views and camera fixture', cellCount: CELL_COUNT, obs,
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Views and camera fixture');
   await waitForPageAtRest(page);
@@ -110,15 +110,17 @@ test('every view and camera control is one action with exact params and leaves t
   expect(views.shows[kept]).toBe(liveShows);
 
   // Each row's two lines start at one place, whatever its number, and in the narrowest sidebar no button breaks its words.
+  await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
   const starts = await page.locator('#split-view-badges-list').evaluate(list => [...list.querySelectorAll('.split-badge-label, .split-badge-sub')].map(line => Math.round(line.getBoundingClientRect().left)));
   expect(starts).toHaveLength(4);
   expect(new Set(starts).size, `the lines start at ${starts.join(', ')}`).toBe(1);
   const size = page.viewportSize();
   await page.setViewportSize({ width: 800, height: 600 });
-  expect(await page.locator('.split-view-row', { hasText: 'Keep view' }).evaluate(row => {
+  // Measured in the size asked for, which the page takes a moment later.
+  await expect.poll(() => page.locator('.split-view-row', { hasText: 'Keep view' }).evaluate(row => {
     const tops = [...row.children].map(control => { const box = control.getBoundingClientRect(); return Math.round(box.top + box.height / 2); });
-    return Math.max(...tops) - Math.min(...tops);
-  }), 'Keep view, Link cameras and their (i) are one line').toBeLessThanOrEqual(1);
+    return { width: innerWidth, oneLine: Math.max(...tops) - Math.min(...tops) <= 1 };
+  }), 'Keep view, Link cameras and their (i) are one line').toEqual({ width: 800, oneLine: true });
   await page.setViewportSize(size);
 
   // Layout: the selector asks, the viewer holds it.

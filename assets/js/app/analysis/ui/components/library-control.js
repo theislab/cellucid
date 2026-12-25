@@ -33,6 +33,8 @@ import { completeLibraryValue, describeLibraryFile, openOwnLibraryFile, openOwnL
 import { realmHosts } from '../../../../formats/io/hosts.js';
 import { cancel, isCancellation, onAbort } from '../../../../utils/abort.js';
 import { formatBytes, formatCountOf, formatPercent } from '../../../../utils/format-units.js';
+import { NO_ANSWER } from '../../../../utils/storage-wait.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { pathOf } from '../../../library/local-file-handles.js';
 import { readBeside } from '../../shared/beside-file.js';
 import { OUT_OF_REACH_LINE, automaticLibraryEntry } from '../../shared/library-options.js';
@@ -51,6 +53,7 @@ const isOwn = value => isFile(value) && 'file' in value;
 /** A file chosen that cannot be used now, in a line; the refusal's own sentence is behind the (i). */
 const GONE = Object.freeze({
   [LIBRARY_REFUSALS.unavailable]: 'Not stored, and no connection',
+  [LIBRARY_REFUSALS.silent]: NO_ANSWER,
   [LIBRARY_REFUSALS.fileMissing]: 'Not in this browser: open it again',
 });
 
@@ -147,7 +150,7 @@ export function createLibraryControl({ entry, value: first, organism = () => nul
   let invalid = /** @type {string|null} */ (null);
 
   function name(text) {
-    button.textContent = text;
+    writeText(button, text);
     button.setAttribute('aria-label', `${entry.label}: ${text}`);
     retitle();
   }
@@ -212,7 +215,7 @@ export function createLibraryControl({ entry, value: first, organism = () => nul
     } catch (error) {
       if (isCancellation(error) || mine !== telling) return;
       if (!(error instanceof LibraryRefused)) throw error;
-      if (file !== null) say(`Not ${own?.noun ?? 'a file'} Cellucid can read`, error.message, { tone: 'danger' });
+      if (file !== null && GONE[error.code] === undefined) say(`Not ${own?.noun ?? 'a file'} Cellucid can read`, error.message, { tone: 'danger' });
       else say(GONE[error.code] ?? 'Not in the library now: choose again', error.message, { tone: 'warning' });
     }
   }

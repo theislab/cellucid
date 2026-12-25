@@ -66,7 +66,7 @@ export const NO_FILES = Object.freeze({
   'merged.json': 'a consensus file an annotation repository never commits, named to say so',
   'cellucid-consensus.json': 'the consensus a person downloads from the app',
   '.cellucid-in-place.json': 'the marker a save writes into a person\'s Zarr folder',
-  'deployed.json': 'the file each deployment adds to www.cellucid.com, saying which commit it serves',
+  'deployed.json': 'the file each deployment adds to app.cellucid.com, saying which commit it serves',
   'cellucid-transcoded/': 'a folder of the browser\'s origin-private file system',
   'cellucid-column-index/': 'a folder of the browser\'s origin-private file system',
   'cellucid-computed/': 'a folder of the browser\'s origin-private file system',

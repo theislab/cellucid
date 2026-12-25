@@ -83,7 +83,7 @@ export function viewerChannelMessages(runtime) {
   const { name, language, restart, newestAtStart, reopen } = viewerHostWords(runtime);
   const Name = viewerHostSentenceName(runtime);
   const installation = INSTALLATION_PAGES[language] ?? 'https://docs.cellucid.com';
-  const installed = newestAtStart ? name : `the cellucid package of ${name}`;
+  const installed = newestAtStart ? name : `the Cellucid package of ${name}`;
   const update = newestAtStart
     ? 'Quit the app and open it again while this computer can reach pypi.org: it then takes the newest Cellucid. '
       + `If you installed Cellucid yourself, update it first (${installation}).`
@@ -97,7 +97,7 @@ export function viewerChannelMessages(runtime) {
     // passes the sentence on to a person who does not see the page.
     olderPackage: `The viewer did not open: its page is newer than ${installed}. ${update}`,
     olderPage: `The viewer did not open: its page is older than ${installed}. `
-      + `The current page comes from www.cellucid.com, a few minutes after a new release: check that it can be reached. ${reopen}`,
+      + `The current page comes from app.cellucid.com, a few minutes after a new release: check that it can be reached. ${reopen}`,
     forgotten: `${Name} no longer knows this viewer (it was stopped). ${reopen}`,
     unreachable: detail => `${Name} is running, but this viewer cannot open its channel (${detail}). `
       + 'Something between this page and the host does not pass WebSockets: a reverse proxy or firewall '

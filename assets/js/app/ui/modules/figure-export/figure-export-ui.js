@@ -9,7 +9,7 @@
 
 import { figureAutoTitle, gridPanelsDifferInField } from './utils/figure-title.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
-import { createElement, clearElement } from '../../../utils/dom-utils.js';
+import { createElement, clearElement, writeText } from '../../../utils/dom-utils.js';
 import { createButton, createDecimalInput, createDisclosure, createGroup, createInfoTip, createStatusLine, readDecimalInput, writeDecimalInput } from '../../components/controls.js';
 import { UNREAD_NUMBER, formatBytes, formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
@@ -162,8 +162,8 @@ function previewValuesEqual(left, right) {
   // identity is the value; two different owners must never compare equal.
   if (leftKeys.length === 0 || rightKeys.length === 0) return false;
   if (leftKeys.length !== rightKeys.length) return false;
-  leftKeys.sort((a, b) => String(a).localeCompare(String(b)));
-  rightKeys.sort((a, b) => String(a).localeCompare(String(b)));
+  leftKeys.sort((a, b) => String(a).localeCompare(String(b), 'en'));
+  rightKeys.sort((a, b) => String(a).localeCompare(String(b), 'en'));
   for (let index = 0; index < leftKeys.length; index++) {
     const leftKey = leftKeys[index];
     if (leftKey !== rightKeys[index]) return false;
@@ -1207,7 +1207,7 @@ export function initFigureExportUI({ state, viewer, container, engine, shownData
   /** @param {boolean} fitting */
   function sayFitting(fitting) {
     for (const button of [fitCellsBtn, shapeNoteFitBtn]) {
-      button.textContent = fitting ? 'Fitting…' : FIT_CELLS_LABEL;
+      writeText(button, fitting ? 'Fitting…' : FIT_CELLS_LABEL);
       if (fitting) button.setAttribute('aria-busy', 'true');
       else button.removeAttribute('aria-busy');
     }
@@ -1546,7 +1546,7 @@ export function initFigureExportUI({ state, viewer, container, engine, shownData
   function setBusy(busy) {
     exportBusy = busy;
     syncExportAvailability();
-    exportBtn.textContent = busy ? 'Cancel export' : 'Export';
+    writeText(exportBtn, busy ? 'Cancel export' : 'Export');
   }
 
   /**
@@ -1791,7 +1791,7 @@ export function initFigureExportUI({ state, viewer, container, engine, shownData
     cropAspectHint.hidden = !cropEnabled;
 
     const isApplied = previewFramingMode === 'applied';
-    cropConfirmBtn.textContent = isApplied ? 'Edit' : 'Confirm';
+    writeText(cropConfirmBtn, isApplied ? 'Edit' : 'Confirm');
     cropConfirmBtn.setAttribute('aria-pressed', isApplied ? 'true' : 'false');
 
     const exportAspect = getExportAspect();

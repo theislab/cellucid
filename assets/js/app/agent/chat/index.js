@@ -120,6 +120,7 @@ import { formatAgo, formatCount, formatCountOf } from '../../../utils/format-uni
 import { provideShortcut } from '../../ui/onboarding/keyboard-shortcuts.js';
 import { noteSeenAddressesIn } from '../../ui/modules/seen-addresses.js';
 import { copyText } from '../../utils/clipboard.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { realmHosts } from '../../../formats/io/hosts.js';
 
 const REQUIRED = [
@@ -371,7 +372,7 @@ export function initAgentChat({
     if (destroyed) return;
     tray.next.hidden = waiting === null;
     if (waiting !== null) {
-      tray.nextText.textContent = `Next: ${waiting}`;
+      writeText(tray.nextText, `Next: ${waiting}`);
       tray.next.title = running === null
         ? `Sent once the history being opened is shown:\n${waiting}`
         : `Read when the step ${provider().agent} is on ends; Stop has it read now:\n${waiting}`;
@@ -380,7 +381,7 @@ export function initAgentChat({
     tray.chip.hidden = attached === null;
     if (attached !== null) {
       const words = selectionLabel(attached);
-      if (tray.chipText.textContent !== words) tray.chipText.textContent = words;
+      writeText(tray.chipText, words);
       const title = `Attached to your message: ${selectionTitle(attached)}`;
       tray.chip.title = title;
       tray.remove.setAttribute('aria-label', `Leave out the selection (${selectionTitle(attached)})`);
@@ -475,7 +476,7 @@ export function initAgentChat({
   // -------------------------------------------------------------- Drawing
 
   function setStatus(text, tone = 'muted') {
-    if (dom.status.textContent !== text) dom.status.textContent = text;
+    writeText(dom.status, text);
     dom.status.dataset.tone = tone;
   }
 
@@ -488,7 +489,7 @@ export function initAgentChat({
   function renderHeader() {
     const chosen = provider();
     const label = `Ask ${chosen.agent}`;
-    if (dom.toggleLabel.textContent !== label) dom.toggleLabel.textContent = label;
+    writeText(dom.toggleLabel, label);
     dom.toggle.dataset.busy = String(running !== null);
     dom.toggle.setAttribute('aria-expanded', String(shownOpen()));
     dom.dock.dataset.chatOpen = String(shownOpen());
@@ -521,7 +522,7 @@ export function initAgentChat({
     dom.keyRow.hidden = !chosen.needsKey;
     const kept = chosen.needsKey ? keys.get(chosen.id) : null;
     if (chosen.needsKey) {
-      dom.keyLabel.textContent = chosen.keyLabel;
+      writeText(dom.keyLabel, chosen.keyLabel);
       dom.key.placeholder = kept === null ? chosen.keyPlaceholder : 'Kept · type a new key to replace it';
       dom.keyLink.href = chosen.keyUrl;
       dom.remember.checked = kept?.remembered === true;

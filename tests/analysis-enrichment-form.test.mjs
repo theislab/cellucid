@@ -686,6 +686,48 @@ test('Run on gene programs says what stands in the way and offers the way out of
   assert.match(plainSentence(enrichment.runBlocker()), /^Programs: no longer here\. There are no gene programs "obsm\/X_cnmf": choose others\.$/);
 });
 
+test('the button of the way out is one element while it offers the same, and does at the press what stands in the way by then', async () => {
+  await withFakeDOM(async ({ document }) => {
+    const { add, set, link, made, opened } = programsLink();
+    const { enrichment, uis } = panel(GENES, link);
+    const actions = document.createElement('div');
+    const beside = document.createElement('div');
+    beside.append(actions);
+    document.body.append(beside);
+    enrichment._runRow = { button: { dataset: {}, removeAttribute() {} }, cells: { set() {} }, line: { say() {}, show() {}, actions } };
+    const button = () => beside.children.find(child => child !== actions) ?? null;
+    try {
+      enrichment.setOptions({ source: 'programs', geneSets: await ownSets() });
+      const open = button();
+      assert.equal(open.textContent, 'Open Gene programs');
+      enrichment._updateRunRow();
+      assert.equal(button(), open, 'a press held over a refresh of the row ends on the button it began on');
+      open.dispatchEvent({ type: 'click' });
+      assert.deepEqual(opened, ['gene-programs']);
+
+      add('X_first', ['Program 1'], { state: 'not-made' });
+      const make = button();
+      assert.equal(make.textContent, 'Make');
+      add('X_second', ['Program 1'], { state: 'not-made' });
+      assert.equal(button(), make);
+      make.dispatchEvent({ type: 'click' });
+      assert.deepEqual(made, ['id of X_second'], 'the newest result, which the words at Run speak of');
+      set('X_second', { row: { state: 'ready' } });
+      assert.equal(button(), null);
+
+      uis.delete('genesPanel');
+      enrichment.setOptions({ source: 'markers' });
+      const source = button();
+      assert.equal(source.textContent, 'Open Marker genes');
+      enrichment._updateRunRow();
+      assert.equal(button(), source);
+    } finally {
+      // What is still asked of the file is answered to no row.
+      enrichment._runRow = null;
+    }
+  });
+});
+
 test('a run on gene programs tests each by its scores, is known by the result it read, and calls a program what it is called since without another run', async () => {
   const { add, set, link } = programsLink();
   const { enrichment } = panel(GENES, link);

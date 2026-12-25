@@ -77,8 +77,7 @@ test.describe('agent: what a person does', () => {
     await page.addInitScript(installScriptedModel);
   });
 
-  // One opening and one chat. The exports come last: they switch names and summaries only on.
-  test('through the chat: the tour and the report, what this browser keeps, publishing, and exports', async ({ page }) => {
+  test('through the chat: the tour and the report', async ({ page }) => {
     const errors = observeProductErrors(page);
     await openAgentDataset(page);
     await makeSteps(page);
@@ -185,6 +184,14 @@ test.describe('agent: what a person does', () => {
       expect(declined.text).toContain('The person declined');
       expect(errors).toEqual([]);
     });
+  });
+
+  // One opening and one chat. The exports come last: they switch names and summaries only on.
+  test('through the chat: what this browser keeps, publishing, and exports', async ({ page }) => {
+    const errors = observeProductErrors(page);
+    await openAgentDataset(page);
+    await makeSteps(page);
+    await openChat(page);
 
     await test.step('what this browser keeps: listed with sizes, removed only once the person allows it; My datasets forgets by name', async () => {
       const stored = resultJson((await callTool(page, 'stored_list', {})).text);
@@ -221,7 +228,7 @@ test.describe('agent: what a person does', () => {
     await test.step('the share link is made without a question (it sends nothing); a vote, which publishes, refused in one sentence, before any question, until the person connects a repository', async () => {
       const link = await callTool(page, 'dataset_share_link', {});
       const made = resultJson(link.text);
-      expect(made.link).toMatch(/^https:\/\/www\.cellucid\.com\/\?/);
+      expect(made.link).toMatch(/^https:\/\/app\.cellucid\.com\/\?/);
       expect(made.badge).toContain(made.link);
       expect(made.embed).toContain('<iframe');
       expect(made.access_left_out).toBe(false);

@@ -1572,12 +1572,13 @@ function* ceilingPlan(steps, { transport, room, bytesOf, most, allWorkers, made 
 
 /**
  * The most workers a gang of `steps` runs on where each makes WebAssembly
- * memories of its own (`MEMORIES_A_PAGE`): its arena, handed over, where a
+ * memories of its own (`MEMORIES_A_PAGE`): handed over, its arena where a
  * step is a WebAssembly program, and the memory a JavaScript program's
- * kernels run on (`tileKernels`), on either transport.
+ * kernels run on (`tileKernels`). On shared memory a gang has one of each,
+ * whatever its size (`numerics/engine/layout.js`).
  */
 function memoryWorkers(steps, transport) {
-  const each = Number(transport === 'handed' && steps.some(({ program }) => program.wasm)) + Number(steps.some(({ program }) => program.tileKernels));
+  const each = transport === 'shared' ? 0 : Number(steps.some(({ program }) => program.wasm)) + Number(steps.some(({ program }) => program.tileKernels));
   return each === 0 ? Infinity : Math.floor((2 * MEMORIES_A_PAGE) / 3 / each);
 }
 
@@ -1914,7 +1915,7 @@ class Chain {
     this._transport = transport;
     this._gang = gang;
     this._module = module;
-    /** The kernels for the steps that call them on a memory of each worker's own (`numerics/program.js` `tileKernels`), or null. */
+    /** The kernels for the steps that call them on a memory outside the arena (`numerics/program.js` `tileKernels`), or null. */
     this._tileModule = tileModule;
     this._releaseSamples = releaseSamples;
     this._frames = frames;

@@ -18,7 +18,8 @@ let hosts = 0;
 /**
  * The fixture library at an address of its own, which the page names as it
  * does the app's, until the test `t` ends. `files`: the files asked for, the
- * list aside; `online`: whether it answers; `release(id, change)`: the page is
+ * list aside; `online`: whether it answers; `hold()`: it answers nothing until
+ * what it returns is called; `release(id, change)`: the page is
  * from now on one opened later, when the library has a newer version of its
  * entry `id`, `change` of the text of the one before.
  */
@@ -28,8 +29,17 @@ export function librarySite(t) {
   const catalog = structuredClone(LIBRARY_CATALOG);
   const released = new Map();
   const before = { fetch: globalThis.fetch, document: Object.getOwnPropertyDescriptor(globalThis, 'document') };
+  let held = null;
   const site = {
     files: [], online: true,
+    hold() {
+      const { promise, resolve } = Promise.withResolvers();
+      held = promise;
+      return () => {
+        held = null;
+        resolve();
+      };
+    },
     release(id, change) {
       const { versions } = catalog.entries.find(entry => entry.id === id);
       const text = change(gunzipSync(readFileSync(`${FOLDER}${versions[0].path}`)).toString());
@@ -41,6 +51,7 @@ export function librarySite(t) {
     },
   };
   globalThis.fetch = async url => {
+    await held;
     if (!site.online) throw new TypeError('Failed to fetch');
     assert.ok(String(url).startsWith(address), `a request leaves the library: ${url}`);
     const path = String(url).slice(address.length);

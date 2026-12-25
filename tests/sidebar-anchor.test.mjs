@@ -9,7 +9,9 @@
  * person's; and a popup shown at a control of the sidebar follows the
  * sidebar's own scroll and closes on a person's: the History ⋯ menu
  * (`app/ui/modules/open-data-menu.js`) and a cut row's full text
- * (`app/ui/components/full-text-reveal.js`).
+ * (`app/ui/components/full-text-reveal.js`). From a press to its end the
+ * sidebar scrolls as far as it did, for which nothing is written on the box
+ * that holds the panels.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -330,6 +332,50 @@ test('the anchor follows the input the moment it changes: a control a key or the
   place.destroy();
 });
 
+test('from a press to its end the sidebar scrolls as far as it did, and through the next press begun before it was let go', async () => {
+  const page = standInPage();
+  const { doc, view, viewListeners } = page;
+  const tasks = [];
+  view.setTimeout = task => { tasks.push(task); return tasks.length; };
+  const scroller = doc.scroller;
+  scroller.scrollHeight = 900;
+  const panels = new StandInElement(doc, { height: 880, parent: scroller });
+  // An engine lays every panel out again for a style of the box that holds them.
+  Object.freeze(panels.style);
+  Object.freeze(scroller.style);
+  const control = new StandInElement(doc, { contentTop: 500, parent: panels });
+  const elsewhere = new StandInElement(doc);
+  const place = keepSidebarInPlace(scroller);
+  const [room] = scroller.children;
+  const mouse = { button: 0, isPrimary: true, pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 400 };
+  // The window hears a press before the sidebar does, and tells one on the plot too.
+  const press = target => {
+    viewListeners.get('pointerdown')({ ...mouse, type: 'pointerdown', target });
+    if (scroller.contains(target)) scroller.listeners.get('pointerdown')({ ...mouse, type: 'pointerdown', target });
+  };
+  const click = () => viewListeners.get('click')({});
+  const nextTask = async () => {
+    for (const task of tasks.splice(0)) task();
+    await null;
+  };
+
+  press(elsewhere);
+  assert.equal(room.style.height, undefined, 'a press outside the sidebar keeps nothing');
+  click();
+  await nextTask();
+  press(control);
+  assert.equal(room.style.height, '900px');
+  click();
+  press(control);
+  await nextTask();
+  assert.equal(room.style.height, '900px', 'pressed again: kept');
+  click();
+  await nextTask();
+  assert.equal(room.style.height, '', 'as far as what it holds');
+  place.destroy();
+  assert.equal(room.parentElement, null);
+});
+
 test('the History menu follows its button through the sidebar\'s own scroll and closes on a person\'s', t => {
   globalThis.HTMLElement = StandInElement;
   t.after(() => { delete globalThis.HTMLElement; });
@@ -350,7 +396,7 @@ test('the History menu follows its button through the sidebar\'s own scroll and 
   item.focus = () => {};
   const lifecycle = new AbortController();
   t.after(() => lifecycle.abort());
-  initOpenDataMenu({ button, menu, items: [item], onChoose() {}, signal: lifecycle.signal });
+  initOpenDataMenu({ button, menu, items: () => [item], onChoose() {}, signal: lifecycle.signal });
   doc.activeElement = button;
   const place = keepSidebarInPlace(scroller);
   t.after(() => place.destroy());

@@ -86,7 +86,7 @@ import { isGroup } from '../../../formats/store.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { ContractError } from '../../../utils/errors.js';
 import { cellSetDigest, createCellIdentity, decodeCellSet, encodeCellSet } from '../../cell-identity.js';
-import { madeKindOf } from '../../kept/computed-format.js';
+import { lastsAs, madeKindOf } from '../../kept/computed-format.js';
 import { ComputedNotMade } from '../../kept/not-made.js';
 import { setWorkingSet } from '../../memory-budget.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
@@ -648,6 +648,18 @@ export class AnnDataReaderMountedMethods {
   }
 
   /**
+   * A result that waited for the browser's storage no longer does
+   * (`computed-store.js` `keep`): mounted, it is of `record` from now on.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {import('../../kept/computed-format.js').ResultRecord} record
+   */
+  _resultSettled(record) {
+    const result = this._mountedResults.get(record.id);
+    if (result?.made === true && result.record.code === record.code) result.record = record;
+  }
+
+  /**
    * A page of the values of `code` of a mounted result did not match its
    * checksum: they are not here any more. Its elements stand in from now on,
    * and what was cached of them goes.
@@ -692,9 +704,8 @@ export class AnnDataReaderMountedMethods {
    *   left, or are another result's or newly made under the same key (a result presented in the place of an
    *   element an earlier save wrote, or leaving it, is one under that element's key), each as the root presents it (a modality's per-cell element by the name of the cells': `{slot: 'obs', key: 'rna:total_counts',
    *   modality: null}`); `results`: each result's
-   *   `{id, made, code, reason, bytes, path, noRoom, againMs, elements: [{slot, key, modality, digest}]}`, `code` the code
-   *   behind its values here (null while it stands in), `againMs` what making them again takes once this opening
-   *   ends (0 for values that last), `reason` null when
+   *   `{id, made, code, reason, bytes, path, noRoom, waits, againMs, elements: [{slot, key, modality, digest}]}`, `code` the code
+   *   behind its values here (null while it stands in), how long they last (`computed-format.js` `lastsAs`), `reason` null when
    *   made, else `'never'`, `'evicted'`, `'other-code'` (another version of Cellucid laid it out) or `'damaged'`
    */
   mount(requests, { signal = null } = {}) {
@@ -928,10 +939,7 @@ export class AnnDataReaderMountedMethods {
         bytes: result.record?.bytes ?? 0,
         // Where its bytes are kept (the name of the lock this reader's store holds on it); null in memory, or not made.
         path: result.record?.path ?? null,
-        // In memory because the browser had no room for it.
-        noRoom: result.record?.noRoom === true,
-        // Values kept for later visits are found again; any others go with this opening.
-        againMs: result.record === null || result.record.persist ? 0 : result.record.cost.ms ?? 0,
+        ...lastsAs(result.record),
         elements: byResult.get(id) ?? [],
       })),
     };

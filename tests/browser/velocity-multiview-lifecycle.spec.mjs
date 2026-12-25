@@ -1,7 +1,8 @@
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { isFirefoxSafeResolveReorderingWarning } from './helpers/engine-console.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 import {
@@ -166,66 +167,87 @@ async function readAudit(page) {
   return page.evaluate(() => window.__cellucidVelocityAudit.snapshot());
 }
 
+/**
+ * The page with the velocity overlay built over one pane, its GL calls
+ * audited; `expectClean` ends a test: no GL error, no error said, and the
+ * overlay still on.
+ */
+async function openAuditedVelocity(page) {
+  const productErrors = [];
+  const browserDiagnostics = [];
+  page.on('console', message => {
+    if (isFirefoxSafeResolveReorderingWarning(message)) return;
+    if (
+      message.type() === 'warning' &&
+      /GL Driver Message .*GPU stall due to ReadPixels/.test(
+        message.text(),
+      )
+    ) {
+      browserDiagnostics.push(message.text());
+      return;
+    }
+    if (message.type() === 'error' || message.type() === 'warning') {
+      productErrors.push(
+        `console ${message.type()}: ${message.text()}`,
+      );
+    }
+  });
+  page.on('pageerror', error => {
+    productErrors.push(`page: ${error.stack || error.message}`);
+  });
+  page.on('response', response => {
+    if (response.status() >= 400) {
+      productErrors.push(`http ${response.status()}: ${response.url()}`);
+    }
+  });
+
+  await installVelocityGlAudit(page);
+  await listVectorDataset(page);
+  await page.goto(
+    `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-multiview-lifecycle`,
+    { waitUntil: 'domcontentloaded' },
+  );
+  await expectStarted(page);
+  await openCollapsedPanels(page);
+  await expect(page.locator('#dataset-name')).toHaveText(
+    VECTOR_DATASET.name,
+  );
+  await page.locator('#categorical-field').selectOption({
+    label: 'cell_type',
+  });
+  await whenActionsDone(page);
+  await expect(page.locator('.legend-item')).toHaveCount(3);
+  // This contract measures generation ownership, not particle throughput.
+  // Keep the real transform-feedback and compositor paths while avoiding a
+  // default 15K-particle workload on every deliberately sampled frame.
+  await page.locator('#velocity-density').evaluate(input => {
+    input.value = '1';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('#velocity-density-display')).toHaveText('1K');
+  await watchVelocityBuild(page);
+  await page.locator('#velocity-overlay-enabled').check();
+  await expectVelocityBuilt(page);
+  await resetAudit(page);
+
+  return {
+    async expectClean() {
+      const glError = await page.locator('#glcanvas').evaluate(canvas => (
+        canvas.getContext('webgl2').getError()
+      ));
+      expect(glError).toBe(0);
+      await expect(page.locator('#velocity-overlay-enabled')).toBeChecked();
+      expect(productErrors).toEqual([]);
+      expect(browserDiagnostics.length).toBeLessThanOrEqual(4);
+    },
+  };
+}
+
 test(
-  'velocity owns exact all-hidden and multiview GPU generations in every pane',
+  'velocity owns one ping-pong generation in a pane, none with every cell hidden, and a new one once they are shown',
   PROCESS_INTENSIVE,
   async ({ page }) => {
-    const productErrors = [];
-    const browserDiagnostics = [];
-    page.on('console', message => {
-      if (isFirefoxSafeResolveReorderingWarning(message)) return;
-      if (
-        message.type() === 'warning' &&
-        /GL Driver Message .*GPU stall due to ReadPixels/.test(
-          message.text(),
-        )
-      ) {
-        browserDiagnostics.push(message.text());
-        return;
-      }
-      if (message.type() === 'error' || message.type() === 'warning') {
-        productErrors.push(
-          `console ${message.type()}: ${message.text()}`,
-        );
-      }
-    });
-    page.on('pageerror', error => {
-      productErrors.push(`page: ${error.stack || error.message}`);
-    });
-    page.on('response', response => {
-      if (response.status() >= 400) {
-        productErrors.push(`http ${response.status()}: ${response.url()}`);
-      }
-    });
-
-    await installVelocityGlAudit(page);
-    await listVectorDataset(page);
-    await page.goto(
-      `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-multiview-lifecycle`,
-      { waitUntil: 'domcontentloaded' },
-    );
-    await dismissWelcome(page);
-    await openCollapsedPanels(page);
-    await expect(page.locator('#dataset-name')).toHaveText(
-      VECTOR_DATASET.name,
-    );
-    await page.locator('#categorical-field').selectOption({
-      label: 'cell_type',
-    });
-    await expect(page.locator('.legend-item')).toHaveCount(3);
-    // This contract measures generation ownership, not particle throughput.
-    // Keep the real transform-feedback and compositor paths while avoiding a
-    // default 15K-particle workload on every deliberately sampled frame.
-    await page.locator('#velocity-density').evaluate(input => {
-      input.value = '1';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await expect(page.locator('#velocity-density-display')).toHaveText('1K');
-    await watchVelocityBuild(page);
-    await page.locator('#velocity-overlay-enabled').check();
-    await expectVelocityBuilt(page);
-
-    await resetAudit(page);
+    const { expectClean } = await openAuditedVelocity(page);
     // Two drawn overlay frames are the complete ping-pong ownership cycle.
     // Flowing particles are an ambient animation, whose frames are paced to
     // what frames cost the machine (`rendering/ambient-frame-pacing.js`): an
@@ -306,7 +328,15 @@ test(
         record => record.role === 'simulate',
       ).length;
     }).toBeGreaterThan(0);
+    await expectClean();
+  },
+);
 
+test(
+  'velocity owns a generation of its own in each of two panes, composited into the frame\'s one target',
+  PROCESS_INTENSIVE,
+  async ({ page }) => {
+    const { expectClean } = await openAuditedVelocity(page);
     await page.locator('#split-keep-view-btn').click();
     await expect.poll(() => page.evaluate(() => (
       window._cellucidViewer.getSnapshotViews().map(view => view.id)
@@ -378,14 +408,7 @@ test(
     expect(new Set(gridComposite.map(
       record => record.viewport[0],
     )).size).toBe(2);
-
-    const glError = await page.locator('#glcanvas').evaluate(canvas => (
-      canvas.getContext('webgl2').getError()
-    ));
-    expect(glError).toBe(0);
-    expect(page.locator('#velocity-overlay-enabled')).toBeChecked();
-    expect(productErrors).toEqual([]);
-    expect(browserDiagnostics.length).toBeLessThanOrEqual(4);
+    await expectClean();
   },
 );
 
@@ -419,7 +442,7 @@ test(
       `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-allocation-failure`,
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       VECTOR_DATASET.name,
@@ -506,7 +529,7 @@ test(
       `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-init-retry`,
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       VECTOR_DATASET.name,
@@ -565,7 +588,7 @@ test(
       `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-settings-across-embeddings`,
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#dataset-name')).toHaveText(VECTOR_DATASET.name);
     await waitForHistory(page);

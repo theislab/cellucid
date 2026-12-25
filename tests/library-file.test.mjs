@@ -11,6 +11,7 @@
  *   on, without which it could not be computed again there.
  * - Importing adds beside: a dataset already listed is not replaced, saved
  *   states already kept stay, and importing twice keeps two copies.
+ * - An export ended by its signal gives no file, wherever it was.
  * - Damaged, foreign and truncated files are refused before anything is
  *   added; a session file given to the importer and a library file given to
  *   the session reader are refused naming what they are.
@@ -28,7 +29,7 @@ import {
   exportLibrary, importLibrary, readLibraryFile,
 } from '../assets/js/app/library/library-file.js';
 import { SAVED_STATE_FILE_SCOPE, savedStateAsSessionFile } from '../assets/js/app/library/saved-state-file.js';
-import { describeExport, describeExportChoice, describeImport } from '../assets/js/app/ui/modules/my-datasets/model.js';
+import { describeExport, describeExportChoice, describeImport, exportChoiceOf } from '../assets/js/app/ui/modules/my-datasets/model.js';
 import { createLibrary } from '../assets/js/app/library/my-datasets.js';
 import { createHistoryStore } from '../assets/js/app/history/autosave-store.js';
 import { createAutosave, keepAsSavedState, listSavedStates, openSavedState } from '../assets/js/app/history/autosave.js';
@@ -43,6 +44,7 @@ import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { actionStamps } from '../assets/js/app/session/app-stamp.js';
 import { APP, HEADER, computedOn, recordsHistory } from './helpers/history-records.mjs';
 import { settle } from './helpers/virtual-time.mjs';
+import { cancelled } from '../assets/js/utils/abort.js';
 import { manualSchedule, memoryDatabase, sharedLocks } from './helpers/memory-history-database.mjs';
 
 const VERSION = '0.9.7';
@@ -299,6 +301,40 @@ test('the datasets and saved states chosen are what the file holds; a paused dra
   assert.equal(after.history.histories.some(history => history.paused?.draft != null), false);
 });
 
+test('an export ended while it reads gives no file: neither at the list, nor at the saved states, nor at any read of one', async () => {
+  const from = await browser(await rich());
+  const reason = cancelled('user', 'The export was canceled.');
+  /** `target` whose reads count, the `end`th ending the export as it answers. */
+  const counting = (target, count) => new Proxy({}, {
+    get(_stand, key) {
+      const value = target[key];
+      if (typeof value !== 'function') return value;
+      return (...args) => {
+        const answer = value.apply(target, args);
+        return typeof answer?.then === 'function' ? answer.then(result => { count(); return result; }) : answer;
+      };
+    },
+  });
+  /** Export, ended at its `end`th read; how many reads it made. */
+  const endedAt = async end => {
+    const own = new AbortController();
+    let reads = 0;
+    const count = () => { if (++reads === end) own.abort(reason); };
+    const exported = await exportLibrary({
+      library: counting(from.library, count), store: counting(from.store, count), version: VERSION, signal: own.signal,
+    }).then(written => ({ written }), error => ({ error }));
+    return { ...exported, reads };
+  };
+  const whole = await endedAt(Infinity);
+  assert.equal(whole.written.histories, 1);
+  assert.ok(whole.reads >= 4, `the list, the saved states, and the reads of one: ${whole.reads}`);
+  for (let end = 1; end <= whole.reads; end++) {
+    const { written, error } = await endedAt(end);
+    assert.equal(written, undefined, `a file came though the export was ended at read ${end} of ${whole.reads}`);
+    assert.equal(error, reason, `read ${end}: ended, no failure of what was read`);
+  }
+});
+
 test('one saved state is written to a session file of its own without being opened, whole', async () => {
   const from = await browser(await rich());
   const [state] = await listSavedStates(from.store);
@@ -414,6 +450,25 @@ test('the framing is one: the session signature is the default, the library one 
     (await refusal(readBundle(session, { signal: null, onProgress: null, signature: LIBRARY_SIGNATURE }))).message,
     SESSION_FILE_NOT_A_LIBRARY_MESSAGE,
   );
+});
+
+test('Export… has every dataset ticked with its saved states, also those a slow storage lists after its press; what the person unticked stays so', () => {
+  const dataset = id => ({ id, ways: [{ id }] });
+  const state = (id, of, openable = true) => ({ id, openable, dataset: { id: of, ids: [] } });
+  const picked = (datasets = {}, states = {}) => ({ datasets: new Map(Object.entries(datasets)), states: new Map(Object.entries(states)) });
+  const [a, b, c] = ['a', 'b', 'c'].map(dataset);
+  const saved = [state('a1', 'a'), state('b1', 'b'), state('b2', 'b', false), state('gone', 'x')];
+  const all = { entries: [a, b], saved };
+  // All but what this version does not open and what no listed dataset holds, however much of the list was read at the press.
+  assert.deepEqual(exportChoiceOf(all, picked()), { datasets: ['a', 'b'], savedStates: ['a1', 'b1'] });
+  assert.deepEqual(exportChoiceOf({ entries: [a], saved }, picked()), { datasets: ['a'], savedStates: ['a1'] });
+  assert.deepEqual(exportChoiceOf({ entries: [], saved }, picked()), { datasets: [], savedStates: [] });
+  // Unticked, a dataset stays so with what is saved of it, now or since; a saved state picked itself stays as picked.
+  const later = { entries: [c, a, b], saved: [...saved, state('b3', 'b'), state('a2', 'a'), state('c1', 'c')] };
+  const chosen = picked({ b: false }, { gone: true, a1: false });
+  assert.deepEqual(exportChoiceOf(all, chosen), { datasets: ['a'], savedStates: ['gone'] });
+  assert.deepEqual(exportChoiceOf(later, chosen), { datasets: ['c', 'a'], savedStates: ['gone', 'a2', 'c1'] });
+  assert.deepEqual(exportChoiceOf(later, picked({ b: false }, { b1: true })).savedStates, ['a1', 'b1', 'a2', 'c1']);
 });
 
 test('the export and the import say what they chose, wrote and added', () => {

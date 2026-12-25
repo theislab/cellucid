@@ -178,12 +178,13 @@ export const layoutActions = Object.freeze([
   defineAction({
     type: 'layout.theme.set',
     title: 'Choose the theme',
-    summary: 'Show the app light or dark.',
+    summary: 'Show the app light or dark, or with `system` as the person\'s computer is set, following it while the page is open. For this page: the theme the person picked for their next visit stays.',
     group: 'Layout',
     params: {
       type: 'object', additionalProperties: false, required: ['theme'],
-      properties: { theme: { type: 'string', enum: ['light', 'dark'] } },
+      properties: { theme: { type: 'string', enum: ['light', 'dark', 'system'] } },
     },
+    version: 2,
     // A viewer background never chosen follows the theme, and its setting
     // stays `theme` (`render-controls.js`): only the layout changes.
     touches: ['layout'],
@@ -196,20 +197,21 @@ export const layoutActions = Object.freeze([
   defineAction({
     type: 'layout.get',
     title: 'Read the layout',
-    summary: 'The sidebar\'s sections (docked or floating, where, open or closed), whether the sidebar shows and how wide, and the theme.',
+    summary: 'The sidebar\'s sections (docked or floating, where, open or closed), whether the sidebar shows and how wide, and the theme: the one chosen (`theme`) and the one the page shows now (`theme_shown`).',
     group: 'Layout',
     params: { type: 'object', additionalProperties: false, properties: {} },
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['panels', 'sidebar', 'theme'],
+      type: 'object', additionalProperties: false, required: ['panels', 'sidebar', 'theme', 'theme_shown'],
       properties: {
         panels: { type: 'array', items: PANEL_RESULT },
         sidebar: {
           type: 'object', additionalProperties: false, required: ['shown', 'width'],
           properties: { shown: { type: 'boolean' }, width: { type: 'number' } },
         },
-        theme: { type: 'string', enum: ['light', 'dark'] },
+        theme: { type: 'string', enum: ['light', 'dark', 'system'], description: 'With `system`, the page follows the computer.' },
+        theme_shown: { type: 'string', enum: ['light', 'dark'] },
       },
     },
     describe: () => 'Read the layout',

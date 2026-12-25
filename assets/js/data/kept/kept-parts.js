@@ -145,7 +145,7 @@ import { keptPartsIdentity } from '../anndata/transcode/kept-journal.js';
 import { persistsAcrossVisits } from '../../formats/io/identity.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { settleQuietly } from '../../utils/errors.js';
-import { askStorage } from '../../utils/storage-wait.js';
+import { askForKept, askStorage } from '../../utils/storage-wait.js';
 import { debounce } from '../../utils/debounce.js';
 import { measureOf } from '../../utils/machine.js';
 import { noteMemoryChanged, registerResidentHolder, residencyBudgetBytes } from '../memory-budget.js';
@@ -418,7 +418,8 @@ class KeptParts {
    * Find what is kept of the file (under its version, `keptPartsIdentity`)
    * and read every journal's records; resolves once reads may go on: the
    * kept parts are known (or none are), or the storage gives no answer in
-   * time, and they are used once it does. Never rejects. Once.
+   * time, and they are used once it does (a file that only this browser has
+   * waits for that answer: `askForKept`). Never rejects. Once.
    *
    * @returns {Promise<void>}
    */
@@ -431,7 +432,7 @@ class KeptParts {
         for (const { keep } of this._noLongerAwaiting()) keep();
       });
       this.answered = answered;
-      this.ready = askStorage(this._environment, () => answered, undefined).finally(() => {
+      this.ready = askForKept(this._environment, () => answered, undefined).finally(() => {
         this.loaded = true;
       });
     }

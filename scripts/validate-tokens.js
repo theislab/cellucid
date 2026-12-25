@@ -15,6 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from './lib/relative-path.mjs';
+
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEFINITIONS_DIRS = [
@@ -221,7 +223,7 @@ function main() {
   if (errors.length > 0) {
     console.error('[validate-tokens] Unknown design token references or literal font stacks found:'); // eslint-disable-line no-console
     for (const { file, token } of errors) {
-      console.error(`- ${path.relative(PROJECT_ROOT, file)}: ${token}`); // eslint-disable-line no-console
+      console.error(`- ${relativePath(PROJECT_ROOT, file)}: ${token}`); // eslint-disable-line no-console
     }
     process.exitCode = 1;
     return;

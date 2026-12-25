@@ -4,6 +4,7 @@
  * kept views share them until one changes them, and each array (and each
  * category list) is checked once, not on every action.
  */
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { blocksRun } from './helpers/block-counts.mjs';
 
 import assert from 'node:assert/strict';
@@ -100,7 +101,7 @@ test('no module writes a category color or visibility in place', async () => {
       if (entry.isDirectory()) await walk(full);
       else if (entry.name.endsWith('.js')) {
         const text = await readFile(full, 'utf8');
-        if (/_category(Visible|Colors)\[[^\]]+\]\s*=[^=]/.test(text)) offenders.push(path.relative(ROOT, full));
+        if (/_category(Visible|Colors)\[[^\]]+\]\s*=[^=]/.test(text)) offenders.push(relativePath(ROOT, full));
       }
     }
   };
@@ -146,7 +147,7 @@ test('nothing reads category colors or visibility in a shape they no longer have
       if (entry.isDirectory()) await walk(full, rules);
       else if (/\.(m?js)$/.test(entry.name)) {
         const text = await readFile(full, 'utf8');
-        for (const rule of rules) if (rule.test(text)) offenders.push(`${path.relative(ROOT, full)}: ${rule}`);
+        for (const rule of rules) if (rule.test(text)) offenders.push(`${relativePath(ROOT, full)}: ${rule}`);
       }
     }
   };

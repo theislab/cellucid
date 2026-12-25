@@ -142,7 +142,7 @@ test('a page a test opens closes retired, closes as a crash on purpose, or is na
   assert.ok(unretired[0].includes(third.url()));
 });
 
-test('retirement fails on an application without one settled teardown, and the page still closes', async () => {
+test('an application without one settled teardown fails its closing, which is noted and not thrown, and the page still closes', async () => {
   for (const window of [
     { _cellucidViewer: application().window._cellucidViewer },
     application({ stable: false }).window,
@@ -152,10 +152,23 @@ test('retirement fails on an application without one settled teardown, and the p
     const unretired = [];
     holdPagesToRetirement(context, unretired);
     const page = await context.newPage();
-    await assert.rejects(closePageWithApplicationRetirement(page), Error);
+    // As a spec does whose steps failed: the error that ended the test is the one it ends with.
+    await assert.rejects(async () => {
+      try {
+        throw new Error('the step that failed');
+      } finally {
+        await closePageWithApplicationRetirement(page);
+      }
+    }, /the step that failed/);
     assert.equal(page.isClosed(), true);
-    assert.equal(unretired.length, 1);
+    assert.equal(unretired.length, 2);
+    assert.match(unretired[0], /closed with its application running/);
+    assert.match(unretired[1], /did not close as it should \(.*teardown/);
   }
+  // Nobody holds this one to it: its closing says so itself.
+  const alone = fakePage(application({ settles: false }).window);
+  await assert.rejects(closePageWithApplicationRetirement(alone), /teardown/);
+  assert.equal(alone.isClosed(), true);
 });
 
 test('a page that stays on about:blank closes as it is', async () => {
@@ -191,9 +204,10 @@ test('a context closes after every page in it is retired, and closes even when o
   const failing = fakeContext([application({ settles: false }).window]);
   holdPagesToRetirement(failing, unretired);
   await failing.newPage();
-  await assert.rejects(closeContextWithApplicationRetirement(failing), Error);
+  await closeContextWithApplicationRetirement(failing);
   assert.equal(failing.closed, true);
-  assert.equal(unretired.length, 1);
+  assert.equal(unretired.length, 2);
+  assert.match(unretired[1], /a context that did not close as it should \(.*teardown/);
 });
 
 test('a context without JavaScript retires by closing alone, asking its pages nothing', async () => {

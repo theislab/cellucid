@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const FIELDS_ROOT = appUrl('/tests/browser/fixtures/generated-field-cardinality/');
 
@@ -59,7 +59,7 @@ test('categorical coloring replacement commits one exact legend generation', asy
     `/?sampleCatalog=${encodeURIComponent(FIELDS_ROOT)}&acceptance=field-replacement-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
 
   await expect(page.locator('#dataset-name')).toHaveText('Field cardinality fixture');
 

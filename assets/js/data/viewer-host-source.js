@@ -94,7 +94,7 @@ import { ServedCatalog } from './served-catalog.js';
 
 /**
  * @typedef {Object} ViewerHostConfig
- * @property {string} serverUrl - URL of the cellucid data server (from Python side)
+ * @property {string} serverUrl - URL of the Cellucid data server (from Python side)
  * @property {string} viewerId - Unique viewer ID for message routing
  * @property {string} viewerToken - Per-viewer authentication token
  */
@@ -489,7 +489,7 @@ export function requireViewerHostProtocolPayload(payload) {
 
 /**
  * Ask the host which protocol it speaks and what it accepts on the viewer
- * channel. The packages load this build from www.cellucid.com without pinning
+ * channel. The packages load this build from app.cellucid.com without pinning
  * one, so host and viewer are often of different releases: the number says
  * whether they understand each other, and the lists gate every event a newer
  * viewer could send (the host closes the channel on a type it does not
@@ -903,8 +903,8 @@ export class ViewerHostDataSource extends ServedCatalog {
   }
 
   /**
-   * The short name of the program serving the viewer ("Jupyter", "cellucid
-   * serve", "R"; `VIEWER_HOST_RUNTIMES`), or null before it answered.
+   * The short name of the program serving the viewer ("Jupyter", "Cellucid
+   * server", "R"; `VIEWER_HOST_RUNTIMES`), or null before it answered.
    *
    * @returns {string|null}
    */

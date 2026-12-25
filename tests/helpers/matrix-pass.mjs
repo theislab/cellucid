@@ -26,12 +26,16 @@ export function cutOf(majors, slotEntries) {
 
 /**
  * The reader's facts of a pass (`matrixPassFacts`) no file gives a test: its
- * `entries` over its `rows` and `selected` genes, spread evenly over its majors.
+ * `entries` over its `rows` and `selected` genes, spread evenly over its majors. Of a share of the cells, `every` is
+ * the `rows` and `entries` of the matrix's every cell, whose majors the reader says beside the share's.
  */
-export function withEvenMajors(facts) {
-  const count = facts.orientation === 'genes' ? facts.selected : grainsOf(facts.rows);
-  const majors = majorsOf(facts.rows, new Float64Array(count).fill(facts.entries / count));
-  return { ...facts, majors, everyMajors: majors };
+export function withEvenMajors(facts, every = facts) {
+  const evenly = ({ rows, entries }) => {
+    const count = facts.orientation === 'genes' ? facts.selected : grainsOf(rows);
+    return majorsOf(rows, new Float64Array(count).fill(entries / count));
+  };
+  const majors = evenly(facts);
+  return { ...facts, majors, everyMajors: every === facts ? majors : evenly(every) };
 }
 
 /**

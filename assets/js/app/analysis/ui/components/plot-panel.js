@@ -41,6 +41,7 @@ import { downloadCSV } from '../../shared/analysis-utils.js';
 import { answerForFile, mapColored, notDone, sayInCard, underWay } from './press-answer.js';
 import { PlotlyRenderSlot } from '../../shared/plotly-render-slot.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
+import { holdBusy } from '../../../ui/components/busy.js';
 import { GeneUnavailableError } from '../../../utils/gene-lookup.js';
 import { ContractError, combineErrors, failureDetails, sayFailure } from '../../../../utils/errors.js';
 import { downloadBlob } from '../../../utils/download.js';
@@ -85,24 +86,6 @@ import { downloadBlob } from '../../../utils/download.js';
  * @property {(modal: HTMLElement) => void} [onClose] - The expanded view closed
  * @property {(error: Error) => void} [onResizeError] - A committed plot failed to follow its host's size
  */
-
-/** `aria-busy` held on a region while any claim on it runs. */
-const busyClaims = new WeakMap();
-
-async function holdBusy(region, run) {
-  busyClaims.set(region, (busyClaims.get(region) ?? 0) + 1);
-  region.setAttribute('aria-busy', 'true');
-  try {
-    return await run();
-  } finally {
-    const left = (busyClaims.get(region) ?? 1) - 1;
-    if (left > 0) busyClaims.set(region, left);
-    else {
-      busyClaims.delete(region);
-      region.removeAttribute('aria-busy');
-    }
-  }
-}
 
 /** A preview size: a positive number of px, or null for none. */
 function requireSize(value, label) {

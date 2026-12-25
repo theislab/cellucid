@@ -403,6 +403,7 @@ test('the member\'s warm-up leaves V8 with every kernel optimised whose time is 
   // A child of its own: V8 says whether a function is optimised only to a process run with its natives.
   const script = `
     import { readFileSync } from 'node:fs';
+    import { WARM_BYTES } from ${JSON.stringify(new URL('../assets/js/numerics/engine/layout.js', import.meta.url).href)};
     import { warmKernels } from ${JSON.stringify(new URL('../assets/js/numerics/engine/member.js', import.meta.url).href)};
     import { makeMemory, wideMemoryAvailable } from ${JSON.stringify(new URL('../assets/js/utils/large-arrays.js', import.meta.url).href)};
     const unseen = ${JSON.stringify(WARMED_UNSEEN)};
@@ -410,7 +411,7 @@ test('the member\'s warm-up leaves V8 with every kernel optimised whose time is 
     for (const [file, wide] of ${JSON.stringify(MODULES.map(({ path: file, memory64 }) => [path.join(ROOT, file), memory64]))}) {
       if (wide && !wideMemoryAvailable()) continue;
       const module = new WebAssembly.Module(readFileSync(file));
-      warmKernels(module, wide);
+      warmKernels(module, { memory: makeMemory(1 + WARM_BYTES / 65536, { shared: true, wide }), wide }, 65536);
       // Another instance: what one instance of a module has optimised, every instance runs.
       const kernels = new WebAssembly.Instance(module, { env: { memory: makeMemory(1, { shared: true, wide }) } }).exports;
       const names = Object.keys(kernels).filter(name => !name.startsWith('warm_') && !unseen.includes(name));

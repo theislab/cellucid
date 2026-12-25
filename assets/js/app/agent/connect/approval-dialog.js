@@ -16,7 +16,9 @@
  */
 
 import { wireAppDialog } from '../../ui/components/app-dialog.js';
+import { createDrawnQuestions } from '../../ui/core/drawn-question.js';
 import { describeApproval } from './model.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 /**
  * @param {{dialog: HTMLDialogElement, title: HTMLElement, who: HTMLElement, where: HTMLElement,
@@ -33,13 +35,18 @@ export function createApprovalDialog(dom, { decide, decided, failed }) {
     if (!dom?.[key]) throw new TypeError(`The connection approval dialog needs its ${key}.`);
   }
   const doc = dom.dialog.ownerDocument;
-  const app = wireAppDialog(dom.dialog);
   const controller = new AbortController();
   const { signal } = controller;
+  // Closed with a question open (the ×, Escape, a click beside it) denies it: the
+  // safe answer, and the app that asked can ask again.
+  const app = wireAppDialog(dom.dialog, {
+    onClose: () => { if (shown !== null && !answering && !signal.aborted) void answer(false); },
+  });
   /** Approvals waiting, by code, in arrival order; the first is the one shown. */
   const queue = new Map();
   let shown = null;
   let answering = false;
+  const drawn = createDrawnQuestions(doc.defaultView);
 
   function render(approval) {
     const text = describeApproval(approval);
@@ -57,7 +64,7 @@ export function createApprovalDialog(dom, { decide, decided, failed }) {
     dom.status.hidden = true;
     dom.allow.disabled = false;
     dom.deny.disabled = false;
-    dom.allow.textContent = `Allow ${approval.client.agent}`;
+    writeText(dom.allow, `Allow ${approval.client.agent}`);
   }
 
   function showNext() {
@@ -67,9 +74,11 @@ export function createApprovalDialog(dom, { decide, decided, failed }) {
       return;
     }
     render(shown);
-    // Deny first in the focus order: allowing takes a deliberate move.
-    app.open(null);
-    dom.deny.focus({ preventScroll: true });
+    drawn.asks(dom.dialog);
+    // On its words, Deny next in the focus order: it comes while the person types, or presses Enter twice on the one
+    // before it, and neither answers it.
+    app.open(null, { focus: dom.who });
+    dom.who.focus({ preventScroll: true });
   }
 
   async function answer(allow) {
@@ -94,13 +103,8 @@ export function createApprovalDialog(dom, { decide, decided, failed }) {
     }
   }
 
-  dom.allow.addEventListener('click', () => void answer(true), { signal });
-  dom.deny.addEventListener('click', () => void answer(false), { signal });
-  // Closed with a question open (the ×, Escape, a click beside it) denies it: the
-  // safe answer, and the app that asked can ask again.
-  dom.dialog.addEventListener('close', () => {
-    if (shown !== null && !answering) void answer(false);
-  }, { signal });
+  dom.allow.addEventListener('click', event => { if (drawn.answeredBy(event, dom.dialog)) void answer(true); }, { signal });
+  dom.deny.addEventListener('click', event => { if (drawn.answeredBy(event, dom.dialog)) void answer(false); }, { signal });
 
   return {
     /** Ask about `approval` (after those already waiting). */

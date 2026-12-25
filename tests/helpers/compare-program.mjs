@@ -65,7 +65,7 @@ async function kernelsOf(program) {
   if (program === TOY_KERNELS) return { twin: toyKernelsTwin, module: new WebAssembly.Module(TOY_KERNELS_WASM), wide: null };
   assert.ok(
     existsSync(fileURLToPath(APP_TWIN)) && existsSync(fileURLToPath(APP_BINARY)),
-    `Program '${program.id}' calls the WebAssembly kernels: their twin (${APP_TWIN.pathname}, exporting twin(buffer)) and their binary (${APP_BINARY.pathname}) must exist.`
+    `Program '${program.id}' calls the WebAssembly kernels: their twin (${APP_TWIN.href}, exporting twin(buffer)) and their binary (${APP_BINARY.href}) must exist.`
   );
   const { twin } = await import(APP_TWIN.href);
   return {

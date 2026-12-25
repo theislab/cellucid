@@ -318,6 +318,87 @@ test('the control: hidden without a sample; a step chosen is priced, priced agai
   control.destroy();
 });
 
+test('a share being set stays as the person set it while genes are read for more cells by themselves, and Read takes over', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const dom = controlDom();
+  const state = createState({ cells: 3_769, of: 2_282_447 });
+  let loading = 1;
+  state.getDatasetGeneration = () => loading;
+  const control = initGeneReadControl({ dom, state, openCellsKey: () => 'every cell' });
+  const shown = () => [dom.percent.value, dom.action.textContent, dom.actions.hidden, dom.slider.disabled, dom.status.textContent];
+  const fits = { refusal: null, fits: 2_282_447 };
+
+  // No share chosen: the read under way shows as any does, and Stop ends it.
+  state.growth = { cells: 3_769, target: 20_000, topUp: true };
+  state.emit();
+  assert.deepEqual(shown(), ['0.88', 'Stop', false, true, 'Reading 3.8K of 20K cells']);
+  dom.action.click();
+  assert.equal(state.stopped, 1);
+  state.growth = null;
+  state.emit();
+
+  // A share chosen: it stays while a read begins and while its cells come, priced for what is left.
+  dom.slider.value = '3';
+  dom.slider.dispatch('input');
+  state.asked.at(-1).answer.resolve({ bytes: 980e6, ms: 125_000, index: fits });
+  await settle();
+  const chosen = ['10', 'Read', false, false, '228K of 2.3M cells · 935 MB, ~2 min'];
+  assert.deepEqual(shown(), chosen);
+  state.growth = { cells: 3_769, target: 60_000, topUp: true };
+  state.emit();
+  assert.deepEqual(shown(), chosen);
+  state.sample = { cells: 60_000, of: 2_282_447 };
+  state.emit();
+  assert.deepEqual(shown(), chosen);
+  assert.deepEqual([dom.slider.value, dom.slider.max], ['2', '5'], 'its place among the steps above the cells read now');
+  assert.equal(state.asked.at(-1).cells, 228_245);
+  state.asked.at(-1).answer.resolve({ bytes: 700e6, ms: 60_000, index: fits });
+  await settle();
+  assert.equal(dom.status.textContent, '228K of 2.3M cells · 668 MB, ~1 min');
+
+  // A share half typed stays too (edits are followed on the panel, which an event of the box reaches).
+  Object.assign(dom.percent, { tagName: 'INPUT', type: 'text' });
+  const typed = (value, type) => {
+    dom.percent.value = value;
+    dom.percent.dispatch(type);
+    for (const listener of dom.root.listeners.get(type)) listener({ target: dom.percent });
+  };
+  typed('4', 'input');
+  state.sample = { cells: 70_000, of: 2_282_447 };
+  state.emit();
+  assert.equal(dom.percent.value, '4');
+  typed('48', 'change');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual([dom.percent.value, dom.action.textContent], ['50', 'Read']);
+
+  // Read, pressed while that read is under way, reads the share chosen.
+  dom.action.click();
+  await settle();
+  state.asked.at(-1).answer.resolve({ bytes: 5e9, ms: 600_000, index: fits });
+  await settle();
+  assert.deepEqual(state.reads, [1_141_224]);
+  // Ended: what was read is the share, and the one asked for is no longer chosen.
+  state.growth = { cells: 70_000, target: 1_141_224, topUp: false };
+  state.emit();
+  assert.equal(dom.action.textContent, 'Stop');
+  dom.action.click();
+  state.growth = null;
+  state.sample = { cells: 100_000, of: 2_282_447 };
+  state.emit();
+  await settle();
+  assert.deepEqual([dom.percent.value, dom.actions.hidden], ['4.4', true]);
+
+  // Chosen on cells that are open no more: it says nothing of these.
+  dom.slider.value = '1';
+  dom.slider.dispatch('input');
+  assert.equal(dom.actions.hidden, false);
+  loading = 2;
+  state.sample = { cells: 5_000, of: 2_282_447 };
+  state.emit();
+  assert.deepEqual([dom.percent.value, dom.actions.hidden], ['0.22', true]);
+  control.destroy();
+});
+
 test('Read never asks for more cells than the gene index fits here, and no room disables the slider', async t => {
   const dom = controlDom();
   const state = createState({ cells: 40_000, of: 455_000 });
@@ -387,7 +468,7 @@ test('the line that links to it says the sample in one compact line, its exact w
 test('a gene\'s legend names the cells its own values were read for, also while genes are read for more', () => {
   const state = Object.assign(createState({ cells: 60, of: 200 }), { activeFieldSource: 'var', getActiveField: () => 'shown', geneSampleOfField: field => (field === 'shown' ? own : state.sample) });
   let own = { cells: 20, of: 200 };
-  const line = createGeneReadLink(state, new AbortController().signal);
+  const { root: line, sync } = createGeneReadLink(state, new AbortController().signal);
   const text = () => (line.hidden ? null : line.find('gene-read-link').textContent);
   assert.equal(text(), 'Gene read for 20 of 200 cells');
   state.growth = { cells: 60, target: 100 };
@@ -398,8 +479,14 @@ test('a gene\'s legend names the cells its own values were read for, also while 
   assert.equal(text(), 'Gene read for 100 of 200 cells', 'read as far as is asked: nothing of it is being read');
   own = null;
   state.emit();
-  assert.equal(text(), null);
-  assert.equal(createGeneReadLink(state, new AbortController().signal), null, 'a gene read for every open cell has no line');
+  assert.equal(text(), null, 'a gene read for every open cell has no line');
+  // The gene of another view, read for fewer cells: the legend that stands asks for its own number.
+  own = { cells: 40, of: 200 };
+  state.growth = null;
+  sync();
+  assert.equal(text(), 'Gene read for 40 of 200 cells');
+  state.activeFieldSource = 'obs';
+  assert.equal(createGeneReadLink(state, new AbortController().signal), null, 'a field not a gene has none');
 });
 
 test('the Session sections: collapsed by default, a one-line summary, the open state kept per viewer (never failing without storage)', () => {

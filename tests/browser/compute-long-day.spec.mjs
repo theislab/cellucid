@@ -62,7 +62,7 @@ import { fileURLToPath } from 'node:url';
 
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
@@ -82,7 +82,7 @@ test.use({ persistentStorage: true });
 async function openApp(page) {
   await openSessionSectionsOnLoad(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await keptCollected(page);
   await openCollapsedPanels(page);
@@ -453,6 +453,21 @@ const miscounted = async (page, records) => (await takenOf(page, records)).filte
 const storedOf = async (page, name) => (await act(page, 'stored.list')).datasets
   .filter(dataset => dataset.name === name).flatMap(dataset => dataset.items.map(({ kind, bytes, in_use: inUse }) => ({ kind, bytes, inUse })));
 
+/**
+ * Wait until what `page` did to the dataset named `name` outlasts it: its history is kept, and a saved state names
+ * every result kept of the dataset. That is told after the history's write, and a result only the tab names goes with it.
+ */
+async function whenResultsKept(page, name) {
+  await whenHistoryKept(page);
+  await expect.poll(() => page.evaluate(async of => {
+    const { keptCatalog } = await import('/assets/js/data/kept/catalog.js');
+    const [records, holders] = await Promise.all([keptCatalog().list(), keptCatalog().holders()]);
+    return records.filter(record => record.kind === 'computed' && record.about?.name === of && !holders.some(
+      holder => holder.kind === 'history' && holder.fileKey === record.fileKey && holder.ids.includes(record.id),
+    )).map(record => record.path);
+  }, name), { message: 'the results no saved state names' }).toEqual([]);
+}
+
 /** Make room for `bytes` in this browser's storage, in the one order room is made for new work; the bytes freed. */
 const makeRoomFor = (page, bytes) => page.evaluate(async deficit => {
   const { makeRoom } = await import('/assets/js/data/kept/room.js');
@@ -469,12 +484,11 @@ test('what a pass reads of a remote file is kept as the file\'s parts: a later v
   const counter = { heads: 0, gets: 0, bytes: 0 };
   await context.route(url, route => serveVersioned(route, bytes, counter, { etag: '"compute-long-day-v1"' }));
   const openLink = async tab => {
-    // A link to a file opens it with no welcome.
     await tab.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
     await expect.poll(() => tab.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 60_000 }).toBe(PREPARE_CELLS);
     await waitForHistory(tab);
     await whenActionsDone(tab);
-    await readsKept(tab);
+    await readsKept(tab, counter);
   };
   await openLink(page);
   test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
@@ -483,7 +497,7 @@ test('what a pass reads of a remote file is kept as the file\'s parts: a later v
   // A pass over every cell's counts downloads the matrix, and every byte it fetches is written through.
   const qc = await act(page, 'compute.qc-metrics', {});
   expect(qc.refused, qc.refused).toBeUndefined();
-  await readsKept(page);
+  await readsKept(page, counter);
   expect(counter.bytes, 'the pass downloads the matrix').toBeGreaterThan(opened.served);
   const parts = await keptOf(page, 'parts', name);
   expect(total(parts), 'the file\'s parts grow by what the pass read').toBeGreaterThan(opened.parts);
@@ -495,19 +509,20 @@ test('what a pass reads of a remote file is kept as the file\'s parts: a later v
   expect(await keptOf(page, 'parts', name)).toEqual(parts);
 
   // A later visit: its pass (another key, over the same counts) downloads none of what the first visit's read.
-  await whenHistoryKept(page);
+  await whenResultsKept(page, name);
   const later = await context.newPage();
   await closePageWithApplicationRetirement(page);
   await openLink(later);
   const before = { ...counter };
   const again = await act(later, 'compute.qc-metrics', { key_added: 'again' });
   expect(again.refused, again.refused).toBeUndefined();
-  await readsKept(later);
+  await readsKept(later, counter);
   expect(counter.gets - before.gets, 'no GET: the pass reads the kept parts').toBe(0);
   expect(counter.bytes - before.bytes).toBe(0);
 
   // The file closed (another dataset open), room made for what this browser keeps of copies that spare later
   // work: the parts go, and the results a person asked for stay.
+  await whenResultsKept(later, name);
   await openApp(later);
   const results = await keptOf(later, 'computed', name);
   expect(results.length).toBeGreaterThan(0);
@@ -695,7 +710,7 @@ test('a Palantir run whose shortest paths are kept aside: one stopped while it k
   try {
     await openSessionSectionsOnLoad(page);
     await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he&acceptance=compute-long-day`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 120_000 }).toBe(71_650);
     test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
     await waitForHistory(page);

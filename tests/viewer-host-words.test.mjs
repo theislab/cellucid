@@ -80,7 +80,7 @@ test('every sentence a viewer channel says names its host by the runtime\'s word
     'The AI app\'s Cellucid, which opened this viewer, stopped (its server no longer answers). '
       + 'The last complete view stays as it is. Ask the AI app to open the dataset again.',
   );
-  assert.equal(viewerStoppedMessage('cellucid-serve'), 'The cellucid serve command stopped this viewer. The last complete view stays as it is.');
+  assert.equal(viewerStoppedMessage('cellucid-serve'), 'The "cellucid serve" command stopped this viewer. The last complete view stays as it is.');
 });
 
 test('an older package is updated the way its host is: by hand, or by starting the AI app again', () => {
@@ -92,7 +92,7 @@ test('an older package is updated the way its host is: by hand, or by starting t
     // What an employer's network may block, and what the person does.
     assert.equal(/Quit the app and open it again .*pypi\.org/.test(olderPackage), newestAtStart, runtime);
     assert.ok(olderPackage.includes('/installation.html') || runtime === null, runtime);
-    assert.ok(olderPage.includes('www.cellucid.com') && olderPage.endsWith(reopen), runtime);
+    assert.ok(olderPage.includes('app.cellucid.com') && olderPage.endsWith(reopen), runtime);
   }
 });
 

@@ -40,6 +40,9 @@ import { PLACES, placePath } from '../../words/place-names.js';
 const HELD_FOR_THE_VISIT = 'This browser has no room to keep this result, so it is held for this visit only. A session file keeps it; '
   + `free room in ${placePath(PLACES.session, PLACES.stored)} › Manage… for the next one.`;
 
+/** What is said of a result whose record says `waits`: in its details, until it is written. */
+const HELD_UNTIL_WRITTEN = 'This browser\'s storage has not answered yet, so this result is not written to it: until it is, it is held for this visit only. A session file keeps it.';
+
 /** What is said of a result computed while parts of the file were missing (`data/anndata/missing-parts.js`): of one of Compute, and of an analysis. */
 export const PARTS_WERE_MISSING = 'Parts of the values this was computed from were missing where the dataset is read from, and were taken as zero. A file cut short looks the same; the Dataset box says how many.';
 
@@ -47,12 +50,12 @@ export const PARTS_WERE_MISSING = 'Parts of the values this was computed from we
  * What is said of a result that is held for this visit only, and what its
  * run's card says of it in a line; null for one this browser keeps.
  *
- * @param {{noRoom?: boolean, code: string}} result - What its record says, and the code behind its values
+ * @param {{noRoom?: boolean, waits?: boolean, code: string}} result - What its record says, and the code behind its values
  * @returns {{line: string, sentence: string}|null}
  */
-export function heldForTheVisit({ noRoom, code }) {
+export function heldForTheVisit({ noRoom, waits, code }) {
   if (partsMissingIn(code).length > 0) return { line: 'Computed with parts missing', sentence: `${PARTS_WERE_MISSING} It is held for this visit only.` };
-  return noRoom === true ? { line: 'Held for this visit only', sentence: HELD_FOR_THE_VISIT } : null;
+  return noRoom === true || waits === true ? { line: 'Held for this visit only', sentence: noRoom === true ? HELD_FOR_THE_VISIT : HELD_UNTIL_WRITTEN } : null;
 }
 
 /**

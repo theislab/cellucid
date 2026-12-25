@@ -86,6 +86,7 @@ import { ViewerHostDataSource } from '../assets/js/data/viewer-host-source.js';
 import { viewerProtocolDocument } from '../assets/js/data/viewer-protocol.js';
 import { DEFAULT_PROVIDERS, ProviderRegistry } from '../assets/js/data/sources/registry.js';
 import './helpers/fake-host-socket.mjs';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { matrixArrived } from './helpers/matrix-share.mjs';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 import { undoLater } from './helpers/teardown.mjs';
@@ -497,7 +498,7 @@ function pickedFolder(name) {
       if (entry.isDirectory()) walk(full);
       else {
         const file = new File([readFileSync(full)], entry.name);
-        Object.defineProperty(file, 'webkitRelativePath', { value: `${name}/${path.relative(root, full).split(path.sep).join('/')}` });
+        Object.defineProperty(file, 'webkitRelativePath', { value: `${name}/${relativePath(root, full)}` });
         files.push(file);
       }
     }

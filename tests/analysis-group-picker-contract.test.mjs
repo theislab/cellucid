@@ -22,8 +22,14 @@ class FakeNode {
     this.scrollTop = 0;
     this.clientHeight = 280;
   }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { return this.insertBefore(child, null); }
   append(...nodes) { for (const node of nodes) this.appendChild(node); }
+  insertBefore(child, before) {
+    child.remove();
+    child.parentNode = this;
+    this.children.splice(before === null ? this.children.length : this.children.indexOf(before), 0, child);
+    return child;
+  }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
@@ -34,14 +40,16 @@ class FakeNode {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   get ownerDocument() { return globalThis.document; }
-  remove() {}
+  remove() {
+    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this);
+    this.parentNode = null;
+  }
   focus() {}
 }
 
 globalThis.document ??= {
   defaultView: { MutationObserver: class { observe() {} disconnect() {} } },
   createElement: tag => new FakeNode(tag),
-  createDocumentFragment: () => new FakeNode('fragment'),
 };
 globalThis.window ??= { addEventListener() {}, innerWidth: 1024, innerHeight: 768 };
 
@@ -185,4 +193,31 @@ test('a list opened by an icon button, taken as a whole: rows by name alone, one
   press('All');
   press('Done');
   assert.equal(taken.length, 1, 'the same fields checked again are no other choice');
+});
+
+test('a row is the same element for as long as it offers the same group: shown again, ticked elsewhere, or beside others', () => {
+  const picker = createGroupPicker({ label: 'Groups', labelId: LABEL_ID, groups: GROUPS, value: { mode: 'subset', ids: ['a', 'gone'] } });
+  const all = node => [node, ...node.children.flatMap(all)];
+  const rows = () => Object.fromEntries(all(picker.root).filter(node => node.className === 'group-picker-row')
+    .map(row => [row.dataset.groupId ?? 'gone', row]));
+  const ticked = () => Object.entries(rows()).filter(([, row]) => row.children[0].checked).map(([id]) => id);
+  const show = (groups, ids, gone = []) => {
+    picker.setGroups(groups, null, gone);
+    picker.setValue({ mode: 'subset', ids }, gone);
+  };
+  show(GROUPS, ['a', 'gone'], ['gone']);
+  const first = rows();
+  assert.deepEqual([Object.keys(first), ticked()], [['gone', 'a', 'b', 'c'], ['gone', 'a']]);
+
+  show(GROUPS.map(group => ({ ...group })), ['a', 'gone'], ['gone']);
+  assert.deepEqual(Object.entries(rows()).filter(([id, row]) => row !== first[id]), [], 'the same groups and value: every row stays');
+  show(GROUPS, ['b']);
+  assert.deepEqual([Object.keys(rows()), ticked()], [['a', 'b', 'c'], ['b']]);
+  assert.deepEqual(Object.entries(rows()).filter(([id, row]) => row !== first[id]), [], 'another value: the rows stay, ticked as it says');
+  show([{ id: 'n', name: 'N', count: 9 }, { ...GROUPS[0], count: 31 }, GROUPS[1]], ['b']);
+  const next = rows();
+  assert.deepEqual(Object.keys(next), ['n', 'a', 'b'], 'in the order given');
+  assert.equal(next.b, first.b, 'the row of a group that stays, one more before it');
+  assert.notEqual(next.a, first.a, 'the row of a group with other cells says so');
+  assert.equal(next.a.children.at(-1).textContent, '31');
 });

@@ -63,6 +63,13 @@ class FakeNode {
     this.parentElement = null;
   }
 
+  insertBefore(node, there) {
+    node.remove();
+    node.parentElement = this;
+    this.children.splice(this.children.indexOf(there), 0, node);
+    return node;
+  }
+
   append(...nodes) {
     for (const node of nodes) this.appendChild(node);
   }
@@ -118,7 +125,8 @@ const {
   createSliderField,
   createStatusLine,
   createSwitch,
-  ICONS
+  ICONS,
+  renderFactList
 } = await import('../assets/js/app/ui/components/controls.js');
 const { createControlMark, missingMark } = await import('../assets/js/app/ui/components/control-mark.js');
 
@@ -301,4 +309,27 @@ test('a mark stands on the line of the label, never in the select\'s own text; i
   assert.equal(mark.root.hidden, true);
   assert.equal(select.getAttribute('aria-invalid'), null);
   assert.deepEqual(describedBy(), ['its-status']);
+});
+
+test('a row of facts that says what it said keeps its elements while the others change, come and go', () => {
+  const list = document.createElement('dl');
+  const shown = () => list.children.map(node => node.textContent || node.children.map(child => child.textContent).join(' '));
+  const source = { label: 'Source', value: 'example.org', href: 'https://example.org/atlas' };
+  const cells = { label: 'Cells', value: '2,400' };
+  renderFactList(list, [{ label: 'Read', value: '1 MB' }, source, cells]);
+  const [, , term, value, , count] = list.children;
+  const link = value.children[0];
+
+  renderFactList(list, [{ label: 'Read', value: '2 MB' }, { label: 'Kept', value: 'Here' }, { ...source }, { ...cells }]);
+  assert.deepEqual(shown(), ['Read', '2 MB', 'Kept', 'Here', 'Source', 'example.org', 'Cells', '2,400']);
+  assert.deepEqual([list.children[4] === term, list.children[5] === value, value.children[0] === link], [true, true, true]);
+  assert.equal(list.children[7], count);
+
+  // Two rows that say the same are two rows, and a row that says another thing is another.
+  renderFactList(list, [cells, cells, { ...source, title: 'Where it was read' }]);
+  assert.deepEqual(shown(), ['Cells', '2,400', 'Cells', '2,400', 'Source', 'example.org']);
+  assert.notEqual(list.children[5], value);
+  assert.equal(list.children[5].title, 'Where it was read');
+  renderFactList(list, []);
+  assert.deepEqual(shown(), []);
 });

@@ -2,7 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 import { isFirefoxSafeResolveReorderingWarning } from './helpers/engine-console.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 test('kept views on one page: clean-up errors, shared immutable geometry, and focus repaired on retirement', async ({ page }) => {
   const browserErrors = [];
@@ -30,7 +30,7 @@ test('kept views on one page: clean-up errors, shared immutable geometry, and fo
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=snapshot-geometry-generation-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );

@@ -49,18 +49,24 @@ export async function waitForHistory(page, { dataset = null, timeout } = {}) {
 }
 
 /**
- * Wait until this browser keeps the history shown as it is now, which is what
+ * Wait until this browser keeps the history shown as it is now, and the
+ * computed results it shows under its saved state's name, which is what
  * a reload, a later visit and another tab find. `flush` alone does not say
  * so: a storage that gives no answer in time ends the write unkept, and it is
- * written again once the storage answers (`app/history/autosave.js`).
+ * written again once the storage answers (`app/history/autosave.js`); and the
+ * results are named after the history's write
+ * (`app/history/dataset-history.js` `resultsUnnamed`).
  *
  * @param {import('@playwright/test').Page} page
+ * @param {{named?: boolean}} [options] - `named`: false where the test holds that naming back, to see the page between the two
  */
-export async function whenHistoryKept(page) {
-  await expect.poll(() => page.evaluate(async () => {
+export async function whenHistoryKept(page, { named = true } = {}) {
+  await expect.poll(() => page.evaluate(async named => {
     await window._cellucidHistories.flush();
-    return window._cellucidHistories.currentAutosave().notKeeping;
-  }), { message: 'why the history shown is not kept in this browser' }).toBeNull();
+    return window._cellucidHistories.currentAutosave().notKeeping
+      ?? (window._cellucidComputed.waiting().length > 0 ? 'computed results wait for the storage'
+        : named && window._cellucidHistories.resultsUnnamed() ? 'no saved state names the computed results yet' : null);
+  }, named), { message: 'why the history shown is not kept in this browser' }).toBeNull();
 }
 
 /**

@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { runThemeBootstrap } from './helpers/theme-bootstrap.mjs';
+import { computerScheme, runThemeBootstrap } from './helpers/theme-bootstrap.mjs';
 
 const THEME_MANAGER_URL = new URL('../assets/js/utils/theme-manager.js', import.meta.url);
 
 let importSequence = 0;
 
-function createRoot({ theme = 'light', viewerBackground = 'grid' } = {}) {
+/** `<html>` as the bootstrap leaves it: the theme in force, the choice, and the background; `choice` null as the page declares it. */
+function createRoot({ theme = 'light', choice = null, viewerBackground = 'grid' } = {}) {
   const classes = new Set();
   return {
-    dataset: { theme, viewerBackground },
+    dataset: { theme, ...(choice === null ? {} : { themeChoice: choice }), viewerBackground },
     classList: {
       add(value) {
         classes.add(value);
@@ -28,6 +29,8 @@ function createRoot({ theme = 'light', viewerBackground = 'grid' } = {}) {
 
 function installThemeEnvironment({
   theme = 'light',
+  choice = theme,
+  computer = computerScheme(),
   viewerBackground = 'grid',
   storedTheme = null,
   getFailure = null,
@@ -46,7 +49,7 @@ function installThemeEnvironment({
     previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
 
-  const root = createRoot({ theme, viewerBackground });
+  const root = createRoot({ theme, choice, viewerBackground });
   const stored = new Map();
   if (storedTheme !== null) stored.set('cellucid_theme', storedTheme);
   let getCount = 0;
@@ -88,6 +91,7 @@ function installThemeEnvironment({
     configurable: true,
     writable: true,
     value: {
+    matchMedia: computer.matchMedia,
     dispatchEvent(event) {
       if (dispatchFailure) throw dispatchFailure;
       events.push(event);
@@ -135,11 +139,13 @@ function runBootstrap({
   storedTheme = null,
   storedBackground = null,
   getFailure = null,
+  computer = computerScheme(),
 } = {}) {
   return runThemeBootstrap({
     root: createRoot({ theme, viewerBackground }),
     stored: { cellucid_theme: storedTheme, cellucid_viewer_background: storedBackground },
     getFailure,
+    computer,
   });
 }
 
@@ -148,7 +154,9 @@ test('ThemeManager rejects an unsupported theme before mutating DOM or storage',
   try {
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
-    assert.throws(() => ThemeManager.setTheme('sepia'), { code: 'theme-unknown' });
+    assert.throws(() => ThemeManager.setTheme('sepia'), { code: 'theme-choice-unknown' });
+    assert.throws(() => ThemeManager.showTheme('sepia'), { code: 'theme-choice-unknown' });
+    assert.equal(ThemeManager.getChoice(), 'light');
     assert.equal(fixture.root.dataset.theme, 'light');
     assert.equal(fixture.setCount, 0);
   } finally {
@@ -167,6 +175,52 @@ test('a theme change restyles the page once: it writes the theme, adds no class 
     // The window of this page has no timer to ask for.
     assert.equal(typeof globalThis.window.setTimeout, 'undefined');
     assert.deepEqual(fixture.events.map(event => event.detail), [{ theme: 'dark' }]);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('System is the choice, and the page shows the computer\'s theme, changing with it while the page is open', async () => {
+  const computer = computerScheme();
+  const fixture = installThemeEnvironment({ computer });
+  const shown = () => [ThemeManager.getChoice(), ThemeManager.getTheme(), fixture.root.dataset.theme];
+  const { ThemeManager } = await importFreshThemeManager();
+  try {
+    ThemeManager.init();
+    // A theme chosen is the theme, whatever the computer's.
+    computer.set(true);
+    assert.deepEqual(shown(), ['light', 'light', 'light']);
+
+    ThemeManager.setTheme('system');
+    assert.deepEqual(shown(), ['system', 'dark', 'dark']);
+    assert.equal(fixture.stored.get('cellucid_theme'), 'system', 'the choice is kept, never the theme it means now');
+    computer.set(false);
+    assert.deepEqual(shown(), ['system', 'light', 'light']);
+    computer.set(true);
+    assert.deepEqual(shown(), ['system', 'dark', 'dark']);
+    assert.equal(fixture.stored.get('cellucid_theme'), 'system');
+    assert.equal(fixture.setCount, 1);
+    // Whoever draws in the theme hears of the one in force, and of its changes alone.
+    assert.deepEqual(fixture.events.map(event => event.detail.theme), ['dark', 'light', 'dark']);
+    ThemeManager.setTheme('dark');
+    assert.equal(fixture.events.length, 3, 'the theme System showed, now chosen, is no change');
+    computer.set(false);
+    assert.deepEqual(shown(), ['dark', 'dark', 'dark']);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('a choice handed over (a session, a step, an action) is shown on this page and never kept as the person\'s', async () => {
+  const fixture = installThemeEnvironment({ theme: 'dark', choice: 'system', storedTheme: 'system', computer: computerScheme(true) });
+  try {
+    const { ThemeManager } = await importFreshThemeManager();
+    ThemeManager.init();
+    assert.deepEqual([ThemeManager.getChoice(), ThemeManager.getTheme()], ['system', 'dark']);
+    ThemeManager.showTheme('light');
+    assert.deepEqual([ThemeManager.getChoice(), fixture.root.dataset.theme], ['light', 'light']);
+    assert.equal(fixture.stored.get('cellucid_theme'), 'system');
+    assert.equal(fixture.setCount, 0);
   } finally {
     fixture.restore();
   }
@@ -223,6 +277,10 @@ test('ThemeManager initialization adopts only the exact DOM-owned theme', async 
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
     assert.equal(ThemeManager.getTheme(), 'dark');
+    assert.equal(ThemeManager.getChoice(), 'dark');
+    assert.equal(fixture.root.dataset.themeChoice, undefined, 'the choice is taken over from the bootstrap');
+    ThemeManager.init();
+    assert.equal(ThemeManager.getChoice(), 'dark', 'safe to call again');
     assert.equal(fixture.getCount, 0);
     assert.equal(fixture.setCount, 0);
   } finally {
@@ -235,6 +293,7 @@ test('ThemeManager requires initialization and required DOM owners', async () =>
   try {
     const { ThemeManager } = await importFreshThemeManager();
     assert.throws(() => ThemeManager.getTheme(), { code: 'theme-uninitialized' });
+    assert.throws(() => ThemeManager.getChoice(), { code: 'theme-uninitialized' });
     globalThis.document.documentElement = null;
     assert.throws(() => ThemeManager.init(), { code: 'theme-document' });
   } finally {
@@ -263,6 +322,28 @@ test('theme bootstrap preserves declared defaults when preferences are absent', 
   assert.equal(result.root.dataset.theme, 'dark');
   assert.equal(result.root.dataset.viewerBackground, 'black');
   assert.equal(result.body.dataset.viewerBackground, 'black');
+});
+
+test('theme bootstrap starts System on the computer\'s theme with its background, and follows it until the app takes over', () => {
+  const computer = computerScheme(true);
+  const { root, body, bootstrapFailure } = runBootstrap({ viewerBackground: 'studio', storedTheme: 'system', computer });
+  const shown = () => [root.dataset.theme, root.dataset.viewerBackground, body.dataset.viewerBackground];
+  assert.equal(bootstrapFailure, undefined);
+  assert.equal(root.dataset.themeChoice, 'system');
+  assert.deepEqual(shown(), ['dark', 'studio-dark', 'studio-dark']);
+  // A page beside the app (terms, privacy) has no other owner.
+  computer.set(false);
+  assert.deepEqual(shown(), ['light', 'studio', 'studio']);
+  // `ThemeManager.init()` takes the choice, and the page is its own from then on.
+  delete root.dataset.themeChoice;
+  computer.set(true);
+  assert.deepEqual(shown(), ['light', 'studio', 'studio']);
+
+  // A background the person picked stays, and a theme they picked is not the computer's.
+  const picked = runBootstrap({ viewerBackground: 'studio', storedTheme: 'system', storedBackground: 'atelier', computer });
+  assert.deepEqual([picked.root.dataset.theme, picked.root.dataset.viewerBackground], ['dark', 'atelier']);
+  const light = runBootstrap({ storedTheme: 'light', computer });
+  assert.deepEqual([light.root.dataset.theme, light.root.dataset.themeChoice], ['light', 'light']);
 });
 
 test('theme bootstrap starts on the declared defaults over a stored value this version does not know', async () => {

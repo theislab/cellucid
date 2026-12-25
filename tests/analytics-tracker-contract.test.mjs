@@ -24,7 +24,7 @@ function installBrowser({ hostEnabled, metaContent = CANONICAL_CATALOG, search =
   const errors = [];
   globalThis.window = {
     cellucidAnalyticsEnabled: hostEnabled,
-    location: { href: `https://www.cellucid.com/${search}`, search },
+    location: { href: `https://app.cellucid.com/${search}`, search },
     innerWidth: 1440,
     matchMedia: query => ({ matches: query === '(any-pointer: fine)' }),
     gtag: (...args) => calls.push(args),

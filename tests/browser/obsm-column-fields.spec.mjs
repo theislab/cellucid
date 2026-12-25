@@ -31,12 +31,12 @@ import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
-import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
+import { clickLoadSession, clickSaveSession, whenSessionWhole } from './helpers/session-buttons.mjs';
 import { sessionManifest } from './helpers/session-files.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { lookAt } from './helpers/walk.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const CELLS = 3696;
 const NAME = 'Pancreatic endocrinogenesis (scVelo)';
@@ -47,7 +47,7 @@ skipWithoutSample(test, 'pancreas');
 async function openPancreas(page, catalog) {
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=pancreas&acceptance=obsm-column-fields`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(NAME, { timeout: 120_000 });
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(CELLS);
   await waitForHistory(page);
@@ -213,10 +213,11 @@ test('a computed diffusion map brings its columns as fields; one of fewer compon
       const chooserPromise = other.waitForEvent('filechooser');
       await clickLoadSession(other);
       await (await chooserPromise).setFiles({ name: 'diffusion.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
-      await expect.poll(() => other.evaluate(() => window._cellucidState.getActiveField()?.key ?? null), { timeout: 120_000 }).toBe('X_diffmap[1]');
+      // The coloring is back before the filter is: both are read once the session is whole.
+      await whenSessionWhole(other);
       await other.evaluate(() => window._cellucidCompute.queue.whenIdle());
-      await other.waitForFunction(n => window._cellucidState.getActiveField()?.values?.length === n, CELLS);
       await settled(other);
+      expect((await coloredBy(other)).key).toBe('X_diffmap[1]');
       expect(await other.evaluate(() => Array.from(window._cellucidState.getActiveField().values))).toEqual(values);
       expect(await shownCells(other)).toBe(kept);
       expect((await menuOf(other, 'continuous-field'))["obsm['X_diffmap']"]).toEqual(columns(15));
@@ -286,7 +287,7 @@ test('the columns of obs whose name starts with "_" come after the other columns
     },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(root)}&dataset=field-order`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Field order fixture');
   await settled(page);
   await openCollapsedPanels(page);

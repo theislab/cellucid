@@ -2,7 +2,7 @@
  * Every screen of the site follows one design (assets/css/README.md, "Site
  * Design Principles"): the standalone pages, the startup failure screen, the
  * code-load failure screen and the <noscript> screen are the brand card
- * (components/_welcome.css) placed by layouts/_page.css, styled only through
+ * (components/_brand-card.css) placed by layouts/_page.css, styled only through
  * the shared stylesheets, in the theme the visitor chose in the app.
  *
  * Here: each standalone page as it is served, parsed as a browser starts it
@@ -61,11 +61,11 @@ test('the standalone pages are the brand card on the shared page stylesheet', as
     );
     const screen = page.querySelector('main.page-screen');
     assert.notEqual(screen, null, `${name} is a page screen`);
-    const headings = screen.querySelectorAll('h1.welcome-title');
+    const headings = screen.querySelectorAll('h1.brand-title');
     assert.equal(headings.length, 1, `${name} has one calm heading`);
     assert.equal(screen.getAttribute('aria-labelledby'), headings[0].id, `${name} is named by its heading`);
-    assert.notEqual(screen.querySelector('.welcome-content'), null, name);
-    const logo = screen.querySelector('img.welcome-logo');
+    assert.notEqual(screen.querySelector('.brand-card'), null, name);
+    const logo = screen.querySelector('img.brand-logo');
     assert.deepEqual([logo?.getAttribute('src'), logo?.getAttribute('alt')], ['/assets/img/cellucid-logo.svg', 'Cellucid'], name);
     assert.deepEqual(page.querySelectorAll('[style], style').map(element => element.tagName), [], `${name} has no inline style`);
     const policies = page.querySelectorAll('meta[http-equiv="Content-Security-Policy"]');
@@ -85,21 +85,21 @@ test('the reading pages are one set: dated, one contact, linked to each other', 
   assert.ok(contact, 'SECURITY.md names a contact address');
   for (const name of READING_PAGES) {
     const page = parsePage(await read(name));
-    assert.notEqual(page.querySelector('.welcome-content.welcome-content-wide .welcome-body.page-prose'), null, `${name} is a reading page`);
+    assert.notEqual(page.querySelector('.brand-card.brand-card-wide .brand-body.page-prose'), null, `${name} is a reading page`);
     // It says when it last changed: a date a reader can read, not in the future.
     const [, date] = /^Last updated (.+)$/.exec(page.querySelector('.page-meta')?.spokenText ?? '') ?? [];
     const updated = Date.parse(`${date} UTC`);
     assert.ok(Number.isFinite(updated) && updated <= Date.now(), `${name} says when it last changed: ${date}`);
     assert.deepEqual(
       page.querySelectorAll('link[rel="canonical"]').map(link => link.getAttribute('href')),
-      [`https://www.cellucid.com/${name}`],
+      [`https://app.cellucid.com/${name}`],
       name,
     );
     assert.ok(
       page.querySelectorAll(`a[href="mailto:${contact}"]`).some(link => link.spokenText === contact),
       `${name} names the contact ${contact}`,
     );
-    const foot = page.querySelector('ul.welcome-links');
+    const foot = page.querySelector('ul.brand-links');
     const footLinks = foot === null ? [] : foot.querySelectorAll('a').map(link => [link.getAttribute('href'), link.spokenText]);
     for (const sibling of READING_PAGES.filter(other => other !== name)) {
       assert.ok(footLinks.some(([href]) => href === `/${sibling}`), `${name} links ${sibling} at its foot`);
@@ -112,7 +112,7 @@ test('the page stylesheet and its parts ship with the build', async () => {
   const inventory = JSON.parse(await read('cellucid-web-assets.json'));
   for (const asset of [
     'assets/css/page.css',
-    'assets/css/components/_welcome.css',
+    'assets/css/components/_brand-card.css',
     'assets/css/layouts/_page.css',
     ...PAGES,
   ]) {

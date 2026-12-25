@@ -39,7 +39,7 @@ package that holds the name `cellucid` on npm.
 importable entry point, nothing an npm user could `import` or call. The name
 is worth holding anyway, for one concrete future use: a `npx cellucid` command
 that serves the app on `localhost` for users behind firewalls that block
-`www.cellucid.com`.
+`app.cellucid.com`.
 
 **Why the same version?** The web app, the Python package and the R package
 share one version and are released together. Releasing this placeholder under
@@ -48,7 +48,7 @@ maintained. Every version holds the same pointers.
 
 **Is reserving a name allowed?** Yes, when the name matches a real project you
 actually ship, which is the case here (`cellucid` on PyPI, `cellucid` for R,
-`www.cellucid.com`, `github.com/theislab/cellucid`). npm's
+`app.cellucid.com`, `github.com/theislab/cellucid`). npm's
 [dispute policy](https://docs.npmjs.com/policies/disputes) covers names held by
 people with no claim to them. Keep the README honest about the package being a
 placeholder; that is what makes the difference.

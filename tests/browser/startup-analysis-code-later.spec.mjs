@@ -13,7 +13,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { ROWS_FIXTURE, expectPriced, headStep, openRows } from './helpers/compute-rows.mjs';
 import { idle, openRow, resultsOf } from './helpers/compute-workflow.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
@@ -49,7 +49,7 @@ test('startup is ready, and the page usable, while the analysis code is still lo
   await requested;
 
   expect(await page.locator('html').getAttribute('data-startup-phase'), 'asked for once the first view stands').toBe('ready');
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   const panel = page.locator('#page-analysis-section .accordion-content');
@@ -87,7 +87,7 @@ test('startup is ready, and the page usable, while the analysis code is still lo
 test('a form stands and a run waits while Compute\'s engine is still loading; once it is here the run lands, and one stopped before never starts', async ({ page }) => {
   const held = [];
   await page.route(ENGINE_CODE, route => { held.push(route); });
-  await openRows(page, 'engine-later', { file: ROWS_FIXTURE });
+  await openRows(page, 'engine-later', { file: ROWS_FIXTURE, engineHeld: true });
   await expect.poll(() => held.length, 'the engine is asked for at the start').toBeGreaterThan(0);
 
   const region = await openRow(page, 'clustering');

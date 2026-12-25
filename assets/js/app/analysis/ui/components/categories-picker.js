@@ -108,8 +108,8 @@ export function createCategoriesPicker({ label, labelId, fields, categoriesOf, g
     const gone = held === null ? [] : goneOf();
     // While its categories are counted, the value stands as it is.
     const whole = every && gone.length === 0 && groups.length > 0 && checked.length === groups.length;
-    picker.setValue(whole ? { mode: 'all' } : { mode: 'subset', ids: checked });
     picker.setGroups(groups, null, gone);
+    picker.setValue(whole ? { mode: 'all' } : { mode: 'subset', ids: checked }, gone);
   };
 
   /** The categories a field just chosen takes: every one where `every`, else those `first` finds (none while they are counted). */

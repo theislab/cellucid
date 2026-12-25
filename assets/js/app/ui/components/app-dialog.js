@@ -30,12 +30,18 @@
  *   first, which is how a tip or popover shown inside the dialog takes its own
  *   Escape. A closed dialog keeps no keys: one pressed while focus has yet to
  *   leave it is the page's;
- * - `close()` settles at once (focus back, `onClose`), where the native `close`
- *   event comes a task later; a close by Escape or the backdrop settles on that
- *   event, or when the dialog is opened again before it. A close while `open()` runs (a focus listener reacting to the
+ * - every close settles at once (focus back, `onClose`): `close()`, the close
+ *   button, the backdrop and Escape. The native `close` event comes later, in
+ *   Chromium with the page's next frame, and on a busy page after the person has
+ *   opened the dialog again: what a dialog lets go of when it closes, it lets
+ *   go of in `onClose`, never in a listener of that event, which would empty the
+ *   new opening. A close while `open()` runs (a focus listener reacting to the
  *   dialog's first focus) settles before `open()` returns, and `dialog.open`
  *   is then false: what an opener records after `open()` it records only when
  *   the dialog is still open;
+ * - what an action does to the dialog that started it as it ends (it closes it,
+ *   or says there why it was refused) it does to its own opening (`opening()`):
+ *   closed meanwhile, the dialog may be open again for something else;
  * - a dialog that shows or changes the dataset it was opened on
  *   (`ofDataset`) closes when another is shown, or none: an agent can open
  *   one, or a slow opening end, while the dialog is up, and its answer would
@@ -287,6 +293,7 @@ export function createDialogHead(dialog, { title, info = null }) {
  *   open: (opener?: HTMLElement | (() => HTMLElement | null) | null,
  *          options?: {focus?: HTMLElement | null}) => void,
  *   close: () => void,
+ *   opening: () => {isShown: () => boolean, close: () => void},
  *   destroy: () => void
  * }}
  */
@@ -329,13 +336,13 @@ export function wireAppDialog(dialog, { onClose = null, dismissible = true, ofDa
     const index = openModals.indexOf(dialog);
     if (index >= 0) openModals.splice(index, 1);
     placeFollowers();
-    // A close by Escape or the backdrop settles a task later (the native
-    // `close` event): focus that moved on meanwhile (a row the person, or a
-    // key, focused right after Escape) stays where it went. Focus is taken
-    // back only from the dialog, the body (focus lost with the dialog), or
-    // where the browser put it back itself (what was focused at open). A
-    // dialog closed by Escape that took focus back from the row focused next
-    // would send a Delete to the wrong row.
+    // A close this helper did not make settles later (the native `close`
+    // event): focus that moved on meanwhile (a row the person, or a key,
+    // focused right after it) stays where it went. Focus is taken back only
+    // from the dialog, the body (focus lost with the dialog), or where the
+    // browser put it back itself (what was focused at open). A dialog that
+    // took focus back from the row focused next would send a Delete to the
+    // wrong row.
     const active = dialog.ownerDocument.activeElement;
     const movedOn = active !== null && active !== dialog.ownerDocument.body && !dialog.contains(active) && active !== before;
     const target = dialogOpener(dialog);
@@ -365,7 +372,13 @@ export function wireAppDialog(dialog, { onClose = null, dismissible = true, ofDa
     pressedOnBackdrop = false;
     if (onBackdrop && dismissible) close();
   }, { signal });
-  if (!dismissible) dialog.addEventListener('cancel', event => event.preventDefault(), { signal });
+  // Escape, as the browser says it before it closes the dialog itself: closed
+  // here, that close finds nothing left to do. A file field inside says
+  // `cancel` too, of its own chooser, and its event comes by here.
+  dialog.addEventListener('cancel', event => {
+    if (!dismissible) event.preventDefault();
+    else if (event.target === dialog) close();
+  }, { signal });
   dialog.addEventListener('keydown', event => {
     if (dialog.open) event.stopPropagation();
   }, { signal });
@@ -386,9 +399,9 @@ export function wireAppDialog(dialog, { onClose = null, dismissible = true, ofDa
      */
     open(opener = null, { focus = null } = {}) {
       if (dialog.open) return;
-      // Closed by Escape or the backdrop, its native close event still to
-      // come: that opening ends now, with its focus and its `onClose`, so
-      // each opening settles once and the dialog is listed once.
+      // Closed by something else than this helper, its native close event
+      // still to come: that opening ends now, with its focus and its
+      // `onClose`, so each opening settles once and the dialog is listed once.
       settle();
       const before = dialog.ownerDocument.activeElement;
       const opening = { before };
@@ -414,6 +427,15 @@ export function wireAppDialog(dialog, { onClose = null, dismissible = true, ofDa
       (focus ?? startOf(dialog))?.focus({ preventScroll: true });
     },
     close,
+    /**
+     * The opening there is now, for an action it starts. The person may close the dialog while the action runs, and open
+     * it again for something else: what the action does to the dialog as it ends, it does to its own opening alone.
+     */
+    opening() {
+      const own = session;
+      const isShown = () => own !== null && session === own;
+      return { isShown, close: () => { if (isShown()) close(); } };
+    },
     destroy() {
       close();
       controller.abort();

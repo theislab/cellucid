@@ -22,6 +22,7 @@ import { PlotFactory } from '../plot-factory.js';
 import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { BasePlot, hoverStyle } from '../plot-base.js';
 import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
+import { END_GAP, linesOf } from '../axis-titles.js';
 import { MARKS_UNDER_NAME, ROW_UNDER_NAME, rowNamesTrace } from '../row-names.js';
 import { namesWithin, widestOf } from '../text-measure.js';
 import { getPlotTheme, SIDE_PLOT_COLORS } from '../../shared/plot-theme.js';
@@ -38,7 +39,7 @@ const COUNT_SIZE = 9;
 /** Between a bar and its number, and at the plot's edges, in px. */
 const GAP = 4;
 const EDGE = 5;
-/** The room over the bars for what their sides are: a person reads it before the first of a long list. */
+/** The room over the bars for what their sides are, on one line or two: a person reads it before the first of a long list. */
 const AXIS_ROOM = 26;
 
 const fontOf = size => ({ family: getPlotTheme().fontFamily, size });
@@ -58,7 +59,7 @@ function frameOf({ rows, summary }, width) {
   const [down, up] = ['down', 'up'].map(side => ({ most: Math.max(0, ...rows.map(each => each[side])), room: roomOf(side) }));
   const plotWidth = Math.max(1, width - left - EDGE);
   const perPixel = Math.max(1, down.most + up.most) / Math.max(1, plotWidth - down.room - up.room);
-  return { beside, left, nameRoom: beside ? left - 10 : plotWidth, range: [-down.most - down.room * perPixel, up.most + up.room * perPixel] };
+  return { beside, left, plotWidth, nameRoom: beside ? left - 10 : plotWidth, range: [-down.most - down.room * perPixel, up.most + up.room * perPixel] };
 }
 
 /** What is written of a comparison without a bar, or null. */
@@ -82,6 +83,7 @@ const differentialCountsDefinition = {
   fitTickLabels: () => false,
   // What a person can write of its axes (`plot-name-options.js`).
   axes: { x: 'name' },
+  writesAxisNames: () => true,
 
   defaultOptions: {},
   optionSchema: {},
@@ -132,8 +134,15 @@ const differentialCountsDefinition = {
     layout.margin = { l: frame.left, r: EDGE, t: AXIS_ROOM, b: EDGE };
     layout.xaxis = {
       type: 'linear', side: 'top', range: frame.range, zeroline: true, zerolinecolor: theme.axisLine, showgrid: false, showticklabels: false, automargin: false, fixedrange: true,
-      title: { text: escapeHtml(words.down === null ? 'Genes that differ' : `← ${words.down}  ·  genes  ·  ${words.up} →`), font: { ...font, color: theme.text } },
     };
+    const across = viewport.axisNames?.x || (words.down === null ? 'Genes that differ' : `← ${words.down}  ·  genes  ·  ${words.up} →`);
+    const centre = frame.left + frame.plotWidth / 2;
+    // A note, for it stands at the top of its room: Plotly puts the title of an axis without tick labels further over the
+    // plot than this room is high, where the plot's own title stands.
+    layout.annotations = [{
+      xref: 'paper', x: 0.5, xanchor: 'center', yref: 'paper', y: 1, yanchor: 'top', yshift: AXIS_ROOM, showarrow: false, borderpad: 0, borderwidth: 0,
+      text: linesOf(across, font, 2 * (Math.min(centre, viewport.width - centre) - END_GAP)).map(escapeHtml).join('<br>'), font: { ...font, color: theme.text },
+    }];
     layout.yaxis = {
       type: 'linear', range: [rows.length - 0.5, -0.5], showgrid: false, zeroline: false, automargin: false, ticklabeloverflow: 'allow', fixedrange: true,
       ...(frame.beside

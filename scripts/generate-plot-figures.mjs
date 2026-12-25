@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { plainFigures } from '../tests/helpers/plot-figures.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 
 // Strict: an argument it does not know stops it, where a misspelt --check would write.
 const { check, root: named } = parseArgs({ options: { check: { type: 'boolean' }, root: { type: 'string' } } }).values;
@@ -38,10 +39,10 @@ if (check) {
     held = null;
   }
   if (held !== text) {
-    console.error(`${path.relative(here, fixture)} is not what ${root === here ? 'this tree' : root} draws: run node scripts/generate-plot-figures.mjs`);
+    console.error(`${relativePath(here, fixture)} is not what ${root === here ? 'this tree' : root} draws: run node scripts/generate-plot-figures.mjs`);
     process.exit(1);
   }
 } else {
   writeFileSync(fixture, text);
-  console.log(`wrote ${path.relative(here, fixture)} from ${root}`);
+  console.log(`wrote ${relativePath(here, fixture)} from ${root}`);
 }

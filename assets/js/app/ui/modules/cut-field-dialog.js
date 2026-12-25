@@ -76,7 +76,7 @@ function edgesTyped(text, reaches) {
  */
 export function initCutFieldDialog({ ownerDocument = document, state, actions = getActions() }) {
   const dom = Object.fromEntries(Object.entries(IDS).map(([key, id]) => [key, requireById(ownerDocument, id)]));
-  const owner = wireAppDialog(dom.dialog, { ofDataset: true });
+  const owner = wireAppDialog(dom.dialog, { ofDataset: true, onClose: letGo });
   const controller = new AbortController();
   const { signal } = controller;
   /** @type {{ref: {source: 'obs'|'var', key: string}, values: Float32Array|Float64Array, reaches: number}|null} The numbers the dialog cuts, and the largest size one has. */
@@ -103,6 +103,15 @@ export function initCutFieldDialog({ ownerDocument = document, state, actions = 
     }
     const typed = edgesTyped(dom.edges.value, shown.reaches);
     return 'edges' in typed && typed.edges.length === 0 ? { refusal: null } : typed;
+  }
+
+  /** The dialog is closed: the numbers it held and the count under way go. */
+  function letGo() {
+    preview?.abort();
+    preview = null;
+    shown = null;
+    cut = null;
+    dom.rows.replaceChildren();
   }
 
   function renderApply() {
@@ -200,15 +209,17 @@ export function initCutFieldDialog({ ownerDocument = document, state, actions = 
     const boxes = labelBoxes();
     const labels = boxes.map(input => input.value.trim() || input.placeholder);
     const named = boxes.some(input => input.value.trim() !== '');
+    const opening = owner.opening();
     busy = true;
     renderApply();
     try {
       await actions.dispatch('field.cut', { field: shown.ref, ...cut, ...(named ? { labels } : {}), name: dom.name.value.trim() });
-      owner.close();
+      opening.close();
     } catch (error) {
-      if (error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
+      if (opening.isShown() && error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
       else reportActionFailure(error, { failure: 'The numbers could not be cut into ranges', category: 'filter' });
     }
+    if (!opening.isShown()) return;
     busy = false;
     renderApply();
   }
@@ -230,13 +241,6 @@ export function initCutFieldDialog({ ownerDocument = document, state, actions = 
   dom.form.addEventListener('submit', event => {
     event.preventDefault();
     void apply();
-  }, { signal });
-  dom.dialog.addEventListener('close', () => {
-    preview?.abort();
-    preview = null;
-    shown = null;
-    cut = null;
-    dom.rows.replaceChildren();
   }, { signal });
 
   return {

@@ -69,6 +69,7 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource, httpByteSource } from '../assets/js/formats/io/byte-source.js';
 import { flushKeptParts, keptPartsOf, keptWriteBytesPerMs, withKeptParts } from '../assets/js/data/kept/kept-parts.js';
 import { until } from './helpers/until.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 import { createByteRangeCache } from '../assets/js/data/byte-range-cache.js';
 import { adoptRangeCachePort } from '../assets/js/formats/io/range-cache.js';
@@ -1115,8 +1116,11 @@ test('bytes changed on their way are read again from the host in place of every 
       t2.after(() => { adoptRangeCachePort(null); disconnect(); });
       let disk;
       /** Nothing kept, in the page or in this browser. */
-      const nothingKept = () => {
+      const nothingKept = async () => {
+        // What the last reader handed the cache is in it by now, and what it let go of is known to the next one.
+        await settle();
         cache.clear();
+        await settle();
         disk = opfsOnDisk();
         t2.after(disk.cleanup);
       };
@@ -1127,14 +1131,14 @@ test('bytes changed on their way are read again from the host in place of every 
         await reader.open(store.root, { format: store.readerFormat, name: store.name, link: store.link, decodedBudget: store.decodedBudget });
         return reader;
       };
-      nothingKept();
+      await nothingKept();
       const right = await opened();
       const expected = Array.from(await right.getMatrixColumn('X', 3));
       right.close();
       await settled(disk);
 
       // Once on its way: read again, and what is kept is what the host holds.
-      nothingKept();
+      await nothingKept();
       const once = changedOnTheWay(t2, piece, 1);
       const reader = await opened();
       assert.deepEqual(Array.from(await reader.getMatrixColumn('X', 3)), expected, 'the gene as the host holds it');
@@ -1151,7 +1155,7 @@ test('bytes changed on their way are read again from the host in place of every 
       await settled(disk);
 
       // Broken at the host itself: told each time, and what else is kept stays.
-      nothingKept();
+      await nothingKept();
       changedOnTheWay(t2, piece, Infinity);
       const broken = await opened();
       for (let i = 0; i < 2; i++) await assert.rejects(broken.getMatrixColumn('X', 3), error => ['Hdf5FormatError', 'ZarrFormatError', 'ZipFormatError'].includes(error.name));

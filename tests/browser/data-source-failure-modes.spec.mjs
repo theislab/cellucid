@@ -22,7 +22,7 @@ import { expect, test } from './helpers/test.mjs';
 import { fulfillFile, zipEntryData } from './helpers/anndata-zarr-zip.mjs';
 import { demoFile, observePage, readRecord, TRAJECTORY } from './helpers/dataset-loading.mjs';
 import { APP_ORIGIN as ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { goOffline } from './helpers/offline.mjs';
 import { writeServedFixture } from './helpers/served-fixture.mjs';
@@ -202,7 +202,7 @@ test('a absent dataset catalog fails bounded and stays recoverable', async ({
   await page.goto(catalogUrl(`${ORIGIN}/tests/browser/fixtures/no-such-catalog/`, null), {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
 
   await expect(page.locator(CATALOG_NOTICE)).toBeVisible();
   // The cause the loader published reaches the notice: an address with
@@ -254,7 +254,7 @@ test('a catalog failure recovers in place once the catalog is reachable', async 
   await page.goto(catalogUrl(GOOD_CATALOG, null), {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   const retry = page.locator(`${CATALOG_NOTICE} button`);
   await expect(retry).toHaveText('Try again');
   await expect(page.locator(CATALOG_NOTICE)).toContainText(
@@ -324,7 +324,7 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
       await page.goto(catalogUrl(GOOD_CATALOG, MIXED_DEFAULT.id), {
         waitUntil: 'domcontentloaded',
       });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await expectRenders(page, MIXED_DEFAULT);
       // The list names it from the catalog: its file is read only to open it.
       await page.route(`${GOOD_CATALOG}${GOOD_DATASET.id}.zarr.zip`, fail);
@@ -334,6 +334,8 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
       );
 
       await test.step(`a dataset whose file was ${label} is announced by exactly one notification`, async () => {
+        const card = page.locator('#notification-center .notification-error');
+        await expect(card).toHaveCount(1);
         await expect(page.locator(CATALOG_NOTICE)).toBeVisible();
         await expectRenders(page, MIXED_DEFAULT);
         await expect(page.locator(
@@ -349,7 +351,6 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
           notifications.filter(entry => entry.type === 'error').map(entry => entry.id),
         );
         expect(errors.size, JSON.stringify(notifications)).toBe(1);
-        const card = page.locator('#notification-center .notification-error');
         await expect(card).toHaveCount(1);
         await expect(card.locator('.job-card-title')).toContainText('Opening');
         // Why, and the raw error under Details, are behind the card's (i).
@@ -406,7 +407,7 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
     const failed = page.locator('.opening-overlay[data-state="failed"]');
     await expect(failed).toBeVisible();
     await expect(failed.locator('.opening-title')).toHaveText('The data could not be opened');
-    await expect(failed.locator('.welcome-details-text')).toContainText(names);
+    await expect(failed.locator('.brand-details-text')).toContainText(names);
     // The dialog says the reason itself, not a generic sentence.
     await expect(failed.locator('.opening-step')).toContainText(names);
     await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
@@ -421,8 +422,6 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
       `startup-${label}`,
     );
     expect(NO_DATASET_NAMES).toContain(observed.datasetName);
-    // What the address asked for comes first: onboarding does not cover it.
-    await expect(page.locator('#welcome-modal')).toBeHidden();
   });
 }
 
@@ -492,8 +491,14 @@ test('a dataset of a linked catalog that cannot be read is named beside the list
   // that dataset is missing.
   const served = await serveOneMissing('listed', testInfo);
   try {
+    // WebKit reports the reader worker's code, which an offline browser
+    // could not load, as a page error, whoever handles the worker's failure
+    // (`helpers/offline.mjs`), and at a moment of its own.
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    let wentOffline = false;
+    page.on('pageerror', error => {
+      if (!wentOffline || error.message !== 'Importing a module script failed.') errors.push(error.message);
+    });
 
     await page.goto(`/?data=${encodeURIComponent(served.root)}&dataset=${GOOD_DATASET.id}`, { waitUntil: 'domcontentloaded' });
     await expectRenders(page, GOOD_DATASET);
@@ -519,12 +524,9 @@ test('a dataset of a linked catalog that cannot be read is named beside the list
     // there by then.
     expect(errors).toEqual([]);
     await goOffline(context);
+    wentOffline = true;
     await notice.getByRole('button', { name: 'Try again' }).click();
     await expect(notice).toContainText('This computer is offline');
-    // WebKit reports the reader worker's code, which this offline browser
-    // could not load, as a page error, whoever handles the worker's failure
-    // (`helpers/offline.mjs`); nothing else is said while offline.
-    expect(errors.splice(0).filter(error => error !== 'Importing a module script failed.')).toEqual([]);
     await expect(offered).toHaveCount(2);
     served.putBack();
     await context.setOffline(false);
@@ -545,7 +547,7 @@ test('an offline dataset switch is reported and the session survives', async ({
   await page.goto(catalogUrl(GOOD_CATALOG, GOOD_DATASET.id), {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectRenders(page, GOOD_DATASET);
 
   await goOffline(context);
@@ -590,7 +592,7 @@ test('a file that cannot be opened is refused, the dataset on screen stays, and 
   await page.goto(catalogUrl(GOOD_CATALOG, GOOD_DATASET.id), {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectRenders(page, GOOD_DATASET);
 
   await test.step('a truncated .h5ad file fails bounded and the previous dataset survives', async () => {

@@ -20,7 +20,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { applyUndoRedo, takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { altDraw, armSelection, readyForGesture } from './helpers/selection-gesture.mjs';
 import { pressAcross } from './helpers/press-across.mjs';
 
@@ -40,7 +40,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   // Every dispatch, in order, as {type, params} (cells as numbers); a failed one with its message.
@@ -146,21 +146,26 @@ function candidatesNow(page) {
   });
 }
 
-// One opening: the lasso's group stays on the page, and the box and the annotation add their own after it.
-test('a selection confirmed is one highlight.cells step of exactly its cells: a lasso, a box, then an annotation of a category', async ({ page }) => {
+/** A lasso along the sides of a box from (400, 200) to (1000, 650), left to be confirmed: the cells selected. */
+async function drawLasso(page) {
+  await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
+  // Inside the 1280 × 720 plot: a box ends where the pointer is let go, and
+  // one let go outside the view selects nothing.
+  await armSelection(page, 'lasso', () => altDraw(page, [
+    [400, 200], [1000, 200], [1000, 650], [400, 650], [400, 200],
+  ]));
+  return candidatesNow(page);
+}
+
+// One opening: the lasso's group stays on the page, and the annotation adds its own after it.
+test('a selection confirmed is one highlight.cells step of exactly its cells: a lasso, then an annotation of a category', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openDataset(page);
 
   await test.step('a confirmed lasso is one highlight.cells step: the selection, the step and the group are one set', async () => {
     await takeDispatched(page);
 
-    await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
-    // Inside the 1280 × 720 plot: a box ends where the pointer is let go, and
-    // one let go outside the view selects nothing.
-    await armSelection(page, 'lasso', () => altDraw(page, [
-      [400, 200], [1000, 200], [1000, 650], [400, 650], [400, 200],
-    ]));
-    const selected = await candidatesNow(page);
+    const selected = await drawLasso(page);
     expect(selected.length).toBeGreaterThan(0);
     expect(selected.length).toBeLessThan(120);
 
@@ -189,8 +194,58 @@ test('a selection confirmed is one highlight.cells step of exactly its cells: a 
     expect(productErrors).toEqual([]);
   });
 
+  await test.step('an annotation of a category is one highlight.cells step of exactly its cells', async () => {
+    // The lasso tool of the step above gives way to the annotation tool.
+    await page.locator('.highlight-mode-btn[data-mode="annotation"]').click();
+    await colorByCellType(page);
+    await takeDispatched(page);
+
+    // A cell of beta, and a screen point the viewer picks it at.
+    const point = await page.evaluate(() => {
+      const viewer = window._cellucidViewer;
+      const field = window._cellucidState.getActiveField();
+      const beta = field.categories.indexOf('beta');
+      for (let y = 40; y < 980; y += 5) {
+        for (let x = 340; x < 1430; x += 5) {
+          const cell = viewer.pickCellAtScreen(x, y);
+          if (cell >= 0 && field.codes[cell] === beta) return { x, y };
+        }
+      }
+      return null;
+    });
+    expect(point).not.toBeNull();
+    await armSelection(page, 'annotation', async () => {
+      await page.mouse.move(point.x, point.y);
+      await page.keyboard.down('Alt');
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.keyboard.up('Alt');
+      await page.mouse.move(point.x + 40, point.y + 40);
+    });
+    const beta = await cellsOfCategory(page, 'beta');
+    expect(await candidatesNow(page)).toEqual(beta);
+    await page.locator('#annotation-confirm-btn').click();
+    expect(await takeDispatched(page)).toEqual([{
+      type: 'highlight.cells',
+      params: { cells: beta, label: 'beta', tool: 'annotation', page: 'Page 1' },
+    }]);
+    // The group this step added, after the lasso's.
+    expect((await readHighlights(page))[0].groups.slice(1)).toEqual([
+      { label: 'beta', enabled: true, cells: beta },
+    ]);
+    expect(productErrors).toEqual([]);
+  });
+});
+
+// One opening: the box and the box of an agent are held to a lasso along the same sides, which stays on the page.
+test('a box confirmed is one highlight.cells step of exactly its cells: drawn by the pointer, by keys, and by an agent on a picture', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openDataset(page);
+
   await test.step('a box from corner to corner holds the cells of the lasso along its sides; Ctrl takes a box away, Undo puts it back, and Confirm is one highlight.cells step named Box', async () => {
-    const lassoed = (await readHighlights(page))[0].groups[0].cells;
+    const lassoed = await drawLasso(page);
+    await page.locator('#lasso-confirm-btn').click();
+    await takeDispatched(page);
     await page.locator('.highlight-mode-btn[data-mode="box"]').click();
     const altBox = async (from, to, modifier = null) => {
       await page.mouse.move(from[0], from[1]);
@@ -287,48 +342,6 @@ test('a selection confirmed is one highlight.cells step of exactly its cells: a 
     expect(productErrors).toEqual([]);
   });
 
-  await test.step('an annotation of a category is one highlight.cells step of exactly its cells', async () => {
-    // The lasso tool of the step above gives way to the annotation tool.
-    await page.locator('.highlight-mode-btn[data-mode="annotation"]').click();
-    await colorByCellType(page);
-    await takeDispatched(page);
-
-    // A cell of beta, and a screen point the viewer picks it at.
-    const point = await page.evaluate(() => {
-      const viewer = window._cellucidViewer;
-      const field = window._cellucidState.getActiveField();
-      const beta = field.categories.indexOf('beta');
-      for (let y = 40; y < 980; y += 5) {
-        for (let x = 340; x < 1430; x += 5) {
-          const cell = viewer.pickCellAtScreen(x, y);
-          if (cell >= 0 && field.codes[cell] === beta) return { x, y };
-        }
-      }
-      return null;
-    });
-    expect(point).not.toBeNull();
-    await armSelection(page, 'annotation', async () => {
-      await page.mouse.move(point.x, point.y);
-      await page.keyboard.down('Alt');
-      await page.mouse.down();
-      await page.mouse.up();
-      await page.keyboard.up('Alt');
-      await page.mouse.move(point.x + 40, point.y + 40);
-    });
-    const beta = await cellsOfCategory(page, 'beta');
-    expect(await candidatesNow(page)).toEqual(beta);
-    await page.locator('#annotation-confirm-btn').click();
-    expect(await takeDispatched(page)).toEqual([{
-      type: 'highlight.cells',
-      params: { cells: beta, label: 'beta', tool: 'annotation', page: 'Page 1' },
-    }]);
-    // The group this step added, after the lasso's and the box's.
-    expect((await readHighlights(page))[0].groups.slice(2)).toEqual([
-      { label: 'beta', enabled: true, cells: beta },
-    ]);
-    expect(productErrors).toEqual([]);
-  });
-
   await test.step('an agent\'s box on a picture of the view, as fractions of it, holds the cells the person\'s Box drawn there holds, and is their step: one highlight.cells named Box', async () => {
     const boxed = (await readHighlights(page))[0].groups[1].cells;
     // The person's box above, from (400, 200) to (1000, 650) on the page, as fractions of the picture of the
@@ -368,7 +381,7 @@ test('a selection confirmed is one highlight.cells step of exactly its cells: a 
       { type: 'highlight.cells', params: { cells: boxed, label: 'Box', tool: 'box' } },
     ]);
     expect(calls.head).toEqual({ type: 'highlight.cells', label: 'Highlighted Box (2)', origin: 'agent', agent: 'Claude' });
-    expect((await readHighlights(page))[0].groups.slice(3)).toEqual([{ label: 'Box (2)', enabled: true, cells: boxed }]);
+    expect((await readHighlights(page))[0].groups.slice(2)).toEqual([{ label: 'Box (2)', enabled: true, cells: boxed }]);
     expect(productErrors).toEqual([]);
   });
 });

@@ -50,18 +50,21 @@ import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { createColorsDomain } from '../assets/js/app/state/domains/colors.js';
 import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { keptLibraryFile } from '../assets/js/data/kept/library-files.js';
 import { parseDroplets } from '../assets/js/data/library/droplets.js';
 import { LIBRARY_REFUSALS } from '../assets/js/data/library/library-refused.js';
-import { fileBeside } from '../assets/js/app/analysis/shared/beside-file.js';
+import { fileBeside, readBeside } from '../assets/js/app/analysis/shared/beside-file.js';
 import { rawDropletsAmong } from '../assets/js/data/raw-droplets-files.js';
 import { AnnDataReaderClient } from '../assets/js/data/anndata-reader-client.js';
-import { openOwnLibraryFile, openOwnLibraryFiles, ownLibraryFileContent } from '../assets/js/data/library/store.js';
+import { describeLibraryFile, getLibraryFile, openOwnLibraryFile, openOwnLibraryFiles, ownLibraryFileContent } from '../assets/js/data/library/store.js';
 import { heldMachine, holdMachine } from '../assets/js/utils/machine.js';
 import { annData, array, categorical, dense, mapping, sparse, stringFrame } from './helpers/anndata-store.mjs';
 import { DATASET_KEY, loadFieldsOf, openComputePage, readElement } from './helpers/compute-page.mjs';
+import { standStillClock } from './helpers/page-clock.mjs';
 import { pickedDisk } from './helpers/dataset-folder.mjs';
 import { LIBRARY_CATALOG, librarySite } from './helpers/library-site.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
+import { until } from './helpers/until.mjs';
 
 const versionOf = id => LIBRARY_CATALOG.entries.find(entry => entry.id === id).versions[0];
 const PATHWAYS = versionOf('pathways-human');
@@ -326,7 +329,9 @@ test('interactions of the other organism are read by their orthologs, which the 
 test('a run whose rows its first part finds is priced from the least it takes, whatever its list and types could make, says what is left once they are found, and is priced again at them', async t => {
   const page = await openComputePage(t, { dataset: { n: 240, X: counts(240), genes: GENES, latent: false, obs: { fine: categorical(Int8Array.from({ length: 240 }, (_, cell) => cell % 24), Array.from({ length: 24 }, (_, type) => `type ${type}`)) } } });
   loadFieldsOf(t, page);
-  // Laying the rows takes a second for one, everything else what it is stated to take: they are what is left once they are known.
+  // Laying the rows takes a second for one, everything else what it is stated to take and nothing on this thread, whose
+  // time a price after the run would count: they are what is left once they are known.
+  standStillClock(t);
   const machine = heldMachine();
   t.after(() => holdMachine(machine));
   holdMachine({ ...machine, kernelRuns: Object.fromEntries(Array.from({ length: 64 }, (_, at) => [`interaction-table.lay@${at + 1}`, [[1, 1, 1000]]])) });
@@ -570,6 +575,31 @@ test('the raw droplets in the Cell Ranger folder the cells were opened from are 
   await page.act('compute.remove', { result: 'obs/decontX_contamination' });
   assert.equal(state.getDataMapping().expression, own);
   assert.deepEqual(changed.at(-1), [layer]);
+});
+
+test('raw droplets of this page, in the folder or opened by a person, are read again from the disk where this browser\'s storage gives no answer about the ones it kept', async t => {
+  const page = await openComputePage(t, { source: outsFolder() });
+  const { environment } = page.disk;
+  const beside = fileBeside(page.adapter, 'droplets');
+  const ask = { kind: 'droplets', environment };
+  const value = await readBeside(beside, ask);
+  const { value: own } = await openDroplets([dropletsFile('two-captures.h5ad')], { environment });
+  for (const { sha256 } of [value, own]) await until(async () => (await keptLibraryFile(sha256, environment))?.stored === true, 'kept, and let go of by the page');
+  assert.deepEqual(await readBeside(beside, ask), value, 'nothing is read again while the storage answers');
+
+  const answer = environment.indexedDB.silence('requests');
+  const machine = heldMachine();
+  t.after(() => holdMachine(machine));
+  holdMachine({ ...machine, storageAnswerMs: 100 });
+  // Every price, form and run that asks for it goes on.
+  assert.deepEqual(await readBeside(beside, ask), value);
+  for (const [file, captures] of [[value, 1], [own, 2]]) {
+    assert.equal((await describeLibraryFile(file, ask)).stored, false, 'not said to be stored');
+    assert.equal((await getLibraryFile(file, ask)).data.captures.length, captures);
+  }
+  // Of one this page never opened nothing is at hand: what is wrong is the storage, not the file and not a connection.
+  await assert.rejects(describeLibraryFile({ file: 'earlier.h5', sha256: 'e'.repeat(64) }, ask), { code: LIBRARY_REFUSALS.silent, message: /storage gives no answer/ });
+  answer();
 });
 
 test('cells opened without their folder are judged from the clusters unless a person opens the raw files: each sample finds its own by the barcodes', async t => {

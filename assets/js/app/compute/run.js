@@ -1101,7 +1101,10 @@ export function createComputeRun({
    */
   const readBeforeRefusal = new WeakMap();
 
-  /** What ended a run's work, as the one sentence its action is refused with; a cancellation of the run's own is kept as it is. */
+  /**
+   * What ended a run's work, as the one sentence its action is refused with; a cancellation of the run's own is kept as
+   * it is. An error no other sentence is for goes to the console too: where it was raised is in its stack alone.
+   */
   function ended(error, plan, signal) {
     if (error instanceof ActionRefused) return error;
     // Its kernel's refusal once the run met it (the chain laid out on a width only the run knew, the data a program
@@ -1118,6 +1121,7 @@ export function createComputeRun({
       if (signal?.aborted || (kind !== 'superseded' && kind !== 'released')) return error;
       return refusal(`${upperFirst(plan.method.title)} stopped: the cells were read again while it was computed. Run it again.`, 'run-cells-reread', error);
     }
+    console.error(`[Compute] ${plan.method.title} stopped before it finished:`, error);
     return refusal(`${upperFirst(plan.method.title)} stopped before it finished: ${sentence(error?.message ?? String(error))} Nothing was added; run it again.`, 'run-failed', error);
   }
 
@@ -1563,6 +1567,7 @@ export function createComputeRun({
     ticket.held.forecast = [];
     // Held for the dataset open: what this run made there and what its history reads there already, kept by this store.
     const named = [];
+    // One the storage gives no answer about may be there, and what is not named here goes: it is named.
     for (const id of referenceResultsOf(getHistory())) if ((await adapter.computedRecord(id)) !== null) named.push(id);
     const ids = [...new Set([...side.computed.ids(), ...named])].sort();
     const scope = plan.sources.reference.scope.digest;
@@ -1839,7 +1844,7 @@ export function createComputeRun({
    */
   async function makeFirst(target, asks) {
     for (const id of resolver.keptFirst(target, target.recipeOf)) {
-      if (await getAdapter().computedRecord(id, resolver.codeOfResult(id)) !== null) continue;
+      if (await getAdapter().computedRecord(id, resolver.codeOfResult(id)) != null) continue;
       waitsFor.set(target.id, id);
       const host = inside.get(target.id) ?? null;
       if (host !== null) inside.set(id, host);
@@ -1860,11 +1865,17 @@ export function createComputeRun({
    * `heavy` asks the price of each run; `confirmLink`
    * and `confirmWhole` ask before its reference's link is requested and
    * before a file of it is downloaded whole (null: nothing asked).
+   *
+   * @returns {Promise<((error?: unknown) => void)|null>} Ends its own place in the queue, once the page has its values:
+   *   a result whose run is over is never said to be not made. Null where it had none of its own
    */
   async function make(target, { heavy = null, confirmLink = null, confirmWhole = null } = {}) {
     // An array a notebook pushed is no method's to compute: it is stored again from the step that pushed it
     // (`pushes.js` `make`), which takes no turn in the queue.
-    if (target.method === PUSHED_METHOD.id) return pushes.make(target, { signal: inside.get(target.id)?.signal ?? null });
+    if (target.method === PUSHED_METHOD.id) {
+      await pushes.make(target, { signal: inside.get(target.id)?.signal ?? null });
+      return null;
+    }
     await makeFirst(target, { heavy, confirmLink, confirmWhole });
     const within = inside.get(target.id) ?? null;
     const method = methodOf(target.method);
@@ -1903,7 +1914,10 @@ export function createComputeRun({
         on?.say(null);
         // Its sizing is part of the making, which the run it is made inside counts as not its own.
         for (const plan of plans) sized(null, plan);
-        if (within !== null) return await makePlans(within, plans, within.signal, null);
+        if (within !== null) {
+          await makePlans(within, plans, within.signal, null);
+          return null;
+        }
         price = await priceOfPlans(plans, { signal: ticket?.signal ?? null });
         if (typeof heavy === 'function') await heavy({ ms: price.ms, bytes: price.downloadBytes, what: `computes ${method.title} again (${formatCountOf(price.cells, 'cell')})` });
       } catch (error) {
@@ -1925,16 +1939,17 @@ export function createComputeRun({
       if (host !== null) {
         // A run that reads this result has its turn: it is made inside that run, and its own place is given up.
         ticket.end('done');
-        return await makePlans(host, plans, host.signal, null);
+        await makePlans(host, plans, host.signal, null);
+        return null;
       }
       try {
         await working(ticket, makePlans(ticket, plans, ticket.signal, 0, record => tellOther(ticket, target, record)));
-        endTicket(ticket);
       } catch (error) {
         endTicket(ticket, error);
         throw error;
       }
-      return undefined;
+      const own = ticket;
+      return error => endTicket(own, error);
     } finally {
       for (const lease of held) lease.release();
     }

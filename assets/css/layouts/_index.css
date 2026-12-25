@@ -1,6 +1,6 @@
 /* layouts/_index.css - Aggregates all layout modules. */
 
 @import '_app.css?v=ea604232a43c';
-@import '_page.css?v=7e0a64552a4f';
-@import '_responsive.css?v=ad0a9fa7ca4c';
+@import '_page.css?v=45b9eabbf30a';
+@import '_responsive.css?v=5c7bdc224092';
 @import '_print.css?v=3ebf9a060419';

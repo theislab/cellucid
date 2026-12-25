@@ -440,11 +440,12 @@ export async function savedAnnData({ state, adapter, computed, dispatcher, histo
     adapter: () => adapter,
     datasetFacts: () => ({ name: 'planted' }),
     createSpool: async () => ({ write: async part => { parts.push(part); }, finish: async () => new Blob(parts), discard: async () => {} }),
-    download: blob => { saved = blob; },
     version: () => '0.0.0',
   });
   try {
-    const { outcome } = await dispatcher.dispatch('history.anndata.save', asked, { origin: 'host', host: 'python' });
+    const { outcome } = await dispatcher.dispatch('history.anndata.save', asked, {
+      origin: 'host', host: 'python', saveFile: blob => { saved = blob; },
+    });
     return { rows: outcome.rows, bytes: new Uint8Array(await saved.arrayBuffer()) };
   } finally {
     stop();

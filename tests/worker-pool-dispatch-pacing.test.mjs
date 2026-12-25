@@ -51,9 +51,6 @@ function installWorkers(t) {
   return workers;
 }
 
-/** `until` reads the stopped clock too, so the test runner's timeout is the bound on a test that would hang. */
-const BOUNDED = { timeout: 30_000 };
-
 /** A task record as the pool dispatches it, and the promise it settles. */
 function taskOf(id, payload, transfer) {
   const settled = {};
@@ -61,7 +58,7 @@ function taskOf(id, payload, transfer) {
   return { settled, task: { type: 'T', payload, requestId: id, resolve: settled.resolve, reject: settled.reject, signal: null, transfer } };
 }
 
-test('a task copies for at most its budget; the next copy waits for its own task, a transfer never does', BOUNDED, async t => {
+test('a task copies for at most its budget; the next copy waits for its own task, a transfer never does', async t => {
   const workers = installWorkers(t);
   const pool = new WorkerPool({ poolSize: 3 });
   t.after(() => pool.terminate());
@@ -81,7 +78,7 @@ test('a task copies for at most its budget; the next copy waits for its own task
   await Promise.all([a.settled.promise, b.settled.promise, c.settled.promise]);
 });
 
-test('copies a machine makes quickly share a task; a copy the learnt rate says is long waits', BOUNDED, async t => {
+test('copies a machine makes quickly share a task; a copy the learnt rate says is long waits', async t => {
   const workers = installWorkers(t);
   const pool = new WorkerPool({ poolSize: 3 });
   t.after(() => pool.terminate());
@@ -106,7 +103,7 @@ test('copies a machine makes quickly share a task; a copy the learnt rate says i
   await Promise.all([c.settled.promise, d.settled.promise]);
 });
 
-test('execute paces through the public path and every task resolves', BOUNDED, async t => {
+test('execute paces through the public path and every task resolves', async t => {
   const workers = installWorkers(t);
   const pool = new WorkerPool({ poolSize: 4 });
   t.after(() => pool.terminate());
@@ -119,7 +116,7 @@ test('execute paces through the public path and every task resolves', BOUNDED, a
   assert.equal(workers.reduce((sum, w) => sum + w.received.length, 0), 6);
 });
 
-test('a dispatch aborted while it waits frees its worker', BOUNDED, async t => {
+test('a dispatch aborted while it waits frees its worker', async t => {
   installWorkers(t);
   const pool = new WorkerPool({ poolSize: 2 });
   t.after(() => pool.terminate());

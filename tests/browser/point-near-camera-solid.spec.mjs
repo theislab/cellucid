@@ -16,9 +16,10 @@ import { expect, test } from './helpers/test.mjs';
 
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const DATASET = 'near-camera';
 const ROOT = appUrl('/tests/browser/fixtures/generated-near-camera/');
@@ -59,7 +60,7 @@ async function open(page) {
     obsm: { X_umap: { data: Float32Array.from(CELLS.flat()), columns: 3 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS.length);
   await dispatch(page, 'layout.sidebar.show', { shown: false });
   await dispatch(page, 'color.by', { field: FIELD });
@@ -133,7 +134,7 @@ async function screen(page) {
   // in `open` done sliding, so the pane's center is the canvas's (a pick at
   // the canvas center then reads what the screenshot shows there).
   await waitForPageAtRest(page);
-  return census(await page.locator('#glcanvas').screenshot());
+  return census(await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES));
 }
 
 /** The plot of the figure `picture` asks for, in figure pixels; the PNG adds the figure's margins. */

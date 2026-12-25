@@ -1080,6 +1080,14 @@ test('synthetic generation is reproducible from its seed', () => {
   assert.deepEqual(firstClusters.positions, secondClusters.positions);
 });
 
+test('every synthetic cell is drawn as usual: the alpha byte of its color names no other layer', () => {
+  const patterns = ['atlasLike', 'batchEffects', 'flatUMAP', 'gaussianClusters', 'octopus', 'spirals', 'uniformRandom'];
+  for (const pattern of patterns) {
+    const { colors } = SyntheticDataGenerator[pattern](4_000);
+    assert.deepEqual(new Set(colors.filter((_, at) => at % 4 === 3)), new Set([255]), pattern);
+  }
+});
+
 test('GLB surface sampling writes exact caller-owned buffers', () => {
   const values = [0.5, 0.2, 0.3];
   const sampler = new MeshSurfaceSampler(

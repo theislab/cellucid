@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ALL_OPEN_CELLS, PAGES, VARIABLE_TYPE_LABELS, VISIBLE_CELLS } from '../assets/js/words/data-names.js';
 import { PLACES, placePath } from '../assets/js/words/place-names.js';
 import { SELECTION_TOOLS } from '../assets/js/words/selection-tool-names.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -76,11 +77,11 @@ test('no message names a place in words of its own', () => {
       // Only what a person reads: the text inside the line's string literals.
       for (const literal of code.matchAll(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g)) {
         const text = literal[0].replace(/\$\{[^}]*\}/g, '');
-        if (reference.test(text)) found.push(`${path.relative(ROOT, file)}:${index + 1}: ${text.slice(0, 120)}`);
+        if (reference.test(text)) found.push(`${relativePath(ROOT, file)}:${index + 1}: ${text.slice(0, 120)}`);
         // A place a message calls a panel, section, block or box is one of PLACES.
         for (const named of text.matchAll(/\bthe ([A-Z][\w&]*(?: [\w&]+){0,3}?) (?:panel|section|block|box)\b/g)) {
           if (!Object.values(PLACES).some(place => place.name === named[1])) {
-            found.push(`${path.relative(ROOT, file)}:${index + 1}: names "${named[1]}", which is no place`);
+            found.push(`${relativePath(ROOT, file)}:${index + 1}: names "${named[1]}", which is no place`);
           }
         }
       }

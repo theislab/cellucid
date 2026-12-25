@@ -13,7 +13,9 @@
  *   with its size and the other way to go on, an own file.
  * - **A person's own file** is read once into the library's own form of its
  *   kind (`kinds.js`) and kept under its digest. Its name and digest are what
- *   a step records; its bytes travel in a session.
+ *   a step records; its bytes travel in a session. One opened on this page is
+ *   there whatever the browser's storage does: where that gives no answer, it
+ *   is read again from where it was opened (`openedHere`).
  */
 
 import { AnnDataReaderClient } from '../anndata-reader-client.js';
@@ -73,6 +75,32 @@ function kindOf(kind) {
   return LIBRARY_KINDS[kind];
 }
 
+/**
+ * A person's own files opened on this page, by their digest, for each storage they are kept in.
+ * `again` reads one from where it was opened: of a kind whose files may be large (`several`), from
+ * the person's disk, so the page holds the way there and not the content.
+ *
+ * @typedef {{kind: string, name: string, counts: Object<string, number>, again: (signal: AbortSignal|null) => Promise<Uint8Array>}} OpenedHere
+ * @type {WeakMap<Object, Map<string, OpenedHere>>}
+ */
+const openedHere = new WeakMap();
+
+/** @returns {Map<string, OpenedHere>} */
+function openedIn(environment) {
+  let opened = openedHere.get(environment);
+  if (opened === undefined) openedHere.set(environment, opened = new Map());
+  return opened;
+}
+
+/**
+ * The file opened on this page that stands in for `kept`, what the storage said of `sha256`: null
+ * where it answered. One it says is gone was removed, and is opened again by the person.
+ */
+function standingIn(kept, sha256, environment) {
+  if (kept === null) openedIn(environment).delete(sha256);
+  return kept === undefined ? openedIn(environment).get(sha256) ?? null : null;
+}
+
 /** What a file in the library's own form holds, as its kind's parser reads it; refused where it is not in that form. */
 function parsed(kind, content) {
   const { noun, parse } = kindOf(kind);
@@ -115,12 +143,29 @@ async function contentOf(bytes, gzip, sha256) {
 }
 
 /**
- * The kept content of `sha256`, or what `keptLibraryFile` says of none; a kept copy that is damaged is forgotten.
+ * The content of a file opened on this page, read again; undefined where it is not there any more, or is another now.
+ * The page holds it from then on, until the storage has kept it.
+ */
+async function openedContent(opened, sha256, environment, signal) {
+  const content = await opened.again(signal).catch(error => { if (isCancellation(error)) throw error; });
+  if (content === undefined || await sha256Hex(content) !== sha256) return undefined;
+  void keepLibraryFile({ sha256, kind: opened.kind, bytes: content, gzip: false, own: opened.name, counts: opened.counts, entry: null }, { what: opened.name, environment });
+  return { content, facts: null };
+}
+
+/**
+ * The content of a file as it is kept, or what `keptLibraryFile` said of none; a kept copy that is damaged is forgotten.
+ * A person's own opened on this page is read again where the storage gives no answer.
  *
+ * @param {string} sha256
+ * @param {import('../kept/library-files.js').LibraryFileHere|null|undefined} kept
+ * @param {Object} environment
+ * @param {AbortSignal|null} [signal]
  * @returns {Promise<{content: Uint8Array, facts: LibraryFacts|null}|null|undefined>}
  */
-async function keptContent(sha256, environment) {
-  const kept = await keptLibraryFile(sha256, environment);
+async function keptContent(sha256, kept, environment, signal = null) {
+  const opened = standingIn(kept, sha256, environment);
+  if (opened !== null) return openedContent(opened, sha256, environment, signal);
   if (kept === null) return null;
   if (kept === undefined) return undefined;
   const content = await contentOf(kept.bytes, kept.gzip, sha256);
@@ -185,7 +230,7 @@ function requireValue(value) {
 /** Why a person's own file cannot be read: `kept` null, it is gone; undefined, this browser's storage did not say (`keptLibraryFile`). */
 const missingFile = (kept, name, noun) => (kept === null
   ? new LibraryRefused(LIBRARY_REFUSALS.fileMissing, `"${name}" is not in this browser any more: open ${noun} again.`)
-  : new LibraryRefused(LIBRARY_REFUSALS.unavailable, `This browser's storage gives no answer, so "${name}" cannot be read now: try again, or open ${noun} again.`));
+  : new LibraryRefused(LIBRARY_REFUSALS.silent, `This browser's storage gives no answer, so "${name}" cannot be read now: try again, or open ${noun} again.`));
 
 /**
  * What a library file is, whether it is in this browser and what its
@@ -198,8 +243,11 @@ const missingFile = (kept, name, noun) => (kept === null
  */
 export async function describeLibraryFile(value, { kind, signal = null, address = undefined, environment = globalThis }) {
   requireValue(value);
-  const kept = await keptLibraryFile(value.sha256, environment);
+  // What is known of one opened here says it all; another of the person's own is refused where the storage gives no answer.
+  const kept = await keptLibraryFile(value.sha256, environment, { pressed: isOwnFileValue(value) && !openedIn(environment).has(value.sha256) });
   if (isOwnFileValue(value)) {
+    const opened = standingIn(kept, value.sha256, environment);
+    if (opened !== null) return { value, name: value.file, facts: null, counts: opened.counts, kept: true, stored: false, bytes: 0 };
     if (kept == null) throw missingFile(kept, value.file, kindOf(kind).own?.noun ?? 'it');
     const facts = /** @type {LibraryFacts|null} */ (kept.entry);
     return { value, name: value.file, facts, counts: facts?.counts ?? kept.counts, kept: true, stored: kept.stored, bytes: 0 };
@@ -223,7 +271,8 @@ export async function describeLibraryFile(value, { kind, signal = null, address 
  */
 export async function getLibraryFile(value, { kind, signal = null, onDownload = null, address = undefined, environment = globalThis }) {
   requireValue(value);
-  const kept = await keptContent(value.sha256, environment);
+  // Nothing is downloaded in place of a person's own file: it is waited for by itself, whatever of the storage was silent before.
+  const kept = await keptContent(value.sha256, await keptLibraryFile(value.sha256, environment, { pressed: isOwnFileValue(value) }), environment, signal);
   throwIfAborted(signal);
   if (kept != null && (isOwnFileValue(value) || kept.facts !== null)) {
     void usedLibraryFile(value.sha256, environment);
@@ -239,12 +288,13 @@ export async function getLibraryFile(value, { kind, signal = null, onDownload = 
   return { ...said, kind, data: parsed(kind, content) };
 }
 
-/** A person's file in the library's own form, kept: its full name and what was left out of it. */
-async function keepOwn(kind, name, read, environment) {
+/** A person's file in the library's own form, kept: its full name and what was left out of it. `again`: `OpenedHere`'s. */
+async function keepOwn(kind, name, read, environment, again = null) {
   const { content, notes } = read;
   const { counts } = parsed(kind, content);
   const sha256 = await sha256Hex(content);
-  const lasts = await keepLibraryFile({ sha256, kind, bytes: content, gzip: false, own: name, counts, entry: null }, { what: name, environment });
+  openedIn(environment).set(sha256, { kind, name, counts, again: again ?? (async () => content) });
+  const lasts = await keepLibraryFile({ sha256, kind, bytes: content, gzip: false, own: name, counts, entry: null }, { what: name, environment, pressed: true });
   return { value: { file: name, sha256 }, counts, notes: lasts ? notes : [...notes, 'This browser keeps it only until the tab closes.'] };
 }
 
@@ -286,9 +336,11 @@ function sentBytes(name, content) {
 export async function openOwnLibraryFiles(parts, { kind, signal = null, onProgress = null, environment = globalThis }) {
   const several = kindOf(kind).own?.several;
   if (several === undefined) throw new ContractError('library-kind-own', `A person brings one file of the kind "${kind}", not several`);
-  const read = await several.read(parts, { createReader: () => new AnnDataReaderClient(), signal, onProgress });
+  const readParts = ask => several.read(parts, { createReader: () => new AnnDataReaderClient(), ...ask });
+  const read = await readParts({ signal, onProgress });
   throwIfAborted(signal);
-  return keepOwn(kind, parts.length === 1 ? parts[0].name : `${parts[0].name} and ${parts.length - 1} more`, read, environment);
+  const again = async working => (await readParts({ signal: working, onProgress: null })).content;
+  return keepOwn(kind, parts.length === 1 ? parts[0].name : `${parts[0].name} and ${parts.length - 1} more`, read, environment, again);
 }
 
 /**
@@ -328,20 +380,31 @@ export async function completeLibraryValue(given, { kind, onNotes = () => {}, si
 /**
  * The full name of the file a digest is of, as a computed result's recipe
  * names it (`{library: <sha256>}`): the one kept here, else the version the
- * library's list has under that digest.
+ * library's list has under that digest. Refused where there is neither:
+ * as gone, or as unread while this browser's storage does not say.
  *
  * @param {string} sha256
  * @param {LibraryAsk} ask
  * @returns {Promise<import('./library-value.js').LibraryValue>}
  */
 export async function libraryValueOf(sha256, { kind, signal = null, address = undefined, environment = globalThis }) {
+  const named = file => (file?.entry != null ? { entry: file.entry.id, version: file.entry.version, sha256 } : file?.own != null ? { file: file.own, sha256 } : null);
   const kept = await keptLibraryFile(sha256, environment);
-  if (kept != null && kept.entry !== null) return { entry: kept.entry.id, version: kept.entry.version, sha256 };
-  if (kept != null && kept.own !== null) return { file: kept.own, sha256 };
+  const here = named(kept);
+  if (here !== null) return here;
   const { entries } = await readLibraryCatalog({ signal, address, environment });
   for (const entry of entries) {
     const version = entry.kind === kind ? entry.versions.find(each => each.sha256 === sha256) : undefined;
     if (version !== undefined) return { entry: entry.id, version: version.version, sha256 };
+  }
+  const opened = standingIn(kept, sha256, environment);
+  if (opened !== null) return { file: opened.name, sha256 };
+  // Not one the library lists, it is a person's own, and this fails without it: the storage is asked by a wait of its own.
+  const asked = kept === undefined ? await keptLibraryFile(sha256, environment, { pressed: true }) : kept;
+  const own = named(asked);
+  if (own !== null) return own;
+  if (asked === undefined) {
+    throw new LibraryRefused(LIBRARY_REFUSALS.silent, `This browser's storage gives no answer, so the file it was made with (SHA-256 ${sha256.slice(0, 12)}…) cannot be read now: try again.`);
   }
   throw new LibraryRefused(LIBRARY_REFUSALS.fileMissing, `The file it was made with (SHA-256 ${sha256.slice(0, 12)}…) is not in this browser any more, and the library does not list it${kindOf(kind).own === null ? '.' : `: open ${kindOf(kind).own.noun} again.`}`);
 }
@@ -355,11 +418,16 @@ export async function libraryValueOf(sha256, { kind, signal = null, address = un
  * @returns {Promise<{kind: string, name: string, content: Uint8Array}|null>}
  */
 export async function ownLibraryFileContent(sha256, environment = globalThis) {
-  const file = await keptLibraryFile(sha256, environment, { pressed: true });
-  if (file === undefined) throw new LibraryRefused(LIBRARY_REFUSALS.unavailable, 'This browser\'s storage gives no answer, so your own library file cannot be read now: try again, or open it again.');
-  if (file === null || file.own === null) return null;
-  const read = await keptContent(sha256, environment);
-  return read == null ? null : { kind: file.kind, name: file.own, content: read.content };
+  const unread = () => new LibraryRefused(LIBRARY_REFUSALS.silent, 'This browser\'s storage gives no answer, so your own library file cannot be read now: try again, or open it again.');
+  const kept = await keptLibraryFile(sha256, environment, { pressed: true });
+  const opened = standingIn(kept, sha256, environment);
+  const name = opened?.name ?? kept?.own ?? null;
+  // What the storage has and is no person's own, or it has none.
+  if (kept !== undefined && name === null) return null;
+  const kind = opened?.kind ?? kept?.kind;
+  const read = await keptContent(sha256, kept, environment);
+  if (read === undefined || kind === undefined || name === null) throw unread();
+  return read === null ? null : { kind, name, content: read.content };
 }
 
 /**

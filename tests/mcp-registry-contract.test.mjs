@@ -28,7 +28,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = name => readFile(path.join(ROOT, name), 'utf8');
 const SERVER = JSON.parse(await read('relay/server.json'));
 const INDEX = parsePage(await read('index.html'));
-const SITE = 'https://www.cellucid.com/';
+const SITE = 'https://app.cellucid.com/';
 
 test('the registry entry has the shape schema 2025-12-11 requires', () => {
   assert.equal(SERVER.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');

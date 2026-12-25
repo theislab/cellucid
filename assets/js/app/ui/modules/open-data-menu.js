@@ -22,7 +22,9 @@
  * (`refreshItems`), never taken from what was written before: the owner's
  * own drawing may wait for a frame, and a menu opened in the task that
  * changed what its items can do (a key pressed while the page is busy)
- * would show what was.
+ * would show what was. Which items there are is asked each time too
+ * (`items`), so a menu whose items come from a list that changes is bound
+ * once, and drawn again while it is open (`redraw`).
  *
  * The History panel's ⋯ menu and My datasets open the same way. Open, a
  * menu is shown above the page (moved to the body, or to the open dialog
@@ -54,7 +56,7 @@ import { scrolledToKeepPlace } from '../core/sidebar-anchor.js';
  * @param {Object} options
  * @param {HTMLButtonElement} options.button
  * @param {HTMLElement} options.menu
- * @param {HTMLButtonElement[]} options.items - The menu items, in order
+ * @param {() => ReadonlyArray<HTMLElement>} options.items - The menu's items now, in order
  * @param {(item: HTMLButtonElement) => void} options.onChoose - Runs inside
  *   the click, so a file dialog it opens is allowed
  * @param {() => void} [options.refreshItems] - Writes what each item can do
@@ -62,7 +64,9 @@ import { scrolledToKeepPlace } from '../core/sidebar-anchor.js';
  *   menu opens, before it is placed and an item takes the focus, and as an
  *   item is chosen. A menu whose items can always be used leaves it out.
  * @param {AbortSignal} options.signal - Removes every listener
- * @returns {{close: () => void}}
+ * @returns {{close: () => void, redraw: (change: () => void) => void}} `redraw` runs `change`, which draws the items
+ *   again, the menu open or not: an open menu's place follows its height, and the focus of an item that went goes
+ *   to the first that can be used
  */
 export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems = () => {}, signal }) {
   for (const [name, element] of Object.entries({ button, menu })) {
@@ -70,9 +74,7 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
       throw new TypeError(`The open menu requires its ${name}.`);
     }
   }
-  if (!Array.isArray(items) || items.length === 0 || items.some(item => typeof item?.focus !== 'function')) {
-    throw new TypeError('The open menu requires its items.');
-  }
+  if (typeof items !== 'function') throw new TypeError('The open menu requires its items.');
   if (typeof onChoose !== 'function') throw new TypeError('The open menu requires onChoose.');
   if (typeof refreshItems !== 'function') throw new TypeError('The open menu\'s refreshItems must be a function.');
   const ownerDocument = button.ownerDocument;
@@ -129,12 +131,17 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
     StyleManager.setVariable(menu, '--open-menu-top', `${top}px`);
   }
 
-  /** The menu goes with its button, which `scrolled` moved by keeping the sidebar's place. */
-  function follow(scrolled) {
+  /** The menu's place for its button where that is now. */
+  function placeAgain() {
     const anchor = button.getBoundingClientRect();
     home.anchor = { top: anchor.top, left: anchor.left };
-    home.offsets.set(scrolled, { top: scrolled.scrollTop, left: scrolled.scrollLeft });
     placeAt(anchor);
+  }
+
+  /** The menu goes with its button, which `scrolled` moved by keeping the sidebar's place. */
+  function follow(scrolled) {
+    home.offsets.set(scrolled, { top: scrolled.scrollTop, left: scrolled.scrollLeft });
+    placeAgain();
   }
 
   function putBack() {
@@ -147,9 +154,14 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
   /** Whether `item` can be used now (one that cannot stays listed, `aria-disabled`). */
   const usable = item => item.getAttribute('aria-disabled') !== 'true';
   /** The items listed now: a menu leaves out an item that does not apply here (`hidden`), and the keys skip it. */
-  const listed = () => items.filter(item => !item.hidden);
+  const listed = () => items().filter(item => !item.hidden);
+  /** The focus on the first listed item that can be used now (`last`: the last), else on the first (the last) listed. */
+  function focusItem({ last = false } = {}) {
+    const order = last ? listed().reverse() : listed();
+    (order.find(usable) ?? order[0])?.focus({ preventScroll: true });
+  }
 
-  /** Open on the first listed item that can be used now (`last`: the last), else on the first (the last) listed. */
+  /** Open on the first item that can be used now (`last`: the last). */
   function open({ last = false } = {}) {
     // What the items can do now decides which are listed (and so the menu's
     // height, placed below) and which one takes the focus.
@@ -162,8 +174,18 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
       place();
       button.setAttribute('aria-expanded', 'true');
     }
-    const order = last ? listed().reverse() : listed();
-    (order.find(usable) ?? order[0])?.focus({ preventScroll: true });
+    focusItem({ last });
+  }
+
+  function redraw(change) {
+    const focused = menu.contains(ownerDocument.activeElement);
+    change();
+    if (!isOpen()) return;
+    if (menu.offsetHeight !== home.height) {
+      home.height = menu.offsetHeight;
+      placeAgain();
+    }
+    if (focused && !menu.contains(ownerDocument.activeElement)) focusItem();
   }
 
   function close({ restoreFocus = false } = {}) {
@@ -196,21 +218,21 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
     menuKeyDown(event, listed(), refocus => close({ restoreFocus: refocus }));
   }, options);
 
-  for (const item of items) {
-    item.addEventListener('click', () => {
-      // The value the menu shows (`aria-current`, My datasets' dataset open now) chosen again closes it, as a
-      // select does; an item that cannot be used now leaves it open on that item, and one that no longer
-      // applies here is not chosen.
-      refreshItems();
-      if (item.hidden) return;
-      if (!usable(item)) {
-        if (item.getAttribute('aria-current') === 'true') close({ restoreFocus: true });
-        return;
-      }
-      close({ restoreFocus: true });
-      onChoose(item);
-    }, options);
-  }
+  menu.addEventListener('click', event => {
+    const item = items().find(each => each.contains(event.target));
+    if (item === undefined) return;
+    // The value the menu shows (`aria-current`, My datasets' dataset open now) chosen again closes it, as a
+    // select does; an item that cannot be used now leaves it open on that item, and one that no longer
+    // applies here is not chosen.
+    refreshItems();
+    if (item.hidden) return;
+    if (!usable(item)) {
+      if (item.getAttribute('aria-current') === 'true') close({ restoreFocus: true });
+      return;
+    }
+    close({ restoreFocus: true });
+    onChoose(item);
+  }, options);
 
   // A press anywhere else closes the menu.
   ownerDocument.addEventListener('pointerdown', event => {
@@ -253,5 +275,5 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
     close();
     putBack();
   });
-  return Object.freeze({ close });
+  return Object.freeze({ close, redraw });
 }

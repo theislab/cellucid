@@ -134,7 +134,7 @@ export function describeReadActivity(activity) {
     const progress = describeReadProgress(activity);
     if (progress !== null) parts.push(progress);
   } else if (activity.bytesFetched > 0) {
-    parts.push(`${formatBytes(activity.bytesFetched)} read`);
+    parts.push(`${formatBytes(activity.bytesFetched)} read${activity.from.length === 0 ? '' : ` from ${activity.from.join(' and ')}`}`);
   }
   parts.push(`${formatCountOf(activity.requests, 'request')}`);
   if (activity.cacheHits > 0) parts.push(`${activity.cacheHits} from cache`);

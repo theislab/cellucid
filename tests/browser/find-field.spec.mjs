@@ -9,7 +9,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 
@@ -28,7 +28,7 @@ async function openFixture(page) {
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, index) => Math.cos(index * 0.37) * 4), columns: 2 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=find-field`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
 }
 
@@ -155,12 +155,12 @@ test('called by its key, it finds a gene, a field, an analysis, a method and a s
     await expect(field(page)).toBeFocused();
     await page.keyboard.press('Escape');
     await page.locator('.sidebar-scroll').evaluate(box => { box.scrollTop = 0; });
-    await page.locator('#start-window-open').click();
-    await expect(page.locator('#welcome-modal')).toBeVisible();
+    await page.locator('#share-dataset-btn').click();
+    await expect(page.locator('dialog[open]')).toBeVisible();
     await call(page);
     await expect(field(page)).not.toBeFocused();
     await page.keyboard.press('Escape');
-    await expect(page.locator('#welcome-modal')).toBeHidden();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
   });
   expect(errors).toEqual([]);
 });

@@ -15,6 +15,7 @@ import test from 'node:test';
 
 import { isExplainedFailure } from '../assets/js/data/data-source.js';
 import {
+  askToReadKept,
   forgetLocalFiles,
   heldBy,
   keepLocalFile,
@@ -154,6 +155,16 @@ test('a reopen asks for leave inside the click; refused, it says to choose the f
   assert.deepEqual(await readKeptLocalFile('id', await keptLocalFile('id', store), { store, waitOnPerson }), [file]);
   assert.equal(allowed.requests, 1);
   assert.equal(waits.length, 1);
+
+  // Asked in the press, read later: the reader finds it given, or says that it was not.
+  Object.assign(allowed, { state: 'prompt', requests: 0 });
+  assert.equal(await askToReadKept('id', store), true);
+  assert.deepEqual(await readKeptLocalFile('id', await keptLocalFile('id', store), { store }), [file]);
+  assert.equal(allowed.requests, 1, 'asked once');
+  Object.assign(allowed, { state: 'prompt', requestPermission: async () => { throw Object.assign(new Error('no click'), { name: 'SecurityError' }); } });
+  assert.equal(await askToReadKept('id', store), true);
+  await assert.rejects(readKeptLocalFile('id', await keptLocalFile('id', store), { store }), error => error.details.reopen === 'refused');
+  assert.equal(await askToReadKept('another', store), false, 'nothing is kept');
 });
 
 test('a file gone or changed since is not reopened under its dataset\'s name, and is forgotten', async () => {

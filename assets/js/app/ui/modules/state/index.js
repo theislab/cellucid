@@ -78,6 +78,7 @@ import { ActionRefused } from '../../../actions/dispatcher.js';
 import { downloadBlob, fileNameEnding } from '../../../utils/download.js';
 import { HISTORY_WAITS_FOR_DATASET, openADatasetTo } from '../../../../words/no-dataset.js';
 import { copyText } from '../../../utils/clipboard.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { lowerFirst } from '../../../../utils/text-case.js';
 
 /** A sentence of the history's for the person (`plainSentence`), or null. */
@@ -1058,9 +1059,14 @@ export function initStateSection({
       const written = await savedStateAsSessionFile(entry.id);
       const file = fileNameEnding(entry.name ?? entry.dataset?.name ?? 'Cellucid history', SESSION_FILE_ENDING);
       download(written.blob, file);
-      if (!written.paused) await markInFile([{ id: entry.id, updatedAt: written.updatedAt }]);
+      if (!written.paused) {
+        // The person has the file: a mark not made is no failure of it.
+        await markInFile([{ id: entry.id, updatedAt: written.updatedAt }])
+          .catch(error => console.error('[State] The saved state in the file could not be marked so:', error));
+      }
       return { file, paused: written.paused };
     },
+    tell: notify,
     saveShown: () => share.open(dom.shareButton),
     onReplay: replaySaved,
   });
@@ -1143,7 +1149,6 @@ export function initStateSection({
   async function reportAction({ as, pictures: choice, file }, { confirm, signal, meta, saveFile }) {
     const type = 'history.report';
     const summariesOnly = meta?.summariesOnly === true;
-    const save = saveFile ?? download;
     refuseWithoutHistory(type);
     if (as !== 'file' && choice !== 'none') {
       throw new ActionRefused(
@@ -1156,13 +1161,13 @@ export function initStateSection({
       await confirm(`It writes the methods text ${name} to this computer.`);
       const { text, ...covers } = await sharing.methods();
       const blob = new Blob([`${text}\n`], { type: 'text/plain' });
-      save(blob, name);
+      saveFile(blob, name);
       return { as, ...covers, file: name, bytes: blob.size, html: null };
     }
     if (as === 'script') {
       const { blob, name, ...covers } = await sharing.script(file);
       await confirm(`It writes the script ${name} to this computer.`);
-      save(blob, name);
+      saveFile(blob, name);
       return { as, ...covers, file: name, bytes: blob.size, html: null };
     }
     const name = fileNameEnding(file ?? `${datasetFacts().name ?? 'Cellucid'} history report`, '.html');
@@ -1173,7 +1178,7 @@ export function initStateSection({
       return { as, ...covers, file: null, bytes: new TextEncoder().encode(report.html).length, html: report.html };
     }
     const blob = new Blob([report.html], { type: 'text/html' });
-    save(blob, name);
+    saveFile(blob, name);
     return { as, ...covers, file: name, bytes: blob.size, html: null };
   }
 
@@ -1327,7 +1332,7 @@ export function initStateSection({
   initOpenDataMenu({
     button: dom.menuButton,
     menu: dom.menu,
-    items: menuItems,
+    items: () => menuItems,
     signal,
     refreshItems: () => writeMenuItems(),
     onChoose: item => {
@@ -1463,7 +1468,7 @@ export function initStateSection({
     dom.recording.hidden = false;
     dom.recording.setAttribute('aria-checked', String(view.recording));
     dom.recording.dataset.state = view.recording ? 'recording' : 'paused';
-    dom.recording.querySelector('.history-recording-text').textContent = view.recording ? 'Recording' : 'Paused';
+    writeText(dom.recording.querySelector('.history-recording-text'), view.recording ? 'Recording' : 'Paused');
     dom.recording.title = view.recording ? 'Pause: changes still apply, but are not steps until you resume' : 'Paused: changes still apply but are not steps. Resume: what changed meanwhile becomes one step';
     const pending = view.pending;
     dom.pendingCancel.hidden = pending === null || pending === undefined;
@@ -1497,6 +1502,7 @@ export function initStateSection({
     // it was drawn (otherwise it would find itself still at the step to return
     // to, and stay at the opening).
     view = historyView(history);
+    share.refresh();
     render();
   }
 

@@ -857,3 +857,21 @@ test('a select whose preference may be "none chosen" saves and restores the pref
     fixture.restore();
   }
 });
+
+test('the theme is saved and handed back as its choice, never dispatched as a pick of the person\'s', () => {
+  const theme = new FakeControl({ id: 'theme-select', tagName: 'SELECT', value: 'system', options: ['light', 'dark', 'system'] });
+  theme.dataset = { sessionPreference: 'system' };
+  const fixture = installDocument([theme]);
+  try {
+    const serializer = createUiControlSerializer({ sidebar: fixture.sidebar, domains: ['layout'] });
+    assert.deepEqual(serializer.collectUIControls(), { 'theme-select': { type: 'select', value: 'system' } });
+    serializer.restoreUIControls({ 'theme-select': { type: 'select', value: 'dark' } });
+    assert.equal(theme.dataset.sessionPreference, 'dark');
+    assert.deepEqual(theme.events, ['session-preference'], 'no `change`, which its owner keeps as the person\'s');
+    const read = serializer.readSavedControls({ 'theme-select': { type: 'select', value: 'sepia' } });
+    assert.deepEqual(read.controls, { 'theme-select': { type: 'select', value: 'dark' } });
+    assert.deepEqual(read.unread.map(entry => entry.id), ['theme-select']);
+  } finally {
+    fixture.restore();
+  }
+});

@@ -98,7 +98,7 @@ export function buildMergeTraversal(input) {
   );
   const roots = includedFromIds
     .filter((fromSuggestionId) => !includedIntoSet.has(fromSuggestionId))
-    .sort((left, right) => left.localeCompare(right));
+    .sort((left, right) => left.localeCompare(right, 'en'));
 
   const emitted = new Set();
   const steps = [];

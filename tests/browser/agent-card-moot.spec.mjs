@@ -7,8 +7,11 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { installScriptedModel, observeProductErrors, openAgentDataset, stepFacts } from './helpers/agent-chat.mjs';
+import { answerByKey, whenQuestionDrawn } from './helpers/dialog-keys.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
+import { fingerAcross, middleOf, nextFrames } from './helpers/press-across.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { takeSplitClicksOn } from './helpers/split-clicks.mjs';
 
 const CELL_TYPE = { source: 'obs', key: 'cell_type' };
 
@@ -61,5 +64,71 @@ test('a connector agent\'s waiting card is refused when the person loads a saved
   });
   expect(await page.evaluate(history => window._cellucidHistories.current() === history, historyBefore), 'the same history: its loaded event refuses the card').toBe(true);
   expect((await stepFacts(page)).filter(step => step.type === 'color.by')).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('a press answers the question it was made on: the next one, in its place, waits for its own', async ({ page, browserName }) => {
+  const errors = observeProductErrors(page);
+  await openAgentDataset(page);
+  await page.evaluate(() => {
+    window._cellucidUi.agents.presence.permissions.set({ kinds: { change: 'ask' } });
+    window.__answered = [];
+  });
+  const ask = ids => page.evaluate(async names => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    for (const id of names) {
+      void getActions().dispatch('color.by', { field: { source: 'obs', key: 'cell_type' } }, {
+        origin: 'agent', agent: 'ChatGPT', turn: `turn-${id}`, connection: { id, kind: 'connector', client: 'ChatGPT', host: 'chatgpt.com', known: true },
+      }).then(() => window.__answered.push(id), error => window.__answered.push(`${id}: ${error.code}`));
+    }
+  }, ids);
+  await ask(['first', 'second', 'third', 'fourth']);
+  const cards = page.locator('#agent-presence .agent-confirm');
+  const answered = () => page.evaluate(() => window.__answered);
+  const allow = cards.first().locator('.agent-confirm-allow');
+  await expect(cards).toHaveCount(4);
+
+  // A double click is one press, on the first.
+  await cards.first().locator('.agent-confirm-allow-here').dblclick();
+  await expect.poll(answered).toEqual(['first']);
+  await expect(cards).toHaveCount(3);
+  // The first card may leave between the second press and its release, which then stand on two elements.
+  await takeSplitClicksOn(page, 'agent-presence');
+
+  // A press made while the second was shown, which a busy page hears of once the third stands in its place.
+  await whenQuestionDrawn(cards.first());
+  await cards.first().evaluate(card => {
+    const once = () => document.querySelector('#agent-presence .agent-confirm-allow');
+    window.latePresses = [0, 1].map(() => new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    card.querySelector('.agent-confirm-allow').click();
+    once().dispatchEvent(window.latePresses[0]);
+  });
+  await expect.poll(answered).toEqual(['first', 'second']);
+  await whenQuestionDrawn(cards.first());
+  await allow.evaluate(once => { once.dispatchEvent(window.latePresses[1]); });
+  await expect(cards).toHaveCount(2);
+  expect(await answered()).toEqual(['first', 'second']);
+
+  // Enter pressed twice answers the third alone: the next one opens on its words.
+  await answerByKey(allow);
+  await expect(cards).toHaveCount(1);
+  await whenQuestionDrawn(cards.first());
+  await page.keyboard.press('Enter');
+  await nextFrames(page);
+  await expect(cards).toHaveCount(1);
+
+  // The fifth is asked while a finger is down where its answer comes to stand.
+  const place = await middleOf(allow);
+  await allow.click();
+  await expect(cards).toHaveCount(0);
+  if (browserName === 'chromium') await fingerAcross(page, place, () => ask(['fifth']));
+  else await ask(['fifth']);
+  await nextFrames(page);
+  await expect(cards).toHaveCount(1);
+  expect(await middleOf(allow)).toEqual(place);
+  expect(await answered()).toEqual(['first', 'second', 'third', 'fourth']);
+  await allow.click();
+  await expect.poll(answered).toEqual(['first', 'second', 'third', 'fourth', 'fifth']);
+  await expect(cards).toHaveCount(0);
   expect(errors).toEqual([]);
 });

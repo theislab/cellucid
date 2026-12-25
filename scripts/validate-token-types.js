@@ -14,6 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from './lib/relative-path.mjs';
+
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEFINITIONS_DIRS = [
@@ -167,11 +169,11 @@ function main() {
   if (missingInTypes.length || extraInTypes.length) {
     console.error('[validate-token-types] Token/type mismatch:'); // eslint-disable-line no-console
     if (missingInTypes.length) {
-      console.error(`- Missing in ${path.relative(PROJECT_ROOT, TYPES_FILE)} (${missingInTypes.length}):`); // eslint-disable-line no-console
+      console.error(`- Missing in ${relativePath(PROJECT_ROOT, TYPES_FILE)} (${missingInTypes.length}):`); // eslint-disable-line no-console
       for (const name of missingInTypes) console.error(`  - ${name}`); // eslint-disable-line no-console
     }
     if (extraInTypes.length) {
-      console.error(`- Extra in ${path.relative(PROJECT_ROOT, TYPES_FILE)} (${extraInTypes.length}):`); // eslint-disable-line no-console
+      console.error(`- Extra in ${relativePath(PROJECT_ROOT, TYPES_FILE)} (${extraInTypes.length}):`); // eslint-disable-line no-console
       for (const name of extraInTypes) console.error(`  - ${name}`); // eslint-disable-line no-console
     }
     process.exitCode = 1;

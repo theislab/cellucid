@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 import { mixedRun, observeProductErrors, recordRun } from './helpers/history-hunt.mjs';
@@ -27,7 +27,7 @@ async function open(page) {
   // The run's steps span every domain, the layout's among them (its theme): each is restored exactly.
   await recordLayoutSteps(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);

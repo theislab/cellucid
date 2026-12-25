@@ -8,8 +8,8 @@
  */
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { continueOffer as offerCard, continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
-import { stepsKept, waitForHistory } from './helpers/state-history.mjs';
+import { continueOffer as offerCard, continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
+import { waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-pool-storage-ci`;
 
@@ -31,7 +31,7 @@ function productErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
 }
@@ -106,7 +106,8 @@ test('earlier steps\' cells leave page memory for the browser\'s storage and com
   await page.evaluate(() => window._cellucidHistories.current().redo());
   expect(await groupsShown(page)).toEqual([]);
   await page.evaluate(() => window._cellucidHistories.current().reconcile());
-  await expect.poll(() => stepsKept(page)).toBeGreaterThanOrEqual(4);
+  // The steps, and the step shown after the undo and the redo.
+  await whenHistoryKept(page);
   await keepOnlyWhatIsShown(page);
 
   // The tab goes; the dataset is opened again and its history continued.

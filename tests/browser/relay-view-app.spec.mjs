@@ -125,7 +125,7 @@ test('the card speaks MCP Apps: initialize, then a picture drawn, Refresh and Op
   await page.setContent(HOST);
   const red = await pngOf(page, '#ff0000');
   const blue = await pngOf(page, '#0000ff');
-  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: 'https://www.cellucid.com/?dataset=pancreas', step: { name: 'step 3', label: 'Colored by cell_type' }, version: '0.9.7' } };
+  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: 'https://app.cellucid.com/?dataset=pancreas', step: { name: 'step 3', label: 'Colored by cell_type' }, version: '0.9.7' } };
   await page.evaluate(html => { document.getElementById('card').srcdoc = html; }, viewAppHtml());
   await expect.poll(() => page.evaluate(() => window.hostInitialized)).toBe(true);
   const initialize = await page.evaluate(() => window.hostLog.find(message => message.method === 'ui/initialize'));
@@ -165,7 +165,7 @@ test('the card speaks MCP Apps: initialize, then a picture drawn, Refresh and Op
   expect(refresh.arguments).toEqual({ view: 'View 2', legend: false, width: refresh.arguments.width, height: Math.round(refresh.arguments.width * 0.62) });
 
   await card.locator('#open').click();
-  await expect.poll(() => page.evaluate(() => window.hostLog.find(message => message.method === 'ui/open-link')?.params)).toEqual({ url: 'https://www.cellucid.com/?dataset=pancreas' });
+  await expect.poll(() => page.evaluate(() => window.hostLog.find(message => message.method === 'ui/open-link')?.params)).toEqual({ url: 'https://app.cellucid.com/?dataset=pancreas' });
 
   // Teardown is answered.
   await page.evaluate(() => window.send({ jsonrpc: '2.0', id: 99, method: 'ui/resource-teardown', params: { reason: 'done' } }));

@@ -18,6 +18,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { cardDocument } from './helpers/card-dom.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
@@ -34,7 +35,7 @@ function sources() {
   };
   // The worker bundles are built from these sources.
   walk(path.join(ROOT, 'assets', 'js'));
-  return files.map(file => ({ file: path.relative(ROOT, file), text: readFileSync(file, 'utf8') }));
+  return files.map(file => ({ file: relativePath(ROOT, file), text: readFileSync(file, 'utf8') }));
 }
 
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;

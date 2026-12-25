@@ -22,8 +22,9 @@ and so where each scratch buffer is made and what the gang holds of it
 (`scratchHeldBytes`); a member makes its scratch there and nowhere else
 (`ScratchHeld`). `keep.js` is how a unit takes room for the entries of a
 stream its run keeps (`keepIn`). A program that calls the kernels on a
-memory of the worker's own has the scratch they point into there
-(`kernelScratchHere`).
+memory outside its arena has the scratch they point into there (on shared
+memory the gang's one, `kernelScratchIn`; else the worker's own,
+`kernelScratchHere`).
 `chain.js` plans a chain (each step's shape, workers and layout, and the
 bytes the chain holds at its peak; where each output stream goes: held or
 spilled): the plan a price is made of and a run follows. `held.js` says
@@ -768,13 +769,14 @@ null of the same type.
 
 A WebAssembly program (`wasm: true`) runs with its whole arena in the
 kernels' memory, so it owns no state and reads no stream. A program that
-needs either calls the kernels on **a memory of the worker's own**
+needs either calls the kernels on **a small memory outside the arena**
 (`tileKernels: true`): scratch declared `forKernels: true` lies there, `c.at`
 points to it, and `c.x` is the kernels made on it. A unit copies a tile of
 its buffers in, calls the kernels on it many times, and copies what they made
 out. Size the tile so that it stays in a core's own cache, and so that its
-entries repay the copy. The memory is 32-bit whatever the arena is, small, and
-kept for the worker's life (a page may hold only so many).
+entries repay the copy. The memory is 32-bit whatever the arena is, and small:
+one for a gang on shared memory, made with the arena, and each worker's own,
+kept for its life, on handed-over buffers (a page may hold only so many).
 
 ### A program in a chain
 
@@ -815,8 +817,8 @@ two things to keep in mind:
   memory, counted by no plan, for the whole run (developer doc 40, the engine and the worker gang: the
   gang's garbage). So a unit is not awaited unless it lent its worker
   (`member.js` `runUnit` answers at once, a promise only then), the barrier
-  and a block's wait answer at once unless the worker is lent
-  (`control.js` `arrive`, `awaitBlock`), and on handed-over buffers what the
+  and a block's wait answer at once unless the worker went back to its
+  messages (`control.js` `arrive`, `awaitBlock`), and on handed-over buffers what the
   units of a call write is gathered in two lists kept for the run
   (`layout.js` `unitWritesInto`, `RangeList`), which join their ranges in
   place and, full, send them on before the call is through (`Mesh`

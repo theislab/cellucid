@@ -545,7 +545,7 @@ test('a job joining a gene load a view started adopts its reads: one notificatio
   const loads = [];
   // The reader's report of the read a load makes, as the worker sends it.
   const report = (id, key, status, bytesFetched) => log.record({
-    id, kind: 'genes', owner: null, keys: [key], label: 'gene 0 of X', status, bytesFetched,
+    id, kind: 'genes', owner: null, keys: [key], label: 'gene 0 of X', status, bytesFetched, from: [],
     bytesTotal: 1000, bytesPerSecond: null, remainingMs: null, startedAt: performance.now(), elapsedMs: 5000,
     requests: 1, progress: null, detail: null,
   });

@@ -20,6 +20,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { countNoun, formatCountOf, formatOpenCells } from '../assets/js/utils/format-units.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
@@ -111,7 +112,7 @@ test('no count is written before a plural noun it may not agree with', async () 
   for (const file of await sources()) {
     const lines = withoutComments(await readFile(file, 'utf8'));
     lines.forEach((line, index) => {
-      const where = `${path.relative(ROOT, file)}:${index + 1}`;
+      const where = `${relativePath(ROOT, file)}:${index + 1}`;
       for (const [whole, expression, noun] of line.matchAll(COUNT_TEMPLATE)) {
         const value = expression.trim();
         if (LIMIT_CONSTANT.test(value) || INDEX.test(value)) continue;
@@ -136,7 +137,7 @@ test('no number is grouped in the browser locale', async () => {
       for (const [whole, receiver] of line.matchAll(/([\w.\]\)]+)\.toLocaleString\(\)/g)) {
         // A date for a person reads in their own locale.
         if (/\b(now|date|Date)\b/.test(receiver)) continue;
-        offenders.push(`${path.relative(ROOT, file)}:${index + 1}: ${whole}`);
+        offenders.push(`${relativePath(ROOT, file)}:${index + 1}: ${whole}`);
       }
     });
   }

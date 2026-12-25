@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=cap-voting-ci`;
@@ -168,7 +169,7 @@ test.beforeEach(async ({ page }) => {
     );
   });
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );
@@ -444,14 +445,13 @@ test('CAP voting exposes every bounded item and applies current results atomical
     'Remove marker statistics?'
   );
   await page.locator('.confirm-dialog-confirm').click();
-  const convertedMarkers = await page.evaluate(async () => {
+  await expect.poll(() => page.evaluate(async () => {
     const { getCommunityAnnotationSession } = await import(
       '/assets/js/app/community-annotations/session.js'
     );
     return getCommunityAnnotationSession()
       .getSuggestions(window.__capVotingHarness.fieldKey, 0)[0].markers;
-  });
-  expect(convertedMarkers).toEqual(['STAT2']);
+  })).toEqual(['STAT2']);
 
   const label = primary.getByPlaceholder('Label (required)').last();
   const ontology = primary.getByRole('textbox', { name: 'Ontology id', exact: true })
@@ -1069,9 +1069,10 @@ test('editors and drafts in the voting dialog survive a re-render, and the dialo
     }, ids.first);
     expect(typeof deletedCommentId).toBe('string');
     await expect(previewEditor).toHaveCount(0);
-    await expect(page.getByText(
-      /Edit not saved: the comment you were editing is no longer shown here/
-    )).toBeVisible();
+    await whenNotified(
+      page,
+      /Edit not saved: the comment you were editing is no longer shown here/,
+    );
 
     // The expanded comment list keeps its editor too, and follows it onto the
     // next page when a new comment shifts it there.

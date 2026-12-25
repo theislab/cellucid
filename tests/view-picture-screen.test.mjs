@@ -12,6 +12,7 @@ import { createViewReads } from '../assets/js/app/reads/views.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { beginViewsChange } from '../assets/js/app/state/managers/views-change.js';
 import { IDENTITY, figureFrame, keptFrames } from './helpers/picture-frames.mjs';
+import { yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
 
 // A PNG header saying 640 × 457 (`pngSidesOf` reads the IHDR width and height).
 function pngBytes(width, height) {
@@ -34,7 +35,7 @@ let frames = 0;
  * The live view's pane fills the canvas (CSS 1000 × 500); the sidebar covers
  * its left 300. Three cells, at CSS x 100 (under the sidebar), 500 and 900.
  */
-function setUp({ overlayOn = true, drawn: drawnFields = [overlayOn ? 'velocity' : null], caption = null, names = [], panes = [{ viewId: 'live', cssLeft: 0, cssTop: 0, cssWidth: 1000, cssHeight: 500, visibleCssLeft: 300, visibleCssTop: 0, visibleCssWidth: 700, visibleCssHeight: 500 }], uncheckedFrames = 0 } = {}) {
+function setUp({ overlayOn = true, drawn: drawnFields = [overlayOn ? 'velocity' : null], caption = null, names = [], panes = [{ viewId: 'live', cssLeft: 0, cssTop: 0, cssWidth: 1000, cssHeight: 500, visibleCssLeft: 300, visibleCssTop: 0, visibleCssWidth: 700, visibleCssHeight: 500 }], uncheckedFrames = 0, arrivesAfter = 0 } = {}) {
   const drawn = [];
   const firstFrame = frames;
   const glcanvas = { width: 2000, height: 1000, getBoundingClientRect: () => ({ width: 1000, height: 500 }) };
@@ -80,6 +81,8 @@ function setUp({ overlayOn = true, drawn: drawnFields = [overlayOn ? 'velocity' 
     getPresentedViewState: () => ({ renderState: { mvpMatrix: IDENTITY }, lodMembership: null }),
     // The checks of a frame's targets are read `uncheckedFrames` frames later, and the scene drawn again after.
     getFrameScheduleState: () => ({ deferredWebGLChecks: { labels: frames - firstFrame <= uncheckedFrames ? ['scene target'] : [] } }),
+    // What the view is to show already is drawn whole in frame `arrivesAfter`.
+    getArrivingIn: () => frames - firstFrame < arrivesAfter ? 'backdrop-fade' : null,
     withBorrowedViewData: (viewId, read) => read({
       positions: Float32Array.of(-0.8, 0, 0, 0, 0.8, 0), transparency: Uint8Array.of(1, 1, 1), geometryGeneration: 1, dimensionLevel: 2,
     }),
@@ -107,9 +110,21 @@ function setUp({ overlayOn = true, drawn: drawnFields = [overlayOn ? 'velocity' 
   return { reads, boxes, drawn, glcanvas, figureCalls: () => figureCalls, drawnAt: () => drawnAt };
 }
 
-const previousFrame = globalThis.requestAnimationFrame;
-test.before(() => { globalThis.requestAnimationFrame = callback => setTimeout(() => { frames += 1; callback(); }, 0); });
-test.after(() => { globalThis.requestAnimationFrame = previousFrame; });
+const previous = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document };
+/** The page, which draws frames while it is visible. */
+const pageShown = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+/** What the page runs in its next frame. */
+let inFrame = [];
+function drawFrame() {
+  if (pageShown.visibilityState !== 'visible') return;
+  frames += 1;
+  for (const callback of inFrame.splice(0)) callback();
+}
+test.before(() => {
+  globalThis.requestAnimationFrame = callback => { if (inFrame.push(callback) === 1) setTimeout(drawFrame, 0); };
+  globalThis.document = pageShown;
+});
+test.after(() => { Object.assign(globalThis, previous); });
 
 test('source "screen" is the view\'s pane of the canvas after a frame, fitted into the box asked for', async () => {
   const { reads, drawn, glcanvas, figureCalls } = setUp();
@@ -172,6 +187,33 @@ test('a frame whose targets are still unchecked is not pictured: the one drawn a
   setTimeout(() => stop.abort(), 5);
   await assert.rejects(waiting, { name: 'AbortError' });
   assert.equal(drawnAt(), null);
+});
+
+test('what the view is to show already is pictured once its frames have brought it', async () => {
+  const { reads, drawnAt } = setUp({ arrivesAfter: 4 });
+  await reads.picture({ source: 'screen', width: 640, height: 480, legend: false }, { signal: new AbortController().signal });
+  assert.equal(drawnAt(), 4);
+});
+
+test('a picture of the screen is refused, with what to do, where the browser draws nothing of the page: from the start, or while it waits', async () => {
+  const refused = { name: 'ActionRefused', code: 'viewer-draws-nothing', message: /source "figure"/ };
+  const picture = () => setUp({ arrivesAfter: 1000 }).reads.picture({ source: 'screen', width: 640, height: 480, legend: false }, { signal: new AbortController().signal });
+  const hide = () => {
+    pageShown.visibilityState = 'hidden';
+    pageShown.dispatchEvent(new Event('visibilitychange'));
+  };
+  try {
+    const before = frames;
+    const waiting = picture();
+    while (frames < before + 2) await yieldToMacrotask();
+    hide();
+    await assert.rejects(waiting, refused);
+    await assert.rejects(picture(), refused);
+  } finally {
+    // Shown again, the page draws the frame that waited.
+    pageShown.visibilityState = 'visible';
+    drawFrame();
+  }
 });
 
 test('a screen picture is numbered; a box drawn on it holds the cells the pane showed there, none from under the sidebar', async () => {

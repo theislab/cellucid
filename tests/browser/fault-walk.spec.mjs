@@ -146,6 +146,8 @@ async function walkRoad(browser, world, road, fault) {
     if (onWire) breakAnswers();
     else if (fault !== null && !road.opens) await armFault(page, fault);
     const first = await ended(asks());
+    // What the page keeps of an answer it writes after giving it: a fault named of that write is met then.
+    if (WALK === '' && fault !== null && !onWire) await expect.poll(async () => (await faultReport(page)).fired.length, { timeout: LIMIT_MS }).toBeGreaterThan(0).catch(() => {});
     const report = await faultReport(page);
     const asked = host.asked - from;
     const met = onWire ? host.broken[0] ?? null : report.fired[0] ?? null;

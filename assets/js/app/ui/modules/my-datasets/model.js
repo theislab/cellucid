@@ -5,8 +5,10 @@
  * the data comes from, how it opens, its format, size, cells and genes, the
  * cells it opens with, when it was opened, its saved states and what is
  * stored of it), the saved state Continue opens, the filter, and what an
- * export of a library file chose and an import added. Pure
- * (importable in Node); `menu.js` and `dialog.js` draw from it.
+ * export of a library file chose and an import added; and what an open
+ * window goes on showing while the browser's storage gives no answer
+ * (`standingView`). Pure (importable in Node); `menu.js`, `dialog.js` and the
+ * start's list draw from it.
  *
  * @module ui/modules/my-datasets/model
  */
@@ -104,6 +106,27 @@ export function describeOrigin(entry) {
 export function reopenWay(entry, { handlesAvailable, handles }) {
   if (entry.source.kind !== 'file') return 'click';
   return handlesAvailable && (handles === null || handles.has(entry.source.dataset)) ? 'ask' : 'choose';
+}
+
+/** The parts of a reading that the browser's storage answers. */
+const READ_PARTS = ['entries', 'saved', 'kept'];
+
+/**
+ * What a window shows of the reading `next`. A part the browser's storage gave no answer for is null in it, and that is
+ * not that nothing is there (`utils/storage-wait.js`): what the window shows of that part stands until the storage
+ * answers, so no row goes from under the pointer, and no question or opened fact with it. The menu, All… and the
+ * start's list each draw this.
+ *
+ * @template {{entries: ReadonlyArray<Object>|null}} Reading
+ * @param {Reading} next
+ * @param {{entries: ReadonlyArray<Object>, saved?: ReadonlyArray<Object>, kept?: ReadonlyArray<Object>}|null} shown - What
+ *   the window shows now; null for one that shows nothing yet
+ * @returns {Reading & {entries: ReadonlyArray<Object>, unread: boolean}} `unread`: the storage gave no answer about the list itself
+ */
+export function standingView(next, shown) {
+  const standing = /** @type {any} */ ({ ...next, unread: next.entries === null });
+  for (const part of READ_PARTS) if (standing[part] === null) standing[part] = shown?.[part] ?? [];
+  return standing;
 }
 
 /**
@@ -277,7 +300,7 @@ function sourceFacts(entry, way) {
       return [
         { label: 'Source', value: 'Cellucid server' },
         { label: 'Address', value: source.url },
-        { label: 'Opens', value: 'With one click, while the server runs', title: 'The server (cellucid serve) holds the data: start it again at this address first.' },
+        { label: 'Opens', value: 'With one click, while the server runs', title: 'The server ("cellucid serve") holds the data: start it again at this address first.' },
       ];
     default:
       return [
@@ -370,6 +393,25 @@ export function describeListStatus({ total, shown, query, withSaved }) {
   return withSaved === 0
     ? `${formatCountOf(total, 'dataset')}, most recently opened first.`
     : `${formatCountOf(total, 'dataset')}, ${formatCount(withSaved)} with saved states, most recently opened first.`;
+}
+
+/**
+ * What Export… has ticked: every dataset of the list, and each of their saved states this version opens, but for what the
+ * person ticked or unticked (`picked`). Read from the list as it stands, which a slow storage fills, empties and fills
+ * again while the choice is open: a dataset listed late is ticked too, and one the person unticked is not ticked when it
+ * comes back. A saved state goes with its dataset until it is picked itself.
+ * @param {{entries: Object[], saved: Object[]}} view
+ * @param {{datasets: Map<string, boolean>, states: Map<string, boolean>}} picked
+ * @returns {{datasets: string[], savedStates: string[]}}
+ */
+export function exportChoiceOf({ entries, saved }, picked) {
+  const datasets = entries.map(entry => entry.id).filter(id => picked.datasets.get(id) ?? true);
+  const states = saved.filter(state => {
+    if (state.openable === false) return false;
+    const dataset = datasetOfState(state, entries);
+    return picked.states.get(state.id) ?? (dataset !== null && datasets.includes(dataset.id));
+  });
+  return { datasets, savedStates: states.map(state => state.id) };
 }
 
 /**

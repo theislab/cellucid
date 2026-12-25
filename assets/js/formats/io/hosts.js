@@ -1092,8 +1092,9 @@ export function createHostBook({
     },
     /**
      * How long the host of `url` is held now (milliseconds; 0 when it may be
-     * asked): a wait it named, or, with nothing of its budget left and
-     * nothing on its way, its reset.
+     * asked): a wait it named, or, with nothing of its budget left, its
+     * reset, whatever is still on its way: an answer to come states the same
+     * window, whose count only falls.
      */
     heldForMs(url) {
       const origin = originOf(url);
@@ -1101,9 +1102,7 @@ export function createHostBook({
       if (host === undefined) return 0;
       const at = now();
       let until = host.holdUntil;
-      if (host.remaining !== null && host.remaining - host.inFlight <= 0 && host.inFlight === 0 && host.resetAt !== null) {
-        until = Math.max(until, host.resetAt);
-      }
+      if (host.remaining === 0 && host.resetAt !== null) until = Math.max(until, host.resetAt);
       return Math.max(0, until - at);
     },
 

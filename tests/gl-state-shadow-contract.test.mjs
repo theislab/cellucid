@@ -19,6 +19,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { glStateOf, primeGlState } from '../assets/js/rendering/gl-state-shadow.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { arraysMade } from './helpers/arrays-made.mjs';
 
 function fakeContext() {
@@ -179,7 +180,7 @@ test('no renderer asks the context for state the shadow keeps', () => {
   for (const file of sources(RENDERING)) {
     if (file.endsWith('gl-state-shadow.js')) continue;
     readFileSync(file, 'utf8').split('\n').forEach((line, index) => {
-      if (waiting.test(line)) offenders.push(`${path.relative(RENDERING, file)}:${index + 1}: ${line.trim()}`);
+      if (waiting.test(line)) offenders.push(`${relativePath(RENDERING, file)}:${index + 1}: ${line.trim()}`);
     });
   }
   assert.deepEqual(offenders, []);

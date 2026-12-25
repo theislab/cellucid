@@ -26,7 +26,9 @@
  * - a computed matrix it read, its own choice or the mapped one, is an
  *   array it read as any other: one made again makes the result stale;
  * - nor is a choice of the form: "Only genes in: Highly variable" follows
- *   the mapped column when another selection replaces it under its key.
+ *   the mapped column when another selection replaces it under its key, and
+ *   one chosen by name or restored while that column is read is not taken for
+ *   a choice the file does not offer.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -37,6 +39,8 @@ const { openComputePage, openFieldsPage } = await import('./helpers/compute-page
 const { CATEGORY_LISTING } = await import('./helpers/category-listing.mjs');
 const { arraysOfOptions } = await import('../assets/js/app/actions/definitions/analysis.js');
 const { analysisModeNamed } = await import('../assets/js/app/analysis/options/analysis-modes.js');
+const { MARKER_OPTIONS, ONLY_HIGHLY_VARIABLE } = await import('../assets/js/app/analysis/options/marker-options.js');
+const { choicesOf, reconcileChoices } = await import('../assets/js/app/analysis/options/option-schema.js');
 const { namesShown } = await import('../assets/js/app/analysis/options/followed-names.js');
 const { columnNow } = await import('../assets/js/app/compute/own-fields.js');
 const { arraysShown } = await import('../assets/js/app/compute/results.js');
@@ -274,13 +278,15 @@ test('the "Highly variable" choice follows the mapped column when another select
   Object.assign(ui, {
     dataLayer: { state: { varFieldLoader: loader } },
     _isDestroyed: false,
-    _highlyVariable: { loader: null, marked: false },
+    _highlyVariable: { loader: null, marked: false, read: null },
     _refreshOptionsContext: () => { refreshed++; },
     _notifications: { error: () => { throw new Error('no read fails here'); } },
   });
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(ui._highlyVariableAvailable(), false);
-  await settle();
+  assert.equal(ui._highlyVariableAvailable(), null, 'not known while the column is read');
+  // An action that chooses it is checked once that is known.
+  Object.assign(ui, { _groups: { readNamed: async () => {} }, _requireOptions: () => ({}) });
+  await ui.readCategoriesNamed({ onlyGenes: ONLY_HIGHLY_VARIABLE });
   assert.equal(ui._highlyVariableAvailable(), true);
   assert.equal(refreshed, 1);
   // A selection by cut-offs that marks no gene takes the key: the state says the column changed.
@@ -290,6 +296,16 @@ test('the "Highly variable" choice follows the mapped column when another select
   await settle();
   assert.equal(ui._highlyVariableAvailable(), false);
   assert.equal(refreshed, 2);
+});
+
+test('a "Highly variable" a session restores stays while the column is read, and goes where it marks no gene', () => {
+  const offers = hasHighlyVariable => ({ categoricalFields: [], pages: [], geneFamilyCounts: {}, groupsFor: () => [], groupsKnown: () => true, minCellsFor: () => null, hasHighlyVariable });
+  const all = MARKER_OPTIONS.defaults(offers(false));
+  const restored = { ...all, onlyGenes: ONLY_HIGHLY_VARIABLE };
+  const held = known => reconcileChoices(MARKER_OPTIONS, restored, offers(known)).onlyGenes;
+  assert.deepEqual([held(null), held(true), held(false)], [ONLY_HIGHLY_VARIABLE, ONLY_HIGHLY_VARIABLE, 'all']);
+  const offered = (known, record) => choicesOf(MARKER_OPTIONS.entry('onlyGenes'), offers(known), record).some(({ value }) => value === ONLY_HIGHLY_VARIABLE);
+  assert.deepEqual([offered(null, all), offered(true, all), offered(false, all)], [false, true, false], 'offered once it is known');
 });
 
 test('a result read of a computed matrix is stale once another is under its name, whether the form or the data mapping chose it', async () => {

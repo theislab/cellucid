@@ -28,14 +28,28 @@ export const loadNow = () => os.loadavg().map(load => Number(load.toFixed(1)));
  * just clicked.
  */
 export const idle = page => page.evaluate(async () => {
-  const { getActions } = await import('/assets/js/app/actions/index.js');
-  await getActions().whenPrepared();
+  await window._cellucidActions.whenPrepared();
   await window._cellucidCompute.queue.whenIdle();
   await window._cellucidHistories?.current()?.idle();
 });
 
 /** The results the page computed, by name, with their states. */
 export const resultsOf = page => page.evaluate(() => Object.fromEntries(window._cellucidCompute.results().map(row => [row.result, row.state])));
+
+/**
+ * Wait until the run just started from `region`'s Run has ended (`idle`), however long this machine takes for it, and
+ * hold it to its result: a run that failed is told at once, in the words its row says.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Locator} region - The row's
+ * @param {string} result - The name it lands under
+ */
+export async function runLands(page, region, result) {
+  await idle(page);
+  await whenActionsDone(page);
+  const said = await region.locator('.compute-status').textContent();
+  expect((await resultsOf(page))[result] ?? null, `${result} is there once its run has ended (the row says "${said}")`).toBe('ready');
+}
 
 /** A family's row of the Analysis panel, opened. */
 export async function openRow(page, family) {
@@ -116,10 +130,10 @@ export async function runFromRow(page, testInfo, { family, method = null, cells 
     }, { once: true, capture: true });
   }, lands);
   await run.click();
-  await page.waitForFunction(() => window.__workflowRun.landed !== null, null, { timeout: 600_000, polling: 250 });
+  await runLands(page, region, lands);
+  // The page's own watch sees the result in the next frame.
+  await page.waitForFunction(() => window.__workflowRun.landed !== null);
   const ms = await page.evaluate(() => window.__workflowRun.landed - window.__workflowRun.pressed);
-  await idle(page);
-  await whenActionsDone(page);
   let outcome = null;
   if (price.upTo) {
     const read = await act(page, 'compute.result', { result: lands });

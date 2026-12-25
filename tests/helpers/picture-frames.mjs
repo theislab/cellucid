@@ -36,6 +36,7 @@ export function figureFrame(plot, { x = 0, y = 0, viewId = 'live' } = {}) {
 /** What a screen picture reads of the viewer once its frame is drawn: the projection presented and the cells drawn. */
 export const SCREEN_FRAME_VIEWER = Object.freeze({
   getFrameScheduleState: () => ({ deferredWebGLChecks: { labels: [] } }),
+  getArrivingIn: () => null,
   getPresentedViewState: () => ({ renderState: { mvpMatrix: IDENTITY }, lodMembership: null }),
   withBorrowedViewData: (viewId, read) => read({ geometryGeneration: 1, dimensionLevel: 2, transparency: Uint8Array.from(THREE_VISIBLE) }),
 });

@@ -163,6 +163,9 @@ export async function datasetIdOf({ datasetId = null, defaultDatasetId = null },
   return defaultDatasetIdOf(opened.format, opened.name, await structure());
 }
 
+/** What opening `source`, on the host of `url`, waits for first: the host, or this browser's storage where it opens from its copy (`link-copy.js`). */
+const firstStepOf = (source, url) => (uncheckedCopyOf(source) === null ? `Connecting to ${new URL(url).host}` : 'Reading the copy kept in this browser');
+
 /** The name its caller opens a dataset under (a link's: `ofStore`), or null. */
 export function datasetNameOf({ datasetId = null, name = null }, opened) {
   return datasetId === null && name !== null ? ofStore(name, ' ', opened) : name;
@@ -456,7 +459,7 @@ export class AnnDataFileSource {
     }
     return this._loadCandidate({ file }, options, {
       title: file.name || 'the file',
-      step: remote ? `Connecting to ${new URL(file.url).host}` : 'Reading the file',
+      step: remote ? firstStepOf({ file }, file.url) : 'Reading the file',
     });
   }
 
@@ -507,16 +510,17 @@ export class AnnDataFileSource {
         this.type
       );
     }
-    return this._loadCandidate({
+    const source = {
       url: folder.url,
       name: folder.name,
       ...(folder.keptParts === false ? { keptParts: false } : {}),
       ...(typeof folder.version === 'string' ? { version: folder.version } : {}),
       ...(typeof folder.key === 'string' ? { key: folder.key } : {}),
       ...(folder.access == null ? {} : { access: folder.access }),
-    }, options, {
+    };
+    return this._loadCandidate(source, options, {
       title: folder.name || 'the store',
-      step: `Connecting to ${new URL(folder.url).host}`,
+      step: firstStepOf(source, folder.url),
     });
   }
 
@@ -541,7 +545,7 @@ export class AnnDataFileSource {
     const [first] = files.values();
     return this._loadCandidate({ files, rootName: set.rootName, beside: set.beside ?? [] }, options, {
       title: set.rootName || 'the files',
-      step: `Connecting to ${new URL(first.url).host}`,
+      step: firstStepOf({ files }, first.url),
     });
   }
 

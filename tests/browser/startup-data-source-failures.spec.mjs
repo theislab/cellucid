@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { fulfillFile, zipEntryData } from './helpers/anndata-zarr-zip.mjs';
 import { APP_ORIGIN as ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { goOffline } from './helpers/offline.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 
@@ -63,7 +63,7 @@ test('an offline dataset switch explains itself and stays on screen', async ({
   await page.goto(catalogUrl(GOOD_CATALOG, GOOD_DATASET.id), {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(GOOD_DATASET.name);
   // The first opening is over before the link goes (`goOffline`): a read of
   // it still under way would fail offline on its own and say so beside the
@@ -155,7 +155,7 @@ test('a damaged dataset leads with the dataset, not the file', async ({
   await page.goto(catalogUrl(base, null), {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(OTHER_DATASET.name);
   // Listed by what its catalog says of it: no file is read for the list.
   await expect(page.locator(`#dataset-select option[value="${optionValue(GOOD_DATASET.id)}"]`))

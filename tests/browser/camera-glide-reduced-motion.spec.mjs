@@ -7,7 +7,7 @@
  */
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 
 const DATASET_URL =
@@ -50,7 +50,7 @@ async function open(browser, reducedMotion) {
   const context = await browser.newContext({ reducedMotion, viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect.poll(() => sceneQuietness(page), { timeout: 60_000 }).toBe('quiet');
   return { context, page };
@@ -67,6 +67,7 @@ test('a flick glides until reduced motion is asked for; under it nothing glides 
       await frames(page, 4);
       expect(await camera(page), 'the camera glides after the release').not.toBe(released);
       await page.emulateMedia({ reducedMotion: 'reduce' });
+      await expect.poll(() => page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
       await frames(page, 2);
       const stopped = await camera(page);
       await frames(page, 6);

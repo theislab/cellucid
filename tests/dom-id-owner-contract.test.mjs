@@ -20,6 +20,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createDomId } from '../assets/js/app/utils/dom-id.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 function withCrypto(replacement, run) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
@@ -190,7 +191,7 @@ test('no id written by hand holds the minted separator, so only a minted id is t
     const text = readFileSync(file, 'utf8');
     for (const pattern of literal) {
       for (const match of text.matchAll(pattern)) {
-        if (match[1].includes('--')) offenders.push(`${path.relative(root, file)}: ${match[1]}`);
+        if (match[1].includes('--')) offenders.push(`${relativePath(root, file)}: ${match[1]}`);
       }
     }
   }

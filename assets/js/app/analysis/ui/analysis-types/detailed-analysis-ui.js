@@ -316,6 +316,10 @@ export class DetailedAnalysisUI extends FollowingAnalysisUI {
    * Render the control panel
    */
   _renderControls() {
+    this._optionsForm?.destroy();
+    this._optionsForm = null;
+    this._pageSelector?.destroy();
+    this._pageSelector = null;
     this._controlsContainer.innerHTML = '';
     this._sayGone();
 
@@ -349,14 +353,31 @@ export class DetailedAnalysisUI extends FollowingAnalysisUI {
 
     // What is compared
     this._renderOptions();
-    this._pageSelector?.destroy();
-    this._pageSelector = null;
     if (this._comparesPages()) this._renderPageSelector(pages);
 
     // Plot type selector (only if variable selected)
     if (this._currentConfig.dataSource.variable) {
       this._renderPlotTypeSelector();
     }
+  }
+
+  /**
+   * The controls offer the fields and the pages there are now, where they
+   * stand: the same elements, so that a press on them, the focus and a word
+   * half typed hold. They are built where they open or close, and where the
+   * page selector comes or goes.
+   * @override
+   */
+  _renewControls() {
+    const selects = this._comparesPages() && this.dataLayer.getPages().length > 0;
+    if (this._optionsForm === null || selects !== (this._pageSelector !== null) || !this.validateDataRequirements().valid) {
+      this._renderControls();
+      return;
+    }
+    this._syncVariableSelectorToConfig();
+    this._updateValuesLine();
+    this._pageSelector?.showChoice(this.getSelectedPages());
+    this._refreshOptions();
   }
 
   /**
@@ -421,7 +442,6 @@ export class DetailedAnalysisUI extends FollowingAnalysisUI {
 
   /** The choice of what is compared, with the options that go with it. @private */
   _renderOptions() {
-    this._optionsForm?.destroy();
     const context = this._optionsContext();
     this._options = reconcileChoices(DETAILED_OPTIONS, this._options, context);
     this._optionsForm = renderOptionsForm({
@@ -718,7 +738,7 @@ export class DetailedAnalysisUI extends FollowingAnalysisUI {
     this._variableSelector?.refresh();
     // Its categories may be others under the same key: counted again when next shown.
     this._fieldGroups.reset();
-    this._renderControls();
+    this._renewControls();
     const { type, variable } = this._currentConfig.dataSource;
     if (variable && (type !== 'gene_expression' || this._options.groupBy !== '')) this._scheduleUpdate(undefined, { sameCells: true });
   }

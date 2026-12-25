@@ -39,7 +39,8 @@ import test from 'node:test';
 
 import { toCSVCell } from '../assets/js/app/analysis/operations/csv-export.js';
 import { GENES_READ_PLACE } from '../assets/js/data/gene-read-plan.js';
-import { DIAGNOSTIC_BUILDERS, diagnosticOf, diagnosticsOf, rankedGenes, tableCsv } from '../assets/js/app/compute/diagnostics.js';
+import { DIAGNOSTIC_MARKS, diagnosticsOf } from '../assets/js/app/compute/diagnostic-marks.js';
+import { DIAGNOSTIC_BUILDERS, diagnosticOf, rankedGenes, tableCsv } from '../assets/js/app/compute/diagnostics.js';
 import { keysAt, outputsOf, parameterGrid } from '../assets/js/app/compute/methods/define-method.js';
 import { METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
@@ -463,6 +464,7 @@ test('every diagnostic a method declares has the builder that draws it', () => {
   const declared = METHODS.flatMap(method => method.diagnostics.map(diagnostic => `${method.id}:${diagnostic.id}`));
   const missing = declared.filter(name => DIAGNOSTIC_BUILDERS[name.split(':')[1]] === undefined);
   assert.deepEqual(missing, [], `diagnostics with no builder in app/compute/diagnostics.js: ${missing.join(', ')}`);
+  assert.deepEqual(Object.keys(DIAGNOSTIC_MARKS).sort(), Object.keys(DIAGNOSTIC_BUILDERS).sort(), 'what a mark stands for is said of each that is drawn');
   assert.ok(declared.length >= 8, 'the Prepare methods declare their diagnostics');
 });
 

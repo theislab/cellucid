@@ -78,7 +78,7 @@ test('its picture: a scale even on both sides that a type gathered with itself d
     value: { zscore: square(log2), count: square(count), mean: square(mean), sd: square(mean), log2: square(log2), cells: { $array: Int32Array.of(50, 40, 5, 0), shape: [4] } },
   };
   const [diagnostic] = ENRICHMENT.diagnostics;
-  const { plot, table, notes } = await DIAGNOSTIC_BUILDERS[diagnostic.id].draw({}, diagnostic, { method: ENRICHMENT, element: async () => element, names: async (_role, names) => names, summary: () => 1 });
+  const { plot, table, notes } = await DIAGNOSTIC_BUILDERS[diagnostic.id]({}, diagnostic, { method: ENRICHMENT, element: async () => element, names: async (_role, names) => names, summary: () => 1 });
   const { values, genes, groupNames } = plot.pageData.matrix;
   assert.deepEqual([genes, groupNames], [['A', 'B', 'C'], ['A', 'B', 'C']]);
   // The widest ratio of two types is that of B with C (34 for 15); A beside C was never seen, and is at the low end.

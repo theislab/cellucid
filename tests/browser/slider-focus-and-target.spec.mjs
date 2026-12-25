@@ -1,7 +1,8 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=slider-focus-and-target-ci`;
@@ -75,7 +76,7 @@ test('range sliders paint a keyboard focus ring, accept pointer input across the
 }) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -118,7 +119,7 @@ test('range sliders paint a keyboard focus ring, accept pointer input across the
         height: Math.ceil(box.height + 16)
       };
       await page.evaluate(() => document.activeElement?.blur?.());
-      const unfocused = await decode(page, await page.screenshot({ clip }));
+      const unfocused = await decode(page, await page.screenshot({ clip, ...WITHOUT_NOTICES }));
 
       await slider.evaluate(element => element.focus({ focusVisible: true }));
       const focusState = await slider.evaluate(element => {
@@ -138,7 +139,7 @@ test('range sliders paint a keyboard focus ring, accept pointer input across the
       ).toBe('solid');
       expect(focusState.outlineWidth).toBe('2px');
 
-      const focused = await decode(page, await page.screenshot({ clip }));
+      const focused = await decode(page, await page.screenshot({ clip, ...WITHOUT_NOTICES }));
       const differing = countDifferingPixels(unfocused, focused);
       expect(
         differing,

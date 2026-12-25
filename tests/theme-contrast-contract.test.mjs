@@ -128,7 +128,7 @@ for (const [name, url] of Object.entries(THEME_URLS)) {
 const componentStylesheets = new Map();
 for (const entry of (await readdir(COMPONENTS_DIR_URL, { withFileTypes: true }))
   .filter(candidate => candidate.isFile() && candidate.name.endsWith('.css'))
-  .sort((a, b) => a.name.localeCompare(b.name))) {
+  .sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
   componentStylesheets.set(
     entry.name,
     await readFile(new URL(entry.name, COMPONENTS_DIR_URL), 'utf8'),

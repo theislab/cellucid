@@ -150,7 +150,7 @@ export function matrixMarketFileSets(paths) {
       return compression === undefined ? [] : [names.get(`${want}${compression}`)];
     });
     // One matrix kept both compressed and not is one twice; matrices of other words are sets of their own.
-    const each = [...matrices].sort(([a], [b]) => a.localeCompare(b)).flatMap(([key, own]) => {
+    const each = [...matrices].sort(([a], [b]) => a.localeCompare(b, 'en')).flatMap(([key, own]) => {
       const byName = new Map();
       for (const name of own) {
         const bare = name.toLowerCase().replace(/\.(gz|bz2|xz)$/, '');
@@ -229,7 +229,7 @@ export function matrixMarketFileSets(paths) {
     }
     for (const set of sets) set.shared[kind] = users.get(set[kind]).filter(matrix => matrix !== set.matrix);
   }
-  const order = (a, b) => a.matrix.localeCompare(b.matrix);
+  const order = (a, b) => a.matrix.localeCompare(b.matrix, 'en');
   return { sets: sets.sort(order), problems: problems.sort(order) };
 }
 

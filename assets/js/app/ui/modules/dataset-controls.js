@@ -45,6 +45,7 @@ import { beginOpening, getOpeningProgress } from '../../../data/opening-progress
 import { dimensionsLabel } from '../../../words/dimension-names.js';
 import { SESSION_ADDRESS } from './address-routing.js';
 import { ContractError } from '../../../utils/errors.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 export const NONE_DATASET_VALUE = '__none__';
 /** What the dropdown shows while the open dataset is not one of its choices: an invitation to one, by what it lists. */
@@ -677,7 +678,7 @@ export function initDatasetControls(options) {
     const text = catalog === undefined
       ? SAMPLE_PICKER_LABEL
       : `Dataset from ${connectionName(catalog.sourceType)}`;
-    if (label.textContent !== text) label.textContent = text;
+    writeText(label, text);
   }
 
   /**
@@ -803,7 +804,7 @@ export function initDatasetControls(options) {
     const atRest = option.selected && !pickerReachedFor;
     const base = atRest ? (option.dataset.datasetName ?? option.dataset.label) : option.dataset.label;
     const text = option === openingDatasetOption ? `${base} ${OPENING_OPTION_SUFFIX}` : base;
-    if (option.textContent !== text) option.textContent = text;
+    writeText(option, text);
   }
 
   /** Every listed option's text, after the picker was reached for or left, or its choice changed. */
@@ -905,7 +906,7 @@ export function initDatasetControls(options) {
     noticeRetry = retry;
     catalogNoticeMessageEl.textContent = message;
     catalogRetryButton.disabled = false;
-    catalogRetryButton.textContent = CATALOG_RETRY_LABEL;
+    writeText(catalogRetryButton, CATALOG_RETRY_LABEL);
     catalogNotice.hidden = false;
   }
 
@@ -936,7 +937,7 @@ export function initDatasetControls(options) {
     noticeRetry = null;
     catalogNoticeMessageEl.textContent = '';
     catalogRetryButton.disabled = false;
-    catalogRetryButton.textContent = CATALOG_RETRY_LABEL;
+    writeText(catalogRetryButton, CATALOG_RETRY_LABEL);
     catalogNotice.hidden = true;
   }
 
@@ -946,7 +947,7 @@ export function initDatasetControls(options) {
   function markCatalogNoticeRetrying() {
     if (catalogNotice.hidden) return;
     catalogRetryButton.disabled = true;
-    catalogRetryButton.textContent = CATALOG_RETRYING_LABEL;
+    writeText(catalogRetryButton, CATALOG_RETRYING_LABEL);
   }
 
   /**
@@ -1026,7 +1027,7 @@ export function initDatasetControls(options) {
       catalogRetryInFlight = false;
       if (destroyed || catalogNotice.hidden) return;
       catalogRetryButton.disabled = false;
-      catalogRetryButton.textContent = CATALOG_RETRY_LABEL;
+      writeText(catalogRetryButton, CATALOG_RETRY_LABEL);
     };
     void invokeTracked(retry).then(settle, settle);
   }

@@ -28,6 +28,7 @@ import { DataStateTissueMethods } from '../assets/js/app/state/managers/tissue.j
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { dense, group, mapping, minimalAnnData, openReader } from './helpers/anndata-store.mjs';
 import { createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
+import { recordNotices } from './helpers/recorded-notices.mjs';
 
 const WIDTH = 6;
 const HEIGHT = 5;
@@ -363,6 +364,56 @@ test('the color of an image under the cells is the median of what they lie on: n
   assert.deepEqual(groundUnderCells([1, 1, 1], { tone: null, strength: 1 }), [1, 1, 1]);
   assert.deepEqual(groundUnderCells([1, 1, 1], { tone, strength: 1 }).map(channel => Math.round(channel * 255)), [120, 80, 130]);
   assert.deepEqual(groundUnderCells([0, 0, 0], { tone, strength: 0.5 }).map(channel => Math.round(channel * 255)), [60, 40, 65]);
+});
+
+test('the color under the cells is of every image of a layout, read for it whether or not a pane is ever drawn', async () => {
+  const { gl, calls } = createFakeWebGl2({ width: 300, height: 200 });
+  const changes = [];
+  const tissue = createTissueImages({ gl, invalidateFrame() {}, isContextLost: () => false, onToneChanged: () => changes.push('tone') });
+  /** An image of one color, a cell on it at `x`, and the read it answers when told to. */
+  const imageAt = (x, rgb) => {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const read = [];
+    const level = { width: 8, height: 8, perUnit: 1, tile: [8, 8], read: (_, { signal }) => { read.push(signal); return promise; } };
+    return {
+      image: { levels: [level, { ...level, perUnit: 2, read: () => assert.fail('only the coarsest size is read') }], corner: [x - 4, 4], unit: [1, -1] },
+      read, fail: () => reject(new Error('unreadable')),
+      arrive: () => resolve(new Uint8Array(8 * 8 * 4).map((_, at) => [...rgb, 255][at % 4])),
+    };
+  };
+  const settled = () => new Promise(resolve => { setTimeout(resolve); });
+  const [first, second, third] = [imageAt(0, [200, 0, 0]), imageAt(20, [100, 50, 0]), imageAt(40, [0, 0, 0])];
+  // Two cells on the first and three on the second: the median is of the second, once both are read.
+  const cells = { positions: Float32Array.of(0, 0, 1, 1, 20, 0, 21, 1, 22, 2), dimension: 2 };
+  const toneNow = () => tissue.toneOf('sections', cells)?.map(channel => Math.round(channel * 255)) ?? null;
+  assert.equal(tissue.isToneBehind('sections'), false, 'it shows no image');
+  tissue.publish(new Map([['sections', { strength: 1, images: [first.image, second.image] }]]));
+  assert.equal(tissue.isToneBehind('sections'), true);
+  assert.equal(toneNow(), null);
+  first.arrive();
+  await settled();
+  assert.deepEqual([tissue.isToneBehind('sections'), toneNow()], [true, [200, 0, 0]], 'of the image read so far');
+  second.arrive();
+  await settled();
+  assert.deepEqual([tissue.isToneBehind('sections'), toneNow()], [false, [100, 50, 0]]);
+  assert.deepEqual([first.read.length, second.read.length], [1, 1], 'each is read once');
+  assert.deepEqual(changes, ['tone', 'tone']);
+  assert.deepEqual(calls.filter(([name]) => name === 'texImage2D'), [], 'and no pane drew them');
+
+  // An image that cannot be read is waited for no more; one no longer shown is not read to its end.
+  tissue.publish(new Map([['sections', { strength: 1, images: [third.image] }]]));
+  assert.equal(tissue.isToneBehind('sections'), true);
+  const said = recordNotices();
+  third.fail();
+  await settled();
+  assert.deepEqual([tissue.isToneBehind('sections'), toneNow()], [false, null]);
+  assert.deepEqual(said.map(([kind]) => kind), ['error'], 'and it is said');
+  const fourth = imageAt(60, [0, 0, 0]);
+  tissue.publish(new Map([['sections', { strength: 1, images: [fourth.image] }]]));
+  assert.equal(tissue.isToneBehind('sections'), true);
+  tissue.publish(new Map());
+  assert.equal(fourth.read[0].aborted, true);
+  assert.equal(tissue.isToneBehind('sections'), false);
 });
 
 test('a still whose graphics are reset while its image is read is refused as that, also when they are back by then', async () => {

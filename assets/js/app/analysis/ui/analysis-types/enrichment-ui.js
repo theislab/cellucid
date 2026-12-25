@@ -437,7 +437,7 @@ export class EnrichmentUI extends FormBasedAnalysisUI {
     } else {
       if (ui === null) return `Run ${mode.title} first`;
       const blocked = tested === null || ui.runGivesAnother() ? ui.runBlocker() : null;
-      if (blocked !== null) return ui._runInputsRead() === null ? `Run ${mode.title} first` : blocked;
+      if (blocked !== null) return ui.inputsBeingRead() === null ? `Run ${mode.title} first` : blocked;
       if (options.source === 'differential' && options.method !== 'ora' && !ui.hasDirection()) return refusedAsSet('Any difference ranks no gene up or down: choose Gene list, or a Reference in Differential expression');
     }
     if (options.source !== 'differential' && options.groups.mode === 'subset' && options.groups.ids.length === 0) return `Choose at least one ${mode === PROGRAMS ? 'program' : 'group'}`;
@@ -453,7 +453,7 @@ export class EnrichmentUI extends FormBasedAnalysisUI {
   /** What the analysis it reads is waiting for before it can run first. @override */
   _runInputsRead() {
     const { ui, tested } = this._taken(this._requireOptions());
-    return ui !== null && (tested === null || ui.runGivesAnother()) && ui.runBlocker() !== null ? ui._runInputsRead() : null;
+    return ui !== null && (tested === null || ui.runGivesAnother()) && ui.runBlocker() !== null ? ui.inputsBeingRead() : null;
   }
 
   /** Shown again, it follows what its result's analysis became meanwhile. @override */
@@ -479,22 +479,27 @@ export class EnrichmentUI extends FormBasedAnalysisUI {
     super._updateRunRow();
     if (this._runRow === null || this._options === null) return;
     this._describeLibrary();
-    // The way to what has to be run first, beside the words that say so.
-    const { mode, ui, tested } = this._taken(this._options);
-    const programs = mode === PROGRAMS;
     const reading = this._runInputsRead();
     if (reading !== null && reading !== this._followedRead) {
       this._followedRead = reading;
       const again = () => { if (!this._isDestroyed) this._updateRunRow(); };
       reading.then(again, again);
     }
-    const asks = !this._isLoading && reading === null && !programs && (ui === null || (tested === null && ui.runBlocker() !== null));
-    const way = asks ? this._wayTo(mode) : programs && !this._isLoading ? this._programsAsked(this._options).way : null;
+    const way = this._wayNow();
+    // One button for as long as it offers the same: a press on one that is made anew before the release sends no click.
+    if (this._openSource !== null && this._openSource.isConnected && this._openSource.textContent === way?.label) return;
     this._openSource?.remove();
-    this._openSource = null;
-    if (way === null) return;
-    this._openSource = createButton({ ...way, variant: 'secondary' });
-    this._runRow.line.actions.before(this._openSource);
+    this._openSource = way === null ? null : createButton({ label: way.label, variant: 'secondary', onClick: () => this._wayNow()?.onClick() });
+    if (this._openSource !== null) this._runRow.line.actions.before(this._openSource);
+  }
+
+  /** The way to what has to be run or made first, beside the words at Run that say so; null while nothing has to be. @private */
+  _wayNow() {
+    if (this._isLoading) return null;
+    const { mode, ui, tested } = this._taken(this._options);
+    if (mode === PROGRAMS) return this._programsAsked(this._options).way;
+    const asks = this._runInputsRead() === null && (ui === null || (tested === null && ui.runBlocker() !== null));
+    return asks ? this._wayTo(mode) : null;
   }
 
   /** The library option's value as it is held: what the price is of. @private */

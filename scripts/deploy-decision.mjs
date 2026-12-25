@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Which commit www.cellucid.com serves next: the first job of
+ * Which commit app.cellucid.com serves next: the first job of
  * `.github/workflows/deploy.yml` asks this, and its second job puts the answer
  * live. A push puts nothing live.
  *
@@ -12,10 +12,11 @@
  * `main` when the run began, which is not always the commit deployed.
  *
  * **By itself** the site only goes forward: to the newest commit of `main`
- * that is newer than `newest`, whose tests (`test.yml`) passed, and whose
- * viewer protocol fits. Newer is what `main` made since it and `newest` parted:
- * what was made from `newest` while `main` holds it, and what took its place
- * once `main` was amended and pushed again. Every run asks the whole question
+ * that is newer than `newest`, whose tests (`test.yml`: a push's run, or one
+ * by hand) passed, and whose viewer protocol fits. A run that a newer push ended did not
+ * pass: the newer commit's own run answers. Newer is what `main` made since it
+ * and `newest` parted: what was made from `newest` while `main` holds it, and
+ * what took its place once `main` was amended and pushed again. Every run asks the whole question
  * again, whatever started it, so a run that is late, lost or made again
  * changes nothing. Where the site names no commit (GitHub Pages serving the
  * branch itself), what is newer cannot be told, and a person names the first.
@@ -51,7 +52,7 @@ import { parseArgs } from 'node:util';
 import { sharedFile } from './shared-files.mjs';
 import { wasStarted } from './lib/started.mjs';
 
-export const SITE = 'https://www.cellucid.com/';
+export const SITE = 'https://app.cellucid.com/';
 /** The file a deployment adds to the commit's own. */
 export const DEPLOYED_RECORD = 'deployed.json';
 const REPOSITORY = 'theislab/cellucid';
@@ -61,8 +62,13 @@ export const PYPI = 'https://pypi.org/pypi/cellucid/json';
 const PROTOCOL = sharedFile('tests/fixtures/viewer-protocol.json');
 const PACKAGE_COPY = PROTOCOL.copies.find(copy => copy.repository === 'cellucid-python').file;
 export const releasedProtocol = version => `https://raw.githubusercontent.com/theislab/cellucid-python/v${version}/${PACKAGE_COPY}`;
-/** What starts a test run of `main` itself; a pull request's run may name a `main` of a fork. */
-const RUNS_OF_MAIN = new Set(['push', 'schedule', 'workflow_dispatch']);
+/** The title of a test run by hand that asks everything (`run-name` of `test.yml`). */
+const EVERYTHING_BY_HAND = 'By hand: every engine on Linux, macOS and Windows';
+/**
+ * Whether a test run is of `main` itself and asks all a push asks. A pull request's run may name a `main` of a fork, and
+ * a night, by the clock or by hand, leaves out what the push was asked: green, it says nothing of a commit whose push was red.
+ */
+const asksAsAPush = run => run.event === 'push' || (run.event === 'workflow_dispatch' && run.display_title === EVERYTHING_BY_HAND);
 const ATTEMPTS = 3;
 
 const short = commit => commit.slice(0, 9);
@@ -70,7 +76,7 @@ const short = commit => commit.slice(0, 9);
 const refusal = (code, message, options) => Object.assign(new Error(message, options), { code });
 
 /** The JSON at `url`; null where there is none (404) and `mayBeAbsent`. A host that fails for a moment is asked again. */
-async function read(url, { fetch, pause, headers = {}, mayBeAbsent = false }) {
+export async function readJson(url, { fetch, pause, headers = {}, mayBeAbsent = false }) {
   for (let attempt = 1; ; attempt += 1) {
     let cause;
     try {
@@ -108,12 +114,12 @@ export async function nextDeployment({ git, fetch, pause = async () => {}, token
   const parting = commit => git('merge-base', commit, 'HEAD').trim();
   /** The commits of `main` newer than one, newest first. What a branch brought in when it was merged is not among them. */
   const since = commit => commits('--ancestry-path', `${parting(commit)}..HEAD`);
-  const live = await read(`${SITE}${DEPLOYED_RECORD}`, { ...hosts, mayBeAbsent: true });
+  const live = await readJson(`${SITE}${DEPLOYED_RECORD}`, { ...hosts, mayBeAbsent: true });
   /** The commits whose tests passed as `main`'s own, by hash. */
   const tested = async () => {
-    const listed = await read(TEST_RUNS, { ...hosts, headers: token === '' ? {} : { Authorization: `Bearer ${token}` } });
+    const listed = await readJson(TEST_RUNS, { ...hosts, headers: token === '' ? {} : { Authorization: `Bearer ${token}` } });
     return new Set([...listed.workflow_runs, ...(testRun === null ? [] : [testRun])]
-      .filter(run => run.conclusion === 'success' && RUNS_OF_MAIN.has(run.event) && run.head_branch === 'main')
+      .filter(run => run.conclusion === 'success' && asksAsAPush(run) && run.head_branch === 'main')
       .map(run => run.head_sha));
   };
 
@@ -122,13 +128,13 @@ export async function nextDeployment({ git, fetch, pause = async () => {}, token
   const fits = async protocol => {
     if (live?.viewer_protocol === protocol) return true;
     if (released === null) {
-      const { version } = (await read(PYPI, hosts)).info;
-      released = { version, protocol: (await read(releasedProtocol(version), hosts)).schema };
+      const { version } = (await readJson(PYPI, hosts)).info;
+      released = { version, protocol: (await readJson(releasedProtocol(version), hosts)).schema };
     }
     return released.protocol === protocol;
   };
   const protocolOf = commit => JSON.parse(git('show', `${commit}:${PROTOCOL.home}`)).schema;
-  const mismatch = (commit, protocol) => `${short(commit)} speaks viewer protocol ${protocol}, and cellucid ${released.version}, the one PyPI gives, speaks ${released.protocol}`;
+  const mismatch = (commit, protocol) => `${short(commit)} speaks viewer protocol ${protocol}, and Cellucid ${released.version}, the one PyPI gives, speaks ${released.protocol}`;
   const deployment = (commit, protocol, newest) => ({
     commit,
     record: { commit, newest, viewer_protocol: protocol },
@@ -181,10 +187,10 @@ if (wasStarted(import.meta)) {
       anyProtocol: values['any-protocol'],
       testRun: event.workflow_run ?? null,
     });
-    console.log(`${inWorkflow ? '::notice title=www.cellucid.com::' : ''}${said}`);
+    console.log(`${inWorkflow ? '::notice title=app.cellucid.com::' : ''}${said}`);
     if (inWorkflow) appendFileSync(process.env.GITHUB_OUTPUT, `commit=${commit ?? ''}\nrecord=${record === null ? '' : JSON.stringify(record)}\n`);
   } catch (error) {
-    console.error(`${inWorkflow ? '::error title=www.cellucid.com::' : ''}${error.message}`);
+    console.error(`${inWorkflow ? '::error title=app.cellucid.com::' : ''}${error.message}`);
     process.exitCode = 1;
   }
 }

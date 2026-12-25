@@ -226,9 +226,10 @@
   }
 
   /* The open chat fills a phone's screen as a dialog does, and leaves the
-     line that stands for the notices the same room, above it. */
+     line that stands for the notices the strip at the top of the screen
+     (layouts/_responsive.css). */
   .agent-dock {
-    --agent-dock-room: calc(100dvh - var(--agent-dock-bottom) - var(--dialog-foot-room));
+    --agent-dock-room: calc(100dvh - var(--agent-dock-bottom) - var(--phone-strip));
   }
 }
 

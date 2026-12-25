@@ -415,6 +415,38 @@ async function checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, la
  */
 const KEPT_FIRST_PIECE_BYTES = 1 << 20;
 
+/**
+ * The bytes of a run's next piece, by what the ones before took of this
+ * thread: about `INDEX_SLICE_MS`, so that a read someone waits for meanwhile
+ * waits for one piece at most. A write holds the thread until the disk has
+ * answered, and a disk that answers late does so for a byte as for a
+ * megabyte: shrunk for such waits, pieces would end at a few bytes each,
+ * every one holding the thread, and its reads, for another answer. So a
+ * piece is at least half as large as the one before, whatever that took, and
+ * where one a quarter as large or smaller takes more than half the time of
+ * the one it was made smaller than, pieces are that one's size again and
+ * never smaller.
+ */
+function createPieceSize() {
+  let bytes = KEPT_FIRST_PIECE_BYTES;
+  let least = 1;
+  /** The piece the ones after it are made smaller than, while they are. @type {{length: number, ms: number}|null} */
+  let shrunkFrom = null;
+  return {
+    next: () => bytes,
+    /** A piece of `length` bytes took `ms` of this thread. */
+    took(length, ms) {
+      if (!(ms > 0)) return;
+      const fits = Math.max(1, Math.round(length * INDEX_SLICE_MS / ms));
+      // The short last piece of an array says nothing of what a whole one takes, unless that more fits.
+      if (length < bytes / 2 && fits <= bytes) return;
+      if (shrunkFrom !== null && length <= shrunkFrom.length / 4 && ms > shrunkFrom.ms / 2) least = shrunkFrom.length;
+      bytes = Math.max(least, fits, Math.floor(length / 2));
+      shrunkFrom = bytes < length ? shrunkFrom ?? { length, ms } : null;
+    },
+  };
+}
+
 /** `bytes` a piece at a time, each of the bytes `nextBytes()` answers as it is asked for (at least one). */
 function* slicedBytes(bytes, nextBytes) {
   for (let at = 0; at < bytes.length;) {
@@ -513,11 +545,8 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
   const asked = new AbortController();
   const hearNoMore = onDirectoryAskedFor(space.directory, () => cancel(asked, 'released', 'What is kept of the gene index gives way to what a person made.'), environment);
   let written = 0;
-  // The bytes of one piece, measured so that making it, its checksums and
-  // its write take about `INDEX_SLICE_MS` of this thread (the first piece's
-  // size is a scheduling choice): a read someone waits for meanwhile waits
-  // for one piece at most.
-  let pieceBytes = KEPT_FIRST_PIECE_BYTES;
+  // What a piece takes: making it, its checksums and its write.
+  const pieceSize = createPieceSize();
   try {
     const arrays = {};
     const put = async (name, type, length, pieces, { checks = null, whole = false } = {}) => {
@@ -532,8 +561,7 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
         checks?.add(piece);
         if (whole) crc = checksumOf(piece, crc);
         const placed = await space.put(piece);
-        const elapsed = performance.now() - started;
-        if (elapsed > 0) pieceBytes = Math.max(1, Math.round(piece.length * INDEX_SLICE_MS / elapsed));
+        pieceSize.took(piece.length, performance.now() - started);
         written += piece.length;
         if (region === null) region = { ...placed };
         else if (placed.store !== region.store || placed.offset !== region.offset + region.byteLength) throw new Error('A kept array must be one region.');
@@ -548,10 +576,10 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
     for (const array of parts.arrays) {
       const perGene = PER_GENE.includes(array.name);
       const checks = perGene ? geneChecks(elementStart, parts.nCols, TYPES[array.type].BYTES_PER_ELEMENT) : null;
-      await put(array.name, array.type, array.length, array.pieces(() => pieceBytes), { checks, whole: READ_WHOLE.includes(array.name) });
+      await put(array.name, array.type, array.length, array.pieces(pieceSize.next), { checks, whole: READ_WHOLE.includes(array.name) });
       if (perGene) pending.push({ name: `${array.name}Checks`, checks: checks.finish() });
     }
-    const inPieces = array => slicedBytes(bytesOf(array), () => pieceBytes);
+    const inPieces = array => slicedBytes(bytesOf(array), pieceSize.next);
     for (const { name, checks } of pending) await put(name, 'u32', checks.length, inPieces(checks), { whole: true });
     if (rowPointers !== null) await put('rowPointers', 'f64', rowPointers.length, inPieces(rowPointers));
     if (fileRows !== null) await put('fileRows', 'u32', fileRows.length, inPieces(fileRows));

@@ -11,7 +11,7 @@ import { expect, test } from './helpers/test.mjs';
 
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
@@ -58,7 +58,7 @@ async function open(page) {
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, index) => Math.cos(index * 0.37) * 4), columns: 2 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await openCollapsedPanels(page);
 }

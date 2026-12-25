@@ -1,8 +1,19 @@
 /**
- * The analysis engine keeps the page responsive: a marker genes run and a
- * differential expression over every gene of a 20 000-cell dataset never
- * block the main thread, the dataset's first gene read included; nor does the
- * density plot of a continuous field at the most it leaves to the page's
+ * The analysis engine keeps the page responsive. Each flow below is walked
+ * twice over: counted, in every run of the suite, and timed, in the set that
+ * runs alone (`BROWSER_ALONE_TAG`), since how long a thread was held is the
+ * machine's answer as much as the page's.
+ *
+ * Counted: every gene of a marker genes run and of a differential expression
+ * is computed by the workers' tasks; each plot's work is the workers' or the
+ * page's exactly where its module's bounds say, and drawn from statistics
+ * computed before the draw; and the viewer draws no frame for any of them.
+ * That what the page's thread keeps is cut in slices is a contract's
+ * (`tests/analysis-throughput-contract.test.mjs`).
+ *
+ * Timed: a marker genes run and a differential expression over every gene of
+ * a 20 000-cell dataset never block the main thread, the dataset's first gene
+ * read included; nor does the density plot of a continuous field at the most it leaves to the page's
  * thread, which sums it in slices: a kernel sum one point under
  * `PARALLEL_MIN_KERNEL_TERMS`, drawn alone and then over four pages at once,
  * and a page one value under `WORKER_MIN_VALUES` holding as many distinct
@@ -11,10 +22,10 @@
  * the page's thread computes in slices, and one at it, which the workers
  * compute; a violin's grid summed by the workers, and one of a few dozen runs
  * of equal values summed on the page's thread), with a notched box and one
- * without points among them, and a box without points of a million values. Every box and violin is
- * drawn from statistics computed before the draw (Plotly's own calc never
- * runs over the values: its calcdata carries the values as one array). The
- * sizes are read from the modules, so the run follows the bounds wherever
+ * without points among them, and a box without points of a million values.
+ * Every box and violin is drawn from statistics computed before the draw
+ * (Plotly's own calc never runs over the values: its calcdata carries the
+ * values as one array). The sizes are read from the modules, so the run follows the bounds wherever
  * they are set. Every engine is held to the bound
  * (50 ms) by probes, each a main-thread task of its own kind: a zero-delay
  * timer re-armed from itself, the animation frames, and the messages of a
@@ -60,10 +71,11 @@ import { writeFileSync } from 'node:fs';
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { writeServedFixture } from './helpers/served-fixture.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { QUIET_WINDOW_MS, sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { reportFromUnattachedWebKit } from './helpers/unattached-webkit.mjs';
+import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 import { PARALLEL_MIN_KERNEL_TERMS, WORKER_MIN_VALUES } from '../../assets/js/app/analysis/plots/types/densityplot.js';
 import { DENSITY_CURVE_POINTS } from '../../assets/js/app/analysis/plots/density-curve.js';
 import { MAX_TABULATED_DISTINCT_VALUES } from '../../assets/js/app/analysis/operations/math-utils.js';
@@ -428,7 +440,7 @@ async function runFlowMeasured({ flowName, budget, reportedGap, sizes }) {
     if (running) requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
-  const pinger = new Worker(URL.createObjectURL(new Blob(
+  const pinger = window.__pinger = new Worker(URL.createObjectURL(new Blob(
     ['setInterval(() => postMessage(0), 4);'],
     { type: 'text/javascript' },
   )));
@@ -461,6 +473,19 @@ async function runFlowMeasured({ flowName, budget, reportedGap, sizes }) {
       return Reflect.apply(consoleMethods[name], this, args);
     };
   }
+
+  // The tasks handed to the workers, by what each computes.
+  const { WorkerPool } = await import('/assets/js/app/worker-pool/worker-pool.js');
+  const tasks = {};
+  const pooled = Object.fromEntries(['execute', 'executeOnWorker'].map(name => [name, WorkerPool.prototype[name]]));
+  WorkerPool.prototype.execute = function countedExecute(type, ...rest) {
+    tasks[type] = (tasks[type] ?? 0) + 1;
+    return Reflect.apply(pooled.execute, this, [type, ...rest]);
+  };
+  WorkerPool.prototype.executeOnWorker = function countedExecuteOnWorker(worker, type, ...rest) {
+    tasks[type] = (tasks[type] ?? 0) + 1;
+    return Reflect.apply(pooled.executeOnWorker, this, [worker, type, ...rest]);
+  };
 
   startedAt = performance.now();
   for (const probe of Object.values(probes)) {
@@ -593,6 +618,7 @@ async function runFlowMeasured({ flowName, budget, reportedGap, sizes }) {
     running = false;
     host?.remove();
     window.Worker = PageWorker;
+    Object.assign(WorkerPool.prototype, pooled);
     for (const name of consoleNames) console[name] = consoleMethods[name];
     pinger.terminate();
     observer?.disconnect();
@@ -615,6 +641,7 @@ async function runFlowMeasured({ flowName, budget, reportedGap, sizes }) {
   }
   const summary = {
     ...covered,
+    tasks,
     longTasks: longTaskEntries.map(entry => Math.round(entry.ms)),
     measuredLongTasks: observer !== null,
     heldMs: Math.round(heldMs),
@@ -657,7 +684,7 @@ async function measure(page, flow) {
 /** Open one of the served datasets and wait until its scene is quiet. */
 async function openDataset(page, { dataset, cells }) {
   await page.goto(`/?sampleCatalog=${encodeURIComponent(served.root)}&dataset=${dataset}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // The runs name genes through the data layer: once they are read.
   await waitForDatasetReady(page, cells, { timeout: OPENING_TIMEOUT_MS });
   await whenStartupCodeLoaded(page);
@@ -714,7 +741,7 @@ async function measured() {
   frame.src = '/?sampleCatalog=' + encodeURIComponent(new URL('./', location.href).href) + '&dataset=' + encodeURIComponent(query.get('dataset'));
   document.body.append(frame);
   const app = frame.contentWindow;
-  // In a frame the app shows no welcome: its opening is all there is to wait for.
+  // Its opening is all there is to wait for.
   await until(() => app._comparisonModule?.state?.pointCount === Number(query.get('cells')), 'the dataset did not open');
   // The runs name genes through the data layer: once they are read.
   await app._comparisonModule.state.whenGenesListed();
@@ -773,7 +800,8 @@ function coveredDistribution(flow, summary) {
 }
 
 /**
- * What each flow must have covered: every gene, the density's pages at the
+ * What each flow must have covered: every gene, each computed by a task of
+ * the workers; the density's pages at the
  * bounds the page's own module holds, summed on the page's thread (no worker
  * task) and drawn: the kernel's alone and as four pages, then the planned
  * one; or each distribution plot's pages (`coveredDistribution`).
@@ -781,8 +809,8 @@ function coveredDistribution(flow, summary) {
 const COVERED = {
   box: summary => coveredDistribution('box', summary),
   violin: summary => coveredDistribution('violin', summary),
-  markers: summary => summary.genes === GENES.length,
-  differential: summary => summary.genes === GENES.length,
+  markers: summary => summary.genes === GENES.length && summary.tasks.MARKERS_COMPUTE_GENES > 0,
+  differential: summary => summary.genes === GENES.length && summary.tasks.COMPUTE_DIFFERENTIAL_OF_SUBSET > 0,
   density: summary => (
     summary.values === DENSITY_CELLS
     && summary.workerTasks === 0
@@ -795,7 +823,15 @@ const COVERED = {
   ),
 };
 
-const TITLES = {
+const COUNTED_TITLES = {
+  markers: 'a markers run has every gene computed by the workers and draws no frame',
+  differential: 'a differential run has every gene computed by the workers and draws no frame',
+  density: 'the density of a continuous field at the most the page\'s thread sums is drawn without a worker\'s task or a frame',
+  box: 'box plots have the workers from their bound on, are drawn from statistics computed before, and draw no frame',
+  violin: 'violin plots have the workers from their bound on, are drawn from statistics computed before, and draw no frame',
+};
+
+const TIMED_TITLES = {
   markers: 'a markers run over every gene never holds the main thread',
   differential: 'a differential run over every gene never holds the main thread',
   density: 'the density of a continuous field at the most the page\'s thread sums never holds the main thread',
@@ -803,8 +839,20 @@ const TITLES = {
   violin: 'violin plots at their bound never hold the main thread',
 };
 
-for (const flow of ['markers', 'differential', 'density', 'box', 'violin']) {
-  test(TITLES[flow], async ({ page, browserName }, testInfo) => {
+/** The run did what the flow is for, and the viewer drew nothing beside it. */
+function expectCovered(flow, summary) {
+  expect(COVERED[flow](summary), `what the ${flow} run covered: ${JSON.stringify(summary)}`).toBe(true);
+  expect(summary.draws, `draw calls during the ${flow} run: ${JSON.stringify(summary)}`).toBe(0);
+}
+
+for (const flow of Object.keys(FLOW_DATASETS)) {
+  test(COUNTED_TITLES[flow], async ({ page }) => {
+    test.setTimeout(OPENING_TIMEOUT_MS * 4);
+    await openDataset(page, FLOW_DATASETS[flow]);
+    expectCovered(flow, (await measure(page, flow)).summary);
+  });
+
+  test(TIMED_TITLES[flow], { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {
     test.setTimeout(OPENING_TIMEOUT_MS * 4);
     let result;
     let network;
@@ -823,8 +871,7 @@ for (const flow of ['markers', 'differential', 'density', 'box', 'violin']) {
       writeFileSync(file, `${JSON.stringify(evidence, null, 1)}\n`);
       await testInfo.attach(`main-thread-holds-${flow}.json`, { path: file, contentType: 'application/json' });
     }
-    expect(COVERED[flow](summary), `what the ${flow} run covered: ${JSON.stringify(summary)}`).toBe(true);
-    expect(summary.draws, `draw calls during the ${flow} run: ${JSON.stringify(summary)}`).toBe(0);
+    expectCovered(flow, summary);
     if (summary.measuredLongTasks) {
       expect(summary.longTasks, `long tasks during the ${flow} run (ms): ${JSON.stringify(result.longTaskEntries)}`).toEqual([]);
     }

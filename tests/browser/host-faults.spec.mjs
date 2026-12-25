@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 // A link whose host does not give what was asked for says who is at fault
 // (`hostFaultSentence`, `formats/io/byte-source.js`): the host failing or
@@ -75,7 +75,7 @@ for (const scenario of CASES) {
     if (untold) expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
     await expect(failed.locator('.opening-actions button')).toHaveText(untold ? ['Download it', ...PASSES] : scenario.actions);
     // Details hold the sentence and what met it: never empty, never only a stack.
-    await expect(failed.locator('.opening-failure .welcome-details-text')).not.toHaveText('');
+    await expect(failed.locator('.opening-failure .brand-details-text')).not.toHaveText('');
     const shots = process.env.CELLUCID_HOST_FAULT_SHOTS;
     const path = shots ? `${shots}/${browserName}-${testInfo.title.replace(/[^a-z0-9]+/gi, '-').slice(-60)}.png` : testInfo.outputPath('host-fault.png');
     await page.screenshot({ path });
@@ -90,7 +90,7 @@ test('a link opened from the bar over a dataset says its host\'s fault in a noti
     : route.fulfill({ status: 404, headers: CORS, body: '' })));
   // A sample on screen: the link's failure is a notification beside it.
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-cells')).toHaveText('120');
   const shown = (await page.locator('#dataset-name').textContent()).trim();

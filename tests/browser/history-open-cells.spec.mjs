@@ -14,7 +14,7 @@ import { idle } from './helpers/compute-workflow.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { openReadingSection } from './helpers/panels.mjs';
-import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import { hiddenOf, historyFacts, takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-open-cells-ci`;
@@ -52,7 +52,7 @@ test('Cells to open is a step: undo reads the cells shown before again, redo the
   test.setTimeout(180_000);
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   const history = (await historyFacts(page)).history;
@@ -211,7 +211,7 @@ test('a highlight page is the same page through a share, and through a second sh
   test.setTimeout(240_000);
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForHistory(page);
   const gene = await page.evaluate(() => window._cellucidState.varData.fields[0].key);
   await takeSteps(page, [
@@ -273,7 +273,7 @@ test('a renamed column, the copy of its renamed copy and a pushed column of its 
   test.setTimeout(180_000);
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL.replace('open-cells-ci', 'open-cells-copies'), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   const obs = key => ({ source: 'obs', key });
@@ -321,7 +321,7 @@ test('a renamed column, the copy of its renamed copy and a pushed column of its 
 
   await whenHistoryKept(page);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await continueWhereLeftOff(page);
   // The columns its steps made are there again once it is restored, which the offer's going does not say.
   await expect.poll(() => page.evaluate(() => window._cellucidState.obsData.fields.map(({ key }) => key)), { timeout: 60_000 })

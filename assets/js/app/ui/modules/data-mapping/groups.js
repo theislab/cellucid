@@ -15,7 +15,7 @@ import {
   createDisclosure,
   createStatusLine,
 } from '../../components/controls.js';
-import { writeText } from '../../../utils/dom-utils.js';
+import { placeItems, writeText } from '../../../utils/dom-utils.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { element } from './dom.js';
 
@@ -82,9 +82,9 @@ export function bindingKey(binding) {
   return JSON.stringify(binding);
 }
 
-// What each select's options and each vector list were last drawn from: a
-// render that would draw the same thing leaves the DOM alone, so the control
-// the user is on keeps its focus and the sidebar keeps its scroll position.
+// What each select's options were last drawn from: a render that would draw the
+// same thing leaves the DOM alone, so the control the user is on keeps its
+// focus and the sidebar keeps its scroll position.
 const drawn = new WeakMap();
 
 /**
@@ -229,6 +229,31 @@ export function buildVectorSection(ownerDocument) {
   return { root: disclosure.root, disclosure, description, list, error, hint };
 }
 
+/** The row of one vector binding: its checkbox, its words, and "suggested" where it is (`sayVectorChoice`). */
+function vectorChoice(doc, { binding }) {
+  const label = element(doc, 'label', 'data-mapping-vector-option');
+  const input = element(doc, 'input', 'data-mapping-vector-input');
+  input.type = 'checkbox';
+  input.value = bindingKey(binding);
+  input.dataset.mappingGroup = VECTOR_SECTION.group;
+  input.dataset.analyticsId = VECTOR_SECTION.analyticsId;
+  // The space keeps "suggested" a separate word for screen readers.
+  label.append(input, element(doc, 'span', ''), doc.createTextNode(' '), element(doc, 'span', 'data-mapping-tag'));
+  return label;
+}
+
+/** What a binding's row says now: whether it is bound, can be, and why not. */
+function sayVectorChoice(label, { usable, reason, suggested, label: words }, { bound, disabled }) {
+  const [input, said, tag] = label.children;
+  input.checked = bound;
+  setControlAvailability(input, disabled ? 'Applying the data mapping…'
+    : !usable && !bound ? reason ?? 'it cannot be drawn on this embedding' : null);
+  writeText(said, usable ? words : `${words} · ${reason}`);
+  writeText(tag, suggested ? 'suggested' : '');
+  tag.hidden = !suggested;
+  label.title = usable ? '' : reason;
+}
+
 /**
  * Show the vector bindings one can choose, per embedding: a checkbox for each
  * `obsm` array (or exported field) that can be drawn on it, checked when the
@@ -251,47 +276,22 @@ export function renderVectorSection(node, { summary, groups, selected, disabled,
   node.error.set(error, 'danger');
   node.hint.set(hint, 'muted');
   node.hint.root.hidden = hint === '';
-  const choices = JSON.stringify(groups);
-  if (drawn.get(node.list) === choices) {
-    // The same choices: only what is bound, and whether it can change.
-    for (const input of node.list.querySelectorAll('.data-mapping-vector-input')) {
-      input.checked = selected.has(input.value);
-      setControlAvailability(input, disabled ? 'Applying the data mapping…'
-        : input.dataset.usable !== 'true' && !input.checked ? input.dataset.unusableReason : null);
-    }
-    return;
-  }
-  drawn.set(node.list, choices);
-  const ownerDocument = node.root.ownerDocument;
-  node.list.replaceChildren(...groups.map(entry => {
-    const fieldset = element(ownerDocument, 'fieldset', 'data-mapping-vector-embedding');
-    fieldset.dataset.embedding = entry.embeddingKey;
-    fieldset.appendChild(element(ownerDocument, 'legend', '', entry.label));
-    if (entry.options.length === 0) {
-      fieldset.appendChild(element(ownerDocument, 'p', 'data-mapping-vector-empty', 'No vector array fits.'));
-    }
-    for (const option of entry.options) {
-      const key = bindingKey(option.binding);
-      const label = element(ownerDocument, 'label', 'data-mapping-vector-option');
-      const input = element(ownerDocument, 'input', 'data-mapping-vector-input');
-      input.type = 'checkbox';
-      input.value = key;
-      input.checked = selected.has(key);
-      input.dataset.usable = String(option.usable);
-      input.dataset.unusableReason = option.reason ?? 'it cannot be drawn on this embedding';
-      setControlAvailability(input, disabled ? 'Applying the data mapping…'
-        : !option.usable && !input.checked ? input.dataset.unusableReason : null);
-      input.dataset.mappingGroup = VECTOR_SECTION.group;
-      input.dataset.analyticsId = VECTOR_SECTION.analyticsId;
-      const text = option.usable ? option.label : `${option.label} · ${option.reason}`;
-      label.append(input, element(ownerDocument, 'span', '', text));
-      if (option.suggested) {
-        // The space keeps "suggested" a separate word for screen readers.
-        label.append(ownerDocument.createTextNode(' '), element(ownerDocument, 'span', 'data-mapping-tag', 'suggested'));
-      }
-      if (!option.usable) label.title = option.reason;
-      fieldset.appendChild(label);
-    }
-    return fieldset;
-  }));
+  const doc = node.root.ownerDocument;
+  placeItems(node.list, groups, {
+    idOf: entry => entry.embeddingKey,
+    draw: (entry) => {
+      const fieldset = element(doc, 'fieldset', 'data-mapping-vector-embedding');
+      fieldset.dataset.embedding = entry.embeddingKey;
+      return fieldset;
+    },
+    write: (fieldset, entry) => placeItems(fieldset, ['legend', ...(entry.options.length === 0 ? ['none'] : entry.options)], {
+      idOf: part => (typeof part === 'string' ? part : bindingKey(part.binding)),
+      draw: part => (part === 'legend' ? element(doc, 'legend', '')
+        : part === 'none' ? element(doc, 'p', 'data-mapping-vector-empty', 'No vector array fits.') : vectorChoice(doc, part)),
+      write: (shown, part) => {
+        if (part === 'legend') writeText(shown, entry.label);
+        else if (part !== 'none') sayVectorChoice(shown, part, { bound: selected.has(bindingKey(part.binding)), disabled });
+      },
+    }),
+  });
 }

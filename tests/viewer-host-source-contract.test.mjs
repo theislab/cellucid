@@ -208,14 +208,6 @@ async function nextTask() {
   await new Promise(resolve => setImmediate(resolve));
 }
 
-async function waitFor(condition, label) {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (condition()) return;
-    await nextTask();
-  }
-  assert.fail(`Timed out waiting for ${label}.`);
-}
-
 function viewerHostHealthResponse() {
   return new Response(JSON.stringify({
     status: 'ok',
@@ -1104,7 +1096,7 @@ test('commands that arrive before the app is ready run, in order, once it accept
   assert.deepEqual(seen.at(-1), 'highlight.clear-all');
   acceptAll(source);
   assert.equal(seen.length, 5, 'accepting twice replays nothing');
-  await waitFor(() => socket.frames.length >= 3, 'an answer to each action');
+  await until(() => socket.frames.length >= 3, 'an answer to each action');
   assert.deepEqual((await decodeFrames(socket.frames)).map(frame => frame.header?.requestId), ['r1', 'r2', 'r3']);
   source.disconnect();
 });
@@ -1138,13 +1130,13 @@ test('a session file the host pushes loads in its place: what the host asks afte
   socket.hostSend({ type: 'requestSessionBundle', requestId: 's1' });
   assert.deepEqual(seen, ['color.by', 'first']);
   ends[0].resolve({ history: { id: 't-1', name: 'First' }, head: 's4', report: null });
-  await waitFor(() => loads.length === 2, 'the second file');
+  await until(() => loads.length === 2, 'the second file');
   assert.deepEqual(seen, ['color.by', 'first', 'highlight.cells', 'second']);
   // A load that fails lets the rest go on, and one the page has said is not said twice.
   ends[1].reject(markReported(Object.assign(new Error('the file is damaged'), { code: 'bundle-chunk-length' })));
-  await waitFor(() => seen.length === 6, 'the commands after it');
+  await until(() => seen.length === 6, 'the commands after it');
   assert.deepEqual(seen.slice(4), ['highlight.clear-all', 'requestSessionBundle']);
-  await waitFor(() => socket.frames.length >= 5, 'an answer to each');
+  await until(() => socket.frames.length >= 5, 'an answer to each');
   const answers = (await decodeFrames(socket.frames)).map(frame => frame.header ?? frame);
   assert.deepEqual(answers.filter(answer => ['l1', 'l2'].includes(answer.requestId)).map(answer => [answer.requestId, answer.type, answer.code ?? null]),
     [['l1', 'session_loaded', null], ['l2', 'command_error', 'bundle-chunk-length']]);
@@ -1280,7 +1272,7 @@ test('a session file a host pushes is loaded or replayed by the app\'s handler a
   socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r2', name: 'other.cellucid-session', replay: null, file }));
   const replay = { history: 'T cell analysis', branch: null, mapping: null };
   socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r3', name: 'other.cellucid-session', replay, file }));
-  await waitFor(() => socket.frames.length >= 3, 'three answers');
+  await until(() => socket.frames.length >= 3, 'three answers');
   const frames = await decodeFrames(socket.frames);
   assert.deepEqual(frames.filter(frame => frame.type === 'session_loaded'), [
     { type: 'session_loaded', requestId: 'r1', history: { id: 't-1', name: 'T cell analysis' }, head: 's9', report: null },
@@ -1337,7 +1329,7 @@ test('an action is answered with its outcome and step, or with the command error
   sendAction(socket, 'r3', 'nothing.here', {});
   sendAction(socket, 'r4', 'view.picture', {});
   sendAction(socket, 'r5', 'field.rename', {});
-  await waitFor(() => socket.frames.length >= 5, 'five answers');
+  await until(() => socket.frames.length >= 5, 'five answers');
   const frames = await decodeFrames(socket.frames);
   const results = frames.filter(frame => frame.header?.type === 'action_result');
   assert.deepEqual(results.map(frame => frame.header), [
@@ -1379,7 +1371,7 @@ test('the files an action writes go to the host that takes them, each before its
   sendAction(socket, 'r2', 'cells.export', { id: 'again' });
   take('r3');
   sendAction(socket, 'r3', 'cells.export', { id: 'r3', name: '../up.csv' });
-  await waitFor(() => socket.frames.length >= 5, 'three answers, a file and a refusal');
+  await until(() => socket.frames.length >= 5, 'three answers, a file and a refusal');
   assert.deepEqual(taken, { r1: false, r2: true, again: false, r3: true });
   const frames = await decodeFrames(socket.frames);
   assert.deepEqual(frames.filter(frame => frame.header?.requestId === 'r2').map(({ header }) => header), [
@@ -1414,7 +1406,7 @@ test('a command done after its host went away is told as done, never as refused;
     await nextTask();
     socket.hostClose(4409, 'opened elsewhere');
     held.resolve();
-    await waitFor(() => raised.length > 0, 'a notice');
+    await until(() => raised.length > 0, 'a notice');
     await nextTask();
     assert.equal(raised.length, 1);
     assert.deepEqual((await decodeFrames(socket.frames)).filter(frame => frame.type === 'command_error'), []);
@@ -1452,7 +1444,7 @@ test('a change that made no step is answered with why (unrecorded), one of the c
   const ids = [...answers.keys()];
   source.onAction(async ({ params }) => answers.get(params.id));
   for (const id of ids) sendAction(socket, id, 'color.by', { id });
-  await waitFor(() => socket.frames.length >= ids.length, 'every answer');
+  await until(() => socket.frames.length >= ids.length, 'every answer');
   const frames = await decodeFrames(socket.frames);
   assert.deepEqual(
     frames.filter(frame => frame.header?.type === 'action_result').map(frame => frame.header),
@@ -1497,7 +1489,7 @@ test('an agent app\'s commands through the host run through the agent handler an
   socket.hostSend({ type: 'agent_list', requestId: 'a4', connection: { id: 'has space', client: null, summariesOnly: false } });
   socket.hostSend({ type: 'agent_call', requestId: 'a5', tool: 'color_by', args: [], agent: 'Claude Code', connection });
   socket.hostSend({ type: 'agent_cancel', requestId: 'a6', extra: true });
-  await waitFor(() => socket.frames.length >= 8, 'the agent events and three command errors');
+  await until(() => socket.frames.length >= 8, 'the agent events and three command errors');
   assert.deepEqual(seen, [
     ['list', connection],
     ['call', { id: 'a2', tool: 'color_by', args: { field: { source: 'obs', key: 'leiden' } }, agent: 'Claude Code', connection }],
@@ -1542,12 +1534,12 @@ test('an agent\'s call that arrives before the dataset is open waits for it, run
     socket.hostSend({ type: 'agent_call', requestId, tool: 'dataset_summary', args: {}, agent: 'Claude Code', connection });
   }
   socket.hostSend({ type: 'agent_cancel', requestId: 'a1' });
-  await waitFor(() => socket.frames.length >= 1, 'the stopped call\'s answer');
+  await until(() => socket.frames.length >= 1, 'the stopped call\'s answer');
   assert.deepEqual(seen, [], 'no call began, and the handler heard of none');
   // The opening ended without the host's dataset on screen: the call runs all the same.
   source.setShownDatasetProvider(() => null);
   source.acceptDatasetCommands();
-  await waitFor(() => socket.frames.length >= 2, 'the other call\'s answer');
+  await until(() => socket.frames.length >= 2, 'the other call\'s answer');
   assert.deepEqual(seen, ['a2']);
   const answers = await decodeFrames(socket.frames);
   assert.deepEqual(answers.map(({ header, body }) => [header.requestId, JSON.parse(new TextDecoder().decode(body)).isError]), [['a1', true], ['a2', false]]);
@@ -1559,7 +1551,7 @@ test('a viewer without an agent handler refuses an agent command as a command er
   const { source, socket } = await connectedSource();
   acceptAll(source);
   socket.hostSend({ type: 'agent_list', requestId: 'a1', connection: { id: 'local-1', client: null, summariesOnly: false } });
-  await waitFor(() => socket.frames.length >= 1, 'the command error');
+  await until(() => socket.frames.length >= 1, 'the command error');
   const [error] = await decodeFrames(socket.frames);
   assert.equal(error.type, 'command_error');
   assert.match(error.reason, /cannot take agent calls yet/);
@@ -1694,7 +1686,7 @@ test('a session request while another dataset is shown is answered with a comman
   const sent = socket.frames.length;
   socket.hostSend(JSON.stringify({ type: 'requestSessionBundle', requestId: 'r-1' }));
   // Answered: the request was handled, and the app was not asked.
-  await waitFor(() => socket.frames.length > sent, 'the request answered');
+  await until(() => socket.frames.length > sent, 'the request answered');
   assert.equal(asked, 0, 'the app is not asked to capture another dataset\'s session');
   const frames = await decodeFrames(socket.frames);
   const error = frames.map(frame => frame.header ?? frame).find(frame => frame.type === 'command_error');
@@ -1714,7 +1706,7 @@ test('the page of an agent\'s server gives the session of whatever the agent ope
   source.onMessage(message => asked.push(message));
   acceptAll(source);
   socket.hostSend(JSON.stringify({ type: 'requestSessionBundle', requestId: 'r-1' }));
-  await waitFor(() => asked.length > 0, 'the app asked for the session');
+  await until(() => asked.length > 0, 'the app asked for the session');
   assert.deepEqual(asked, [{ type: 'requestSessionBundle', requestId: 'r-1' }]);
   assert.equal(source.sendSessionBundle('r-1', new Blob(['CELLUCID_SESSION/5\n'])), true);
   source.disconnect();
@@ -1852,7 +1844,7 @@ test('a dropped channel reopens at once and sends what waited, in order, with th
   await source.notifyHover(2, { x: 2, y: 2, z: 2 });
   await source.notifySelection(Uint32Array.of(4, 5), 'knn');
   await source.notifyHover(3, { x: 3, y: 3, z: 3 });
-  await waitFor(() => lastSocket() !== socket && lastSocket().frames.length === 3, 'the reopened channel');
+  await until(() => lastSocket() !== socket && lastSocket().frames.length === 3, 'the reopened channel');
   const again = lastSocket();
   assert.deepEqual(again.hello, { type: 'hello', viewerId: 'viewer-1', viewerToken: 'secret-1', schema: VIEWER_PROTOCOL_SCHEMA });
   const frames = await decodeFrames(again.frames);
@@ -1906,7 +1898,7 @@ test('a reopen that fails is told apart by one health request', async t => {
     };
     host.unreachable = true;
     socket.hostClose(1006);
-    await waitFor(() => ends.length === 1, 'the channel end');
+    await until(() => ends.length === 1, 'the channel end');
     host.unreachable = false;
     assert.equal(ends[0].kind, kind);
     assert.match(ends[0].message, message);

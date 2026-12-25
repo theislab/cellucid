@@ -89,7 +89,7 @@ export function createFigurePageWindow({ figurePage, documentRef = document }) {
         else openMenu({ anchor: addView, label: 'Add a view', items: views.map(({ view, words }) => ({ label: words, run: () => { void act('figure.panel.add', { view }); } })) });
       },
     });
-    const addText = createButton({ label: 'Add text', title: 'Write a text on the page', className: 'btn-compact', onClick: () => sheet.writeText(null) });
+    const addText = createButton({ label: 'Add text', title: 'Write a text on the page', className: 'btn-compact', onClick: () => sheet.editText(null) });
     const width = createSelect({ options: [], onChange: value => { void act('figure.page.set', { width: Number(value) }).then(done => { if (done === null) show(); }); } });
     width.setAttribute('aria-label', 'Width of the page');
     width.title = 'Width of the page, as printed: a journal\'s single, 1.5 or double column';

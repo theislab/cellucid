@@ -12,9 +12,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const fixturePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'integer-identifiers.h5ad');
 const IDS = ['1152921504606846987', '1152921504606846998', '4611686018427387937', '7', '9223372036854775852'];
@@ -28,7 +29,7 @@ test('a column of identifiers past 2^53 opens as a text column with its exact va
   });
 
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=browser-ci`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await chooseFiles(page.locator('#user-data-file-input'), fixturePath);
@@ -60,7 +61,13 @@ test('a column of identifiers past 2^53 opens as a text column with its exact va
 
   // A 64-bit column within 2^53 stays numbers.
   await page.locator('#continuous-field').selectOption({ label: 'n_counts' });
+  // Its first load would move it.
+  await whenActionsDone(page);
   await expect(page.locator('#continuous-field option:checked')).toHaveText('n_counts');
+  expect(await page.evaluate(() => {
+    const field = window._cellucidState.getActiveField();
+    return [field.key, field.kind, field.loaded];
+  })).toEqual(['n_counts', 'continuous', true]);
   expect(await optionsOf('categorical-field')).not.toContain('n_counts');
 
   expect(browserErrors).toEqual([]);

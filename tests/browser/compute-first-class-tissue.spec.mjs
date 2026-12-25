@@ -49,7 +49,7 @@ async function tissueRow(page) {
   };
 }
 
-test('the Tissue row finds the sections, joins the cells within each, and says who lies beside whom, how far that reaches and whether it differs between two conditions', async ({ page }, testInfo) => {
+test('the Tissue row finds the sections, joins the cells within each, and says who lies beside whom', async ({ page }, testInfo) => {
   const { header, region, tissue, run, chosen } = await tissueRow(page);
   await tissue.getByRole('combobox', { name: 'Method' }).selectOption('tissue-neighbors');
   await expect(chosen('Section')).toHaveText(/section/);
@@ -88,11 +88,11 @@ test('the Tissue row finds the sections, joins the cells within each, and says w
   await expect(enriched.locator('.compute-result-details')).toContainText('Strongest: ');
   await expect(enriched.locator('.compute-diagnostic .js-plotly-plot .main-svg').first()).toBeVisible();
   await look(page, testInfo, 'enrichment-computed', 'computed', { at: '.compute-result-details' });
-  await enriched.getByRole('button', { name: /^uns\/cell_type_nhood_enrichment_2/ }).click();
+});
 
-  // How far that reaches: a curve a type, in the color its cells have.
+test('how far a cell type reaches is a curve a type, in the color its cells have', async ({ page }, testInfo) => {
+  const { header, region, tissue, run, chosen } = await tissueRow(page);
   await act(page, 'color.category', { field: field('cell_type'), category: 'T cell', color: '#0a7d3c' });
-  await header('tissue').click();
   await tissue.getByRole('combobox', { name: 'Method' }).selectOption('co-occurrence');
   await expect(chosen('Cell types')).toHaveText(/cell_type/);
   await expect(tissue.getByLabel('Up to', { exact: true })).toHaveValue('');
@@ -119,10 +119,11 @@ test('the Tissue row finds the sections, joins the cells within each, and says w
   await look(page, testInfo, 'curves-expanded', 'computed', { with: '.analysis-modal' });
   await page.keyboard.press('Escape');
   await expect(page.locator('.analysis-modal')).toBeHidden();
-  await near.getByRole('button', { name: /^uns\/cell_type_co_occurrence_2/ }).click();
+});
 
-  // Whether that differs between the conditions: the samples are the person's word, and one type is read sample by sample.
-  await header('tissue').click();
+test('whether who lies beside whom differs between two conditions is tested over the samples the person names', async ({ page }, testInfo) => {
+  const { header, region, tissue, run } = await tissueRow(page);
+  // The samples are the person's word, and one type is read sample by sample.
   await tissue.getByRole('combobox', { name: 'Method' }).selectOption('neighborhood-change');
   await choose(tissue, 'Condition', 'condition');
   await expect(tissue.getByRole('combobox', { name: 'Reference', exact: true })).toHaveValue('control');
@@ -145,12 +146,11 @@ test('the Tissue row finds the sections, joins the cells within each, and says w
   // A box a condition of each of the four neighbors.
   await expect(tested.locator('.js-plotly-plot .boxlayer .trace.boxes')).toHaveCount(2 * 4);
   await look(page, testInfo, 'change-of-one-type', 'computed', { at: '.compute-result-details' });
-  await changes.getByRole('button', { name: /^uns\/cell_type_nhood_change_2/ }).click();
 });
 
-test('the Tissue row says which genes follow the tissue and which niches it has, and what to do where it cannot', async ({ page }, testInfo) => {
-  const { header, region, tissue, status, run, chosen } = await tissueRow(page);
-  // Which genes follow the tissue, over the neighbors the file holds: the view colored by the first, then by another of the table.
+test('the genes that follow the tissue color the view: the first once scored, then another of the table', async ({ page }, testInfo) => {
+  // Over the neighbors the file holds.
+  const { header, region, tissue, run } = await tissueRow(page);
   await tissue.getByRole('combobox', { name: 'Method' }).selectOption('spatial-genes');
   await expect(run).toBeEnabled();
   await expect(tissue.getByRole('switch', { name: 'Show when done' })).toHaveAttribute('aria-checked', 'true');
@@ -176,10 +176,10 @@ test('the Tissue row says which genes follow the tissue and which niches it has,
   await expect.poll(coloredBy).toBe(genes.names[2]);
   await page.keyboard.press('Escape');
   await expect(expanded).toBeHidden();
-  await scored.getByRole('button', { name: /^var\/moranI_2/ }).click();
+});
 
-  // The niches: the view colored by them, what each is made of, and the name one is given.
-  await header('tissue').click();
+test('the niches color the view, and say what each is made of under the name it is given', async ({ page }, testInfo) => {
+  const { header, region, tissue, run, chosen } = await tissueRow(page);
   await tissue.getByRole('combobox', { name: 'Method' }).selectOption('niches');
   await expect(chosen('Cell types')).toHaveText(/cell_type/);
   await tissue.getByLabel('Niches', { exact: true }).fill('5');
@@ -204,11 +204,11 @@ test('the Tissue row says which genes follow the tissue and which niches it has,
   await made.getByRole('combobox', { name: 'Colors' }).selectOption('fold');
   await expect(made.locator('.js-plotly-plot .main-svg').first()).toBeVisible();
   await look(page, testInfo, 'niches-against-all', 'computed', { at: '.compute-result-details' });
-  await niches.getByRole('button', { name: /^obs\/niche_2/ }).click();
+});
 
-  // The scale said, a distance is in micrometers.
+test('with the scale of the tissue said a distance is in micrometers; one too short is refused, and without a tissue the row asks for one', async ({ page }, testInfo) => {
+  const { tissue, status, run } = await tissueRow(page);
   await act(page, 'view.tissue.set', { key: 'spatial', micrometers: 0.5 });
-  await header('tissue').click();
   await tissue.getByRole('combobox', { name: 'Method' }).selectOption('tissue-neighbors');
   await tissue.getByRole('combobox', { name: 'Neighbors are' }).selectOption('radius');
   const distance = tissue.getByLabel('Distance', { exact: true });

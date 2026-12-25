@@ -35,7 +35,7 @@ import {
 import { encodedAppUrl } from './helpers/origins.mjs';
 import { CASES, WIDTH, drawInPanel } from './helpers/plot-drawings.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 /**
  * The Detailed mode panel. Addressed by `data-mode` rather than by id: the
@@ -100,7 +100,7 @@ function observeProductErrors(page) {
 
 async function openDetailedAnalysis(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // Page Analysis mounts its mode UIs once the dataset is published.
   await expect(page.locator('#dataset-name'))
     .toHaveText('Synthetic branching development — 3D');

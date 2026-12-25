@@ -12,6 +12,7 @@ import http from 'node:http';
 
 import { DEPLOYED_BROWSER_TEST_HOST } from '../../../scripts/browser-test-ports.mjs';
 import { installFaultDoors } from '../../helpers/fault-doors.mjs';
+import { listenForBrowsers } from './free-port.mjs';
 import { APP_HOST, APP_PORT } from './origins.mjs';
 
 const WORKER_BUNDLE = /^\/assets\/workers\/[^/?]+-worker\.[0-9a-f]+\.js(?:\?.*)?$/;
@@ -39,8 +40,7 @@ export async function startAppWithDoors({ doors = null } = {}) {
     asked.on('error', () => response.destroy());
     request.pipe(asked);
   });
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, APP_HOST, resolve));
-  const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+  const port = await listenForBrowsers(server, APP_HOST);
   return {
     origin: `http://${DEPLOYED_BROWSER_TEST_HOST}:${port}`,
     async putDoors(context, fault = null) {

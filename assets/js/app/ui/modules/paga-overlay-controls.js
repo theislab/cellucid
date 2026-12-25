@@ -70,6 +70,7 @@ import { categoricalStorageForCodes } from '../../../data/categorical-storage-co
 import { presentedRef } from '../../../data/anndata/element-slots.js';
 import { computeCentroidsForDimensionInSlices } from '../../registries/user-defined-fields/centroids.js';
 import { tallyByCodeInSlices } from '../../state/managers/field/summary.js';
+import { beginViewsChange } from '../../state/managers/views-change.js';
 import { PAGA_DEFAULT_STYLE, planPagaGraph } from '../../../rendering/overlays/paga/paga-plan.js';
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { ownFieldOf } from '../../compute/candidates.js';
@@ -646,11 +647,14 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
     drawing?.abort();
     const controller = new AbortController();
     drawing = controller;
+    // A figure or a picture asked for meanwhile is of the views with the graph as it is set now.
+    const end = beginViewsChange();
+    onAbort(controller.signal, end);
     const owner = generation;
     const ended = draw(controller.signal).catch(error => {
       if (controller.signal.aborted || owner !== generation || isCancellation(error)) return;
       notDrawn('The PAGA graph could not be shown', error);
-    });
+    }).finally(end);
     drawn = ended;
     return ended;
   }

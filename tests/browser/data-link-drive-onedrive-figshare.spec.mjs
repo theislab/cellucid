@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { GOOGLE_SCRIPT_HEADERS } from './helpers/google-hosts.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { answerByKey } from './helpers/dialog-keys.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_PORT } from './helpers/origins.mjs';
 import { workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { lookAt } from './helpers/walk.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 /**
  * The collapsed panels, but not the Session panel's sections: an opening that
@@ -238,7 +240,7 @@ test('a public Google Drive file opens with the key, no sign-in and no header bu
   await expect(page.locator('#dataset-cells')).toHaveText('120');
   await expect(page.locator('#data-link-connection-target')).toHaveAttribute('data-full-text', `gdrive:${DRIVE_ID}`);
   // The address names the file in Drive's form, not the sharing link pasted.
-  expect(new URL(page.url()).searchParams.get('data')).toBe(`gdrive:${DRIVE_ID}`);
+  await expect.poll(() => new URL(page.url()).searchParams.get('data')).toBe(`gdrive:${DRIVE_ID}`);
   expect(drive.requests.every(request => request.authorization === null && request.url.includes('key=test-key'))).toBe(true);
   // Google's scripts are never loaded for a public file.
   expect(await page.evaluate(() => typeof window.google)).toBe('undefined');
@@ -335,7 +337,6 @@ test.describe('what this browser keeps of a private file', () => {
     const drive = await routeDrive(page.context(), await fixtureBytes(), { isPublic: false });
     const errors = watchErrors(page, { expected404: true, itsWindows: true });
     const question = page.locator('dialog.confirm-dialog');
-    const said = page.locator('#notification-center .notification');
     const signOut = page.locator('#data-sign-in-btn');
     /** Open the private file as a visit of its own, signing in, and color its cells by a field: one step of work. */
     const visit = async () => {
@@ -376,7 +377,7 @@ test.describe('what this browser keeps of a private file', () => {
       await look('sign-out-question');
       await page.keyboard.press('Escape');
       await expect(question).toHaveCount(0);
-      await expect(said.filter({ hasText: 'Kept in this browser. Remove it any time in Session › Stored.' })).toBeVisible();
+      await whenNotified(page, /Kept in this browser\. Remove it any time in Session › Stored\./);
       await expect(page.locator('#dataset-cells')).toHaveText('120');
       await expect.poll(() => keptHere(page)).toEqual({ files: 1, states: 1, datasets: 1 });
     });
@@ -404,9 +405,8 @@ test.describe('what this browser keeps of a private file', () => {
       await page.keyboard.press('Space');
       await expect(question.locator('.confirm-dialog-list')).toContainText('Saved work goes too, and there is no way back:');
       await look('sign-out-question-saved-too');
-      await question.getByRole('button', { name: 'Remove' }).focus();
-      await page.keyboard.press('Enter');
-      await expect(said.filter({ hasText: 'Removed what this browser kept of 1 file.' })).toBeVisible();
+      await answerByKey(question.getByRole('button', { name: 'Remove' }));
+      await whenNotified(page, /Removed what this browser kept of 1 file\./);
       await expect(page.locator('#dataset-select')).toHaveValue('__none__');
       await expect.poll(() => keptHere(page)).toEqual({ files: 0, states: 0, datasets: 0 });
       await lookAt(page, testInfo, 'signed-out-and-removed', { subject: '#data-address-block', beside: '#notification-center' });
@@ -553,11 +553,12 @@ test('a sign-in that takes longer than the startup deadline: the opening waits f
 
 /**
  * Microsoft's sign-in page, token endpoint, Graph and download host for one
- * OneDrive file. The sign-in page sends its window back with a code after
- * `returnAfterMs`, from a page that sets `headers` (a Cross-Origin-Opener-
- * Policy that cuts the window off from Cellucid).
+ * OneDrive file. The sign-in page sends its window back with a code
+ * `returnAfterMs` after `signedIn` settles (the person signs in when the spec
+ * says so), from a page that sets `headers` (a Cross-Origin-Opener-Policy
+ * that cuts the window off from Cellucid).
  */
-async function routeOneDrive(context, bytes, { returnAfterMs = 0, headers = {} } = {}) {
+async function routeOneDrive(context, bytes, { signedIn = Promise.resolve(), returnAfterMs = 0, headers = {} } = {}) {
   const seen = { tokenBodies: [], downloads: [], graph: [], authorize: [] };
   await context.route('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?**', route => {
     const url = new URL(route.request().url());
@@ -567,8 +568,12 @@ async function routeOneDrive(context, bytes, { returnAfterMs = 0, headers = {} }
       status: 200,
       headers,
       contentType: 'text/html',
-      body: `<!doctype html><script>setTimeout(() => location.replace(${JSON.stringify(back)}), ${returnAfterMs});</script>`,
+      body: `<!doctype html><script>fetch('/signed-in').then(() => setTimeout(() => location.replace(${JSON.stringify(back)}), ${returnAfterMs}));</script>`,
     });
+  });
+  await context.route('https://login.microsoftonline.com/signed-in', async route => {
+    await signedIn;
+    await route.fulfill({ status: 200, contentType: 'text/plain', body: 'yes' });
   });
   await context.route('https://login.microsoftonline.com/common/oauth2/v2.0/token', route => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 200, headers: CORS });
@@ -659,7 +664,7 @@ eachWay('a OneDrive share link: Sign in with Microsoft (PKCE popup), then read f
   // Named from now on by drive and item (sessions, Share), never by the
   // share link or a token.
   await expect(page.locator('#data-link-connection-target')).toHaveAttribute('data-full-text', 'onedrive:drive1/ITEM!101');
-  expect(new URL(page.url()).searchParams.get('data')).toBe('onedrive:drive1/ITEM!101');
+  await expect.poll(() => new URL(page.url()).searchParams.get('data')).toBe('onedrive:drive1/ITEM!101');
   expect(page.url()).not.toContain('TEMPAUTH');
   expect(page.url()).not.toContain(TOKEN);
   expect(errors).toEqual([]);
@@ -672,7 +677,8 @@ eachWay('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-P
   // The sign-in page cuts its window off from the opener, and the person
   // takes a while: the browser then tells the opener its window is "closed",
   // though it is open and the person is signing in there.
-  const seen = await routeOneDrive(context, bytes, { returnAfterMs: 2500, headers: { 'Cross-Origin-Opener-Policy': 'same-origin' } });
+  const { promise: signedIn, resolve: signIn } = Promise.withResolvers();
+  const seen = await routeOneDrive(context, bytes, { signedIn, returnAfterMs: 2500, headers: { 'Cross-Origin-Opener-Policy': 'same-origin' } });
   // Every line the sign-in step shows, in order.
   await page.addInitScript(() => {
     window.__cellucidSignInLines = [];
@@ -698,7 +704,9 @@ eachWay('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-P
   await expect(page.locator('#data-sign-in-btn')).toBeEnabled();
   await expect(page.locator('#notification-center .notification-action', { hasText: 'Sign in with Microsoft' })).toHaveCount(1);
   // The window's return page reaches this page all the same.
+  signIn();
   await expect(page.locator('#dataset-cells')).toHaveText('120');
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Signed in to Microsoft');
   const lines = await page.evaluate(() => window.__cellucidSignInLines);
   // Nothing was said of the window, in any engine: only that the step was under way, then who is signed in.
   expect(lines.filter(line => /closed/i.test(line))).toEqual([]);
@@ -706,7 +714,6 @@ eachWay('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-P
   expect(seen.tokenBodies).toHaveLength(1);
   expect(seen.tokenBodies[0].code).toBe('CODE-1');
   await expect(page.locator('#data-sign-in-step')).toBeVisible();
-  await expect(page.locator('#data-sign-in-text')).toHaveText('Signed in to Microsoft');
   expect(errors).toEqual([]);
 });
 

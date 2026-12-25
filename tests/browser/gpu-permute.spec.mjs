@@ -12,7 +12,7 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
@@ -21,7 +21,7 @@ test('the GPU gather is byte-exact and restores GL state', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
 
   const proof = await page.evaluate(async () => {
     const { GpuPermuter } = await import('/assets/js/rendering/high-perf/gpu-permute.js');
@@ -219,7 +219,7 @@ test('a recolor of an ordered live store holds the new colors in draw order', as
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
   const proof = await page.evaluate(async () => {
@@ -285,7 +285,7 @@ test('a gather above one chunk is byte-exact, from page memory a chunk at a time
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
 
   const proof = await page.evaluate(async () => {
     const { GpuPermuter } = await import('/assets/js/rendering/high-perf/gpu-permute.js');

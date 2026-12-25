@@ -181,6 +181,7 @@ test('a deferred check waits for nothing, and reports a failed pass in a later f
   const result = await page.evaluate(async () => {
     const { GpuPermuter } = await import('/assets/js/rendering/high-perf/gpu-permute.js');
     const { PointStore } = await import('/assets/js/rendering/high-perf/point-store-segments.js');
+    const { hasDeferredWebGLErrorChecks } = await import('/assets/js/rendering/gl-errors.js');
     const linear = await import('/assets/js/rendering/linear-texture.js');
     const gl = document.createElement('canvas').getContext('webgl2');
     const count = 10_000;
@@ -219,13 +220,17 @@ test('a deferred check waits for nothing, and reports a failed pass in a later f
     const reported = async () => {
       while (errors.length === 0) await frames(1);
     };
+    // Until every deferred check is read: one still unread when the next pass fails is named beside it.
+    const checked = async () => {
+      while (hasDeferredWebGLErrorChecks(gl)) await frames(1);
+    };
     const write = () => permuter.writeHighlightWords(store, count, order, highlight, visible, 1, { onError });
     const expected = slot => ((count - 1 - slot) % 3 === 0 ? 0xc8ffffff : 0);
 
     reads = 0;
     write();
     const readsByCleanWrite = reads;
-    await frames(10);
+    await checked();
     const cleanErrors = errors.splice(0);
     const words = store.read(new Uint32Array(count));
     const cleanExact = words.every((word, slot) => word === expected(slot));
@@ -262,7 +267,7 @@ test('a deferred check waits for nothing, and reports a failed pass in a later f
     }
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, null);
     const claimed = errors.splice(0);
-    await frames(10);
+    await checked();
     return {
       readsByCleanWrite, cleanErrors, cleanExact,
       readsByFailedWrite, errorsRightAfter, deferred,

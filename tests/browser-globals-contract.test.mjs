@@ -24,6 +24,8 @@ import { fileURLToPath } from 'node:url';
 
 import { transformSync } from 'esbuild';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Globals Node defines and browsers do not. */
@@ -86,7 +88,7 @@ test('no browser module references a Node-only global', () => {
   const files = scripts(path.join(ROOT, 'assets', 'js'));
   assert.ok(files.length > 100, 'the application sources are found');
   const found = files.flatMap(file => nodeGlobals(readFileSync(file, 'utf8'), file)
-    .map(where => `${path.relative(ROOT, file)} ${where}`));
+    .map(where => `${relativePath(ROOT, file)} ${where}`));
   assert.deepEqual(found, [], 'browser modules reference Node-only globals (a ReferenceError in every browser)');
 });
 
@@ -97,6 +99,6 @@ test('no application source reads ariaLabelledByElements', () => {
   const sources = [path.join(ROOT, 'index.html'), ...scripts(path.join(ROOT, 'assets', 'js'))];
   const readers = sources
     .filter(source => readFileSync(source, 'utf8').includes('ariaLabelledByElements'))
-    .map(source => path.relative(ROOT, source));
+    .map(source => relativePath(ROOT, source));
   assert.deepEqual(readers, []);
 });

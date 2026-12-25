@@ -21,7 +21,7 @@ import {
 import { getProviderRegistry } from '../../../data/sources/registry.js';
 import { probeRemoteServer, validateRemoteServerUrl } from '../../../data/remote-source.js';
 import {
-  cellucidFileOfName, filePickerAccept, folderFormatOfPaths, folderMarkersOf, inputFormat, openableNamesText, stepBeforeOpening,
+  cellucidFileOfName, folderFormatOfPaths, folderMarkersOf, inputFormat, openableNamesText, stepBeforeOpening,
 } from '../../../data/input-formats.js';
 import { importLibraryFile } from './my-datasets/index.js';
 import { openSessionFile } from './session-controls.js';
@@ -35,7 +35,7 @@ import { isChangeStop, unaskedStopFailure } from '../../dataset-reload-outcome.j
 import { analytics } from '../../optional-analytics.js';
 import { debug } from '../../../utils/debug.js';
 import { initDatasetDrop, localFileLayout } from './dataset-drop.js';
-import { createLocalPicks } from './local-picks.js';
+import { localPicksOf } from './local-picks.js';
 import { readFolderHandle } from '../../../data/local-folder.js';
 import {
   keepLocalFile,
@@ -53,6 +53,7 @@ import { awaitWithSignal, isCancellation, cancelled, onAbort } from '../../../ut
 import { noteSeenAddress } from './seen-addresses.js';
 import { LINK_IS_A_SESSION } from '../../../data/link-source.js';
 import { lowerFirst } from '../../../utils/text-case.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 const CONNECTION_OPTION_KEYS = Object.freeze([
   'clearDataset',
@@ -1126,8 +1127,6 @@ export function initDatasetConnections(options) {
       userDataFileInput,
       userDataFolderInput
     } = openMenu;
-    // File… offers every single-file format the registry names, and Cellucid's own files.
-    userDataFileInput.accept = filePickerAccept();
     /**
      * A pick refused before it could open: said as an opening's failure is,
      * and withdrawn as one is when the next opening begins.
@@ -1173,18 +1172,13 @@ export function initDatasetConnections(options) {
       }
       return loadLocalUserSelection({ label: name, readFiles: async () => files, handle }, LOCAL_LOADERS[layout]);
     };
-    const { pick } = createLocalPicks({
-      fileInput: userDataFileInput,
-      folderInput: userDataFolderInput,
-      view,
-      signal: lifecycleController.signal,
-      onPick: chosen => void launchOperation(() => openPick(chosen), 'File selection failed')
-    });
+    const { pick, hear } = localPicksOf({ fileInput: userDataFileInput, folderInput: userDataFolderInput, view });
+    hear(chosen => void launchOperation(() => openPick(chosen), 'File selection failed'), lifecycleController.signal);
     localPicks = { pick, open: openPick };
     initOpenDataMenu({
       button: userDataOpenBtn,
       menu: userDataOpenMenu,
-      items: [userDataFileItem, userDataFolderItem],
+      items: () => [userDataFileItem, userDataFolderItem],
       onChoose: item => {
         if (destroyed) return;
         const kind = item === userDataFolderItem ? 'folder' : 'file';
@@ -1369,7 +1363,7 @@ export function initDatasetConnections(options) {
       connectionTarget.textContent = shortAddress(target);
       connectionTarget.dataset.fullText = target;
       disconnectButton.setAttribute('aria-description', target);
-      disconnectButton.textContent = connected && linksOneFile(source) ? 'Forget' : 'Disconnect';
+      writeText(disconnectButton, connected && linksOneFile(source) ? 'Forget' : 'Disconnect');
     }
 
     dataSourceManager.onDatasetChange(showConnection);
@@ -2298,7 +2292,7 @@ export function initDatasetConnections(options) {
     routeTypedAddress,
     keptLocalFile: keptLocalFileOf,
     reopenLocalFile,
-    /** @see createLocalPicks: call it inside the click. A page without the Open… controls picks nothing. */
+    /** @see localPicksOf: call it inside the click. A page without the Open… controls picks nothing. */
     pickLocal: kind => localPicks?.pick(kind) ?? Promise.resolve(null),
     openLocalPick: pick => (localPicks === null ? Promise.resolve(false)
       : launchOperation(() => localPicks.open(pick), 'Opening what was picked failed'))

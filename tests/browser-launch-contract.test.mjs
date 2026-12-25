@@ -5,12 +5,19 @@
  * asked for one (`--software-gl`). A launch on SwiftShader would make the app
  * timings measure the CPU rasterizer (frames of millions of points, and the
  * main thread held by synchronous GL calls), not the app.
+ *
+ * And every browser of the specs names the system whose keys the run presses
+ * (`tests/browser/helpers/mac-webkit.mjs` `onItsSystem`).
  */
+// The config it reads names its run in the environment.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { devices } from '@playwright/test';
 
 import {
   browserGl,
@@ -18,6 +25,8 @@ import {
   requireHardwareRenderer,
   softwareGlRequested,
 } from '../scripts/lib/browser-launch.mjs';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+import { onItsSystem } from './browser/helpers/mac-webkit.mjs';
 
 const SCRIPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -77,9 +86,9 @@ test('every script that launches a browser launches it through browser-launch.mj
   walk(SCRIPTS);
   const launchers = [];
   for (const file of files) {
-    const relative = path.relative(SCRIPTS, file);
+    const relative = relativePath(SCRIPTS, file);
     const source = readFileSync(file, 'utf8');
-    if (relative === path.join('lib', 'browser-launch.mjs')) continue;
+    if (relative === 'lib/browser-launch.mjs') continue;
     assert.doesNotMatch(source, /--enable-unsafe-swiftshader|--use-angle=|--enable-gpu\b/, `${relative} sets GPU switches of its own`);
     const calls = [...source.matchAll(/\.(launch|launchServer|launchPersistentContext)\(([^)]*)/g)];
     if (calls.length === 0) continue;
@@ -89,7 +98,21 @@ test('every script that launches a browser launches it through browser-launch.mj
       assert.match(argument + source.slice(source.indexOf(call), source.indexOf(call) + 200), /browserLaunchOptions\(/, `${relative}: ${call.trim()} launches without browserLaunchOptions`);
     }
   }
-  for (const expected of ['render-scenarios.mjs', 'benchmark-analysis.mjs', 'benchmark-real-links.mjs', path.join('efficiency-floor', 'app-run.mjs'), path.join('efficiency-floor', 'scale-app.mjs'), path.join('efficiency-floor', 'scale-browser.mjs')]) {
+  for (const expected of ['render-scenarios.mjs', 'benchmark-analysis.mjs', 'benchmark-real-links.mjs', 'efficiency-floor/app-run.mjs', 'efficiency-floor/scale-app.mjs', 'efficiency-floor/scale-browser.mjs']) {
     assert.ok(launchers.includes(expected), `${expected} is among the scripts checked`);
   }
+});
+
+test('a browser names a Mac where the run presses a Mac\'s keys, and Chromium and Firefox nowhere else', async () => {
+  // Chromium tells the page of the system its user agent names, and the page hears that system's shortcut.
+  const namesAMac = ({ userAgent }) => /\(Macintosh; Intel Mac OS X [\d._]+[;)]/.test(userAgent);
+  for (const [device, engine] of [['Desktop Chrome', 'chromium'], ['Desktop Firefox', 'firefox']]) {
+    for (const system of ['darwin', 'linux', 'win32']) {
+      assert.equal(namesAMac(onItsSystem(devices[device], engine, system)), system === 'darwin', `${device} on ${system}`);
+    }
+  }
+  // The config's browsers do, on this system; Safari names a Mac everywhere, for it runs on nothing else.
+  const { projects } = (await import('../playwright.config.mjs')).default;
+  const mac = process.platform === 'darwin';
+  assert.deepEqual(Object.fromEntries(projects.map(({ name, use }) => [name, namesAMac(use)])), { chromium: mac, firefox: mac, webkit: true });
 });

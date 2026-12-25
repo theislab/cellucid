@@ -48,6 +48,7 @@ import {
   describeShaderQualities,
   isShaderQuality,
 } from '../../../rendering/shader-quality.js';
+import { beginViewsChange } from '../../state/managers/views-change.js';
 import { requireInkMix } from '../../../rendering/ink/ink-coloring.js';
 import {
   smokeAbsorptionScale,
@@ -90,6 +91,7 @@ import { ContractError, failureDetails, joinFailure, sayFailure } from '../../..
 import { webStorage } from '../../../utils/web-storage.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import { debounce } from '../../../utils/debounce.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 /** Why Force LOD level is off while level of detail is. */
 const FORCED_LOD_UNAVAILABLE = 'Turn Level of detail (LOD) on to force a level.';
@@ -556,27 +558,44 @@ export function initRenderControls(options) {
   let committedSmokeRebuildQueued = false;
   let smokePaintFrame = null;
   let smokeBuildFrame = null;
+  // Until then the cloud on screen is of the cells before: a change of the
+  // views (`state/managers/views-change.js`), which a figure or a picture of
+  // the screen makes at once instead of waiting for those frames.
+  let endPutOffSmoke = null;
+
+  function putOffSmoke() {
+    smokeDirty = true;
+    if (renderModeSelect.value === 'smoke') endPutOffSmoke ??= beginViewsChange(rebuildDirtySmokeIfActive);
+  }
+
+  function settlePutOffSmoke() {
+    endPutOffSmoke?.();
+    endPutOffSmoke = null;
+  }
 
   function rebuildDirtySmokeIfActive() {
     if (destroyed) return;
-    if (renderModeSelect.value !== 'smoke' || !smokeDirty) return;
     try {
+      if (renderModeSelect.value !== 'smoke' || !smokeDirty) return;
       rebuildSmokeDensity(smokeGridSize);
       markSmokeClean();
+      followSmokePreparation();
     } catch (error) {
       settleSmokeBuildFailure(error);
+    } finally {
+      settlePutOffSmoke();
     }
   }
 
   function scheduleSliderSmokeRebuild() {
     if (destroyed) return;
-    smokeDirty = true;
+    putOffSmoke();
     rebuildSmokeOnceSettled();
   }
 
   function markSmokeDirty() {
     if (destroyed) return;
-    smokeDirty = true;
+    putOffSmoke();
     if (renderModeSelect.value !== 'smoke' || committedSmokeRebuildQueued) return;
     rebuildSmokeOnceSettled.cancel();
     committedSmokeRebuildQueued = true;
@@ -600,6 +619,7 @@ export function initRenderControls(options) {
     smokeDirty = false;
     smokeBuiltOnce = true;
     rebuildSmokeOnceSettled.cancel();
+    settlePutOffSmoke();
   }
 
   function sliderToPointSize(sliderValue) {
@@ -756,6 +776,7 @@ export function initRenderControls(options) {
     // drawing buffer in both modes.
     pointsPerformanceControls.hidden = mode === 'smoke';
     currentRenderMode = mode;
+    if (mode !== 'smoke') settlePutOffSmoke();
     followSmokePreparation();
   }
 
@@ -765,8 +786,22 @@ export function initRenderControls(options) {
   // (`getSmokeNoisePreparation`: a count the generation keeps, so reading it
   // costs the generation nothing). It goes with the first smoke frame, or
   // when the mode leaves smoke.
+  //
+  // Until the noise is made the views do not show the smoke chosen: a change
+  // of them, which a figure and a picture of the screen wait for. It ends as
+  // the noise is made, fails or is given up, which needs no frame drawn.
   let smokePreparationFrame = null;
+  let awaitedSmokeNoise = null;
   function followSmokePreparation() {
+    const made = currentRenderMode === 'smoke' && !destroyed ? viewer.prepareSmokeNoise() : null;
+    if (made !== null && made !== awaitedSmokeNoise) {
+      awaitedSmokeNoise = made;
+      void made.then(beginViewsChange());
+    }
+    saySmokePreparation();
+  }
+  // Between frames it only reads, which it may with the graphics away too.
+  function saySmokePreparation() {
     const preparation = currentRenderMode === 'smoke' && !destroyed ? viewer.getSmokeNoisePreparation() : null;
     if (preparation === null) {
       renderModeStatus.hidden = true;
@@ -780,12 +815,12 @@ export function initRenderControls(options) {
     const line = preparation < 1
       ? `Preparing the smoke… ${formatPercent(Math.floor(preparation * 100))}`
       : 'Drawing the smoke…';
-    if (renderModeStatus.textContent !== line) renderModeStatus.textContent = line;
+    writeText(renderModeStatus, line);
     renderModeStatus.hidden = false;
     if (smokePreparationFrame === null && typeof globalThis.requestAnimationFrame === 'function') {
       smokePreparationFrame = globalThis.requestAnimationFrame(() => {
         smokePreparationFrame = null;
-        followSmokePreparation();
+        saySmokePreparation();
       });
     }
   }
@@ -1057,13 +1092,17 @@ export function initRenderControls(options) {
     if (theme !== 'light' && theme !== 'dark') throw new ContractError('page-theme-missing', 'The page shows no theme (light or dark).');
     return theme;
   }
-  let currentBackground = initialBackground;
   // The bootstrap showed the kept pick, else the theme's own
   // (`ui/core/theme-init.js`): the preference is that pick, else none.
   let backgroundPreference = keptBackground() ?? BACKGROUND_FOLLOWS_THEME;
+  // The theme can have changed since, before the page listens for it below
+  // (the Theme menu answers from the start; the computer's changes when it does).
+  let currentBackground = backgroundPreference === BACKGROUND_FOLLOWS_THEME
+    ? backgroundForTheme(initialBackground, shownTheme()) : initialBackground;
   backgroundSelect.dataset.sessionPreference = backgroundPreference;
-  backgroundSelect.value = initialBackground;
-  viewer.setBackground(initialBackground);
+  backgroundSelect.value = currentBackground;
+  document.documentElement.dataset.viewerBackground = currentBackground;
+  viewer.setBackground(currentBackground);
 
   /** Show `next` in the viewer, the menu and the page's colors. */
   function showBackground(next) {
@@ -1973,8 +2012,6 @@ export function initRenderControls(options) {
 
   return {
     markSmokeDirty,
-    /** Build the cloud on screen again now when what it is made of changed, not in the frame after the next. */
-    settleSmoke: rebuildDirtySmokeIfActive,
     settleSmokeRenderFailure,
     settleInkRenderFailure,
     sayBackdropLookFailure,
@@ -2032,6 +2069,7 @@ export function initRenderControls(options) {
       smokeDirty = false;
       committedSmokeRebuildQueued = false;
       rebuildSmokeOnceSettled.cancel();
+      settlePutOffSmoke();
       if (smokePaintFrame !== null) {
         if (typeof globalThis.cancelAnimationFrame === 'function') {
           globalThis.cancelAnimationFrame(smokePaintFrame);

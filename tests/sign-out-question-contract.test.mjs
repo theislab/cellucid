@@ -16,6 +16,8 @@
  * - Asked the moment a file is open, it knows how that file was opened: it
  *   waits for the record of its link. What its provider answers only after
  *   the sign-out is not kept, and not asked about.
+ * - A storage that gives no answer is said, before the question and while it
+ *   removes: a sign-out never ends without a word, nor stays at work.
  *
  * How the dialog looks, and is answered in a page that signs in, reads,
  * keeps and closes: `tests/browser/data-link-drive-onedrive-figshare.spec.mjs`.
@@ -27,6 +29,7 @@ import test from 'node:test';
 import { genesApart, zipped } from './helpers/genes-apart.mjs';
 import { HEADER, recordsHistory } from './helpers/history-records.mjs';
 import { until } from './helpers/until.mjs';
+import { onVirtualTime } from './helpers/virtual-time.mjs';
 import { assertNewNotificationOptions } from '../assets/js/app/notification-center.js';
 import { createSignOutQuestion } from '../assets/js/app/sign-out-question.js';
 import { collectKept } from '../assets/js/data/kept/room.js';
@@ -63,6 +66,10 @@ function person(t) {
     shown: { name: 'Mine', unkept: null },
     closes: true,
     savedFirst: 0,
+    /** Called as the question is answered. */
+    onAnswer() {},
+    /** What a removal that failed said; without it, one that fails is a failure of the test. @type {string[]|null} */
+    failures: null,
     asPublic(yes) { isPublic = yes; },
     /** The sign-in itself, which the page ends before it asks (`signOut`). */
     withSignIn(yes) { signedIn = yes; },
@@ -111,17 +118,18 @@ function person(t) {
           loading: () => 'job',
           dismiss() {},
           show: says,
-          fail: (_job, message) => assert.fail(message),
+          fail: (_job, message) => { page.failures === null ? assert.fail(message) : page.failures.push(message); },
         },
         ask: dialog => {
           asked = { ...dialog, ...dialog.describe(dialog.option?.checked ?? false) };
+          page.onAnswer();
           if (answer === 'remove') dialog.onConfirm(null, ticked);
           else if (answer === 'save') dialog.onAlternative(false);
           else dialog.onCancel();
         },
       });
       await question(accounts);
-      return asked === null ? null : { ...asked, cards };
+      return asked === null && cards.length === 0 ? null : { ...asked, cards };
     },
   };
   t.after(async () => {
@@ -185,6 +193,27 @@ test('Remove takes everything kept of these files and their entries in My datase
   assert.deepEqual(await listedIds(), [other, web].sort());
   assert.deepEqual((await listSavedStates()).map(entry => entry.id), [state], 'saved states stay unless asked for');
   assert.equal(await page.signOut('remove'), null, 'nothing kept of them: no question');
+});
+
+test('a storage that gives no answer is said, before the question and while it removes; nothing is said to be gone', async t => {
+  const page = person(t);
+  const mine = await page.visit('drive:mine.zarr.zip');
+  const { indexedDB } = page.site.disk.environment;
+  await onVirtualTime(async () => {
+    const answers = indexedDB.silence('requests');
+    const said = await page.signOut('remove');
+    answers();
+    assert.equal(said.title, undefined, 'nothing is asked of what is not known');
+    assert.match(said.cards.join(), /Google files could not be read: .*no answer/);
+    let answer = () => {};
+    page.onAnswer = () => { answer = indexedDB.silence('requests'); };
+    page.failures = [];
+    const asked = await page.signOut('remove');
+    answer();
+    assert.deepEqual(asked.cards, []);
+    assert.match(page.failures.join(), /^Not everything could be removed: .*no answer/);
+  });
+  assert.deepEqual([await keptNames(), await listedIds()], [['mine.zarr.zip'], [mine]]);
 });
 
 test('a file read as anyone may since is not the account\'s any more, and one read with the sign-in again is', async t => {

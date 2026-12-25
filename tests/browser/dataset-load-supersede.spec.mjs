@@ -56,7 +56,7 @@ import {
   startUrl,
 } from './helpers/dataset-loading.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { dismissWelcome, publishSite, visitSite } from './helpers/welcome.mjs';
+import { expectStarted, publishSite, visitSite } from './helpers/start.mjs';
 import { TEST_COMMIT, answerLastCommit } from './helpers/github-api.mjs';
 
 /* ------------------------------------------------------------------ *
@@ -83,7 +83,6 @@ test('a file opens while the samples\' host has not answered; once it has, they 
   await publishSite(page);
   const held = await holdRequests(page, /\/fixtures\/catalog\/datasets\.json/);
   await visitSite(page);
-  await dismissWelcome(page);
   await expect.poll(() => held.started).toBeGreaterThan(0);
   await chooseFiles(page.locator('#user-data-file-input'), H5AD_PATH);
   await expect(page.locator('#dataset-name')).toHaveText(H5AD.name);

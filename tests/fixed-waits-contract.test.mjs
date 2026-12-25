@@ -45,11 +45,22 @@
  * a page's own tasks, whose number says that they go on for ever, are listed
  * (`RUNS_TASKS`).
  *
+ * No contract test has a time limit of its own (`findTestLimits`,
+ * `tests/helpers/test-limits.mjs`): one of five seconds, meant for a promise
+ * nobody settles, fails a test whose machine stood still for five. Such a
+ * promise is found without it: the runner stops a file that finishes no test
+ * and names the last one it finished (`scripts/test-stall.mjs`).
+ *
+ * A test that shows that nothing holds a thing asks the collector until it
+ * is gone (`helpers/collect-garbage.mjs` `letGo`): V8's own work holds things
+ * for a while.
+ *
  * A core contract file (`scripts/test-suites.mjs`) waits on no real timer
  * at all: none of its waits may be listed.
  *
  * A wait the scan does not count: a timer of no delay (a turn of the event
- * loop, an ordering step) and a timer that rejects (a deadline that fails).
+ * loop, an ordering step) and, outside the contract tests, a timer that rejects
+ * (a deadline that fails).
  * `npm run test:browser:repeat` runs specs many times in every engine to
  * show a race before CI does (`scripts/run-browser-specs-repeat.mjs`).
  */
@@ -60,8 +71,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { coreTestFiles } from '../scripts/test-suites.mjs';
 import { findCountedWaits, findFixedWaits } from './helpers/fixed-waits.mjs';
+import { findTestLimits } from './helpers/test-limits.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const TESTS = path.join(REPOSITORY_ROOT, 'tests');
@@ -94,34 +107,6 @@ const ALLOWED_FIXED_WAITS = Object.freeze([
     count: 1,
     kind: 'time',
     reason: 'The unattached page\'s `sleep` is the 50 ms interval of `until`, which throws at its deadline, and the quiet window over which no draw call may be made (as `sceneQuietness` counts them).',
-  },
-  {
-    file: 'tests/browser/backdrop-looks.spec.mjs',
-    source: 'await new Promise(resolve => setTimeout(resolve, 1000));',
-    count: 1,
-    kind: 'time',
-    reason: 'Counts look passes over one second to prove ambient motion is paced to at most 30 Hz.',
-  },
-  {
-    file: 'tests/browser/camera-path-transport-bar.spec.mjs',
-    source: 'await page.waitForTimeout(renewAfterMs);',
-    count: 1,
-    kind: 'time',
-    reason: 'The transport bar\'s auto-hide countdown is the subject: activity part-way through it must renew it.',
-  },
-  {
-    file: 'tests/browser/camera-path-transport-bar.spec.mjs',
-    source: 'await page.waitForTimeout(STRADDLE_MARGIN_MS * 3);',
-    count: 1,
-    kind: 'time',
-    reason: 'Past the point where the unrenewed countdown would have hidden the bar.',
-  },
-  {
-    file: 'tests/browser/camera-path-transport-bar.spec.mjs',
-    source: 'await page.waitForTimeout(TRANSPORT_BAR_HIDE_DELAY_MS + STRADDLE_MARGIN_MS);',
-    count: 1,
-    kind: 'time',
-    reason: 'Past the renewed countdown, after which the bar must hide.',
   },
   {
     file: 'tests/browser/cell-info.spec.mjs',
@@ -192,6 +177,13 @@ const ALLOWED_FIXED_WAITS = Object.freeze([
     count: 1,
     kind: 'time',
     reason: '`countDrawsDuring` counts draw calls over an observation window; `sceneQuietness` uses it only once the frame loop reports itself settled.',
+  },
+  {
+    file: 'tests/browser/helpers/stood-still.mjs',
+    source: 'const aMoment = () => new Promise(resolve => { setTimeout(resolve, BETWEEN_LOOKS_MS); });',
+    count: 1,
+    kind: 'time',
+    reason: 'What each process of the browser used of a processor between two looks a second apart is what is said.',
   },
   {
     file: 'tests/browser/helpers/unattached-webkit.mjs',
@@ -343,7 +335,7 @@ function fixedWaitGroups() {
 async function scanFixedWaits() {
   const groups = new Map();
   for (const location of await testFiles()) {
-    const file = path.relative(REPOSITORY_ROOT, location).split(path.sep).join('/');
+    const file = relativePath(REPOSITORY_ROOT, location);
     for (const wait of findFixedWaits(await readFile(location, 'utf8'))) {
       const key = `${file}\n${wait.source}`;
       const group = groups.get(key) ?? { file, source: wait.source, lines: [] };
@@ -380,7 +372,7 @@ test('every fixed wait in a test is listed with its reason or its pending fix', 
 test('a core contract file waits on no real timer', async () => {
   const waiting = [];
   for (const location of coreTestFiles()) {
-    const file = path.relative(REPOSITORY_ROOT, location).split(path.sep).join('/');
+    const file = relativePath(REPOSITORY_ROOT, location);
     for (const wait of findFixedWaits(await readFile(location, 'utf8'))) waiting.push(`${file}:${wait.line}: ${wait.source}`);
   }
   assert.deepEqual(waiting, [], 'The core tier holds no file that waits on a real timer (`scripts/test-suites.mjs`): wait for the event, or run the time on a virtual clock.');
@@ -393,7 +385,7 @@ test('no test gives up on a condition after a number of turns of the event loop'
   const counted = [];
   const running = new Set();
   for (const location of await testFiles()) {
-    const file = path.relative(REPOSITORY_ROOT, location).split(path.sep).join('/');
+    const file = relativePath(REPOSITORY_ROOT, location);
     for (const wait of findCountedWaits(await readFile(location, 'utf8'))) {
       if (RUNS_TASKS.includes(file)) running.add(file);
       else counted.push(`${file}:${wait.line}: ${wait.source}`);
@@ -401,6 +393,26 @@ test('no test gives up on a condition after a number of turns of the event loop'
   }
   assert.deepEqual(counted, [], 'How many turns pass while a thread hashes or reads depends on the machine: wait with `until`.');
   assert.deepEqual([...running], RUNS_TASKS, 'every listed file still runs a page\'s tasks');
+});
+
+test('no contract test has a time limit of its own', async () => {
+  const limited = [];
+  for (const location of await testFiles()) {
+    if (path.dirname(location) !== TESTS) continue;
+    const source = await readFile(location, 'utf8');
+    if (!/\btimeout\b|setTimeout/.test(source)) continue;
+    for (const [line, text] of findTestLimits(source)) limited.push(`${relativePath(REPOSITORY_ROOT, location)}:${line}: ${text}`);
+  }
+  assert.deepEqual(limited, [], 'Leave the time to the runner: it stops a file that finishes no test.');
+});
+
+test('a test asks the collector through the one helper, which asks until a thing is gone', async () => {
+  const own = [];
+  for (const location of await testFiles()) {
+    const file = relativePath(REPOSITORY_ROOT, location);
+    if (/setFlagsFromString\([^)]*expose[-_]gc/.test(await readFile(location, 'utf8'))) own.push(file);
+  }
+  assert.deepEqual(own, ['tests/helpers/collect-garbage.mjs'], 'One look after one collection fails now and then: a compile of V8\'s beside the thread holds what it saw. Ask with `letGo` (`helpers/collect-garbage.mjs`).');
 });
 
 test('every listed fixed wait is still in its file, as many times as listed', async () => {
@@ -472,7 +484,29 @@ test('the scan finds a condition asked a number of turns, and not turns that ask
   assert.deepEqual(found('for (let i = 0; i < 1_000; i++) {\n  if (done()) break;\n  await new Promise(resolve => setTimeout(resolve, 0));\n}'), [1]);
   assert.deepEqual(found(`for (let i = 0; i < 20 && !done(); i++) ${turn}`), [1]);
   assert.deepEqual(found(`for (let i = 0; !done(); i++) {\n  assert.ok(i < 1000, 'done');\n  ${turn}\n}`), [1]);
+  // A turn under a name of the file's.
+  for (const named of ['async function next() {\n  await new Promise(resolve => setImmediate(resolve));\n}', 'const next = () => new Promise(resolve => setTimeout(resolve, 0));']) {
+    const loop = `${named}\nfor (let i = 0; i < 50; i++) {\n  if (done()) return;\n  await next();\n}`;
+    assert.deepEqual(found(loop), [named.split('\n').length + 1], named);
+    assert.deepEqual(found(`${named}\nfor (let i = 0; i < 5; i++) await next();`), []);
+  }
   assert.deepEqual(found(`for (let i = 0; i < 5; i++) ${turn}`), [], 'what is queued runs');
   assert.deepEqual(found(`while (!done()) ${turn}`), [], 'no number: the runner\'s own bound ends it');
   assert.deepEqual(found(`for (let i = 0; i < cells.length; i++) {\n  if (stopped) return;\n  ${turn}\n}`), []);
+});
+
+test('the scan finds the limit a test gives itself, wherever it is written, and no other timeout', () => {
+  const found = source => findTestLimits(source);
+  assert.deepEqual(found("test('a', { timeout: 5000 }, async () => {});"), [[1, 'timeout: 5000']]);
+  assert.deepEqual(found("test.skip('a', { timeout }, () => {});\nt.test('b', { 'timeout': 1 }, () => {});"), [[1, 'timeout'], [2, "'timeout': 1"]]);
+  assert.deepEqual(found("before(() => {}, { timeout: 1 });\nt.after(() => {}, { timeout: 2 });"), [[1, 'timeout: 1'], [2, 'timeout: 2']]);
+  // Kept in a constant, spread, or frozen: said where it is written, once.
+  assert.deepEqual(found("const BOUNDED = Object.freeze({ timeout: 3 });\ntest('a', BOUNDED, () => {});\ntest('b', { ...BOUNDED, skip: true }, () => {});"), [[1, 'timeout: 3']]);
+  // A timer that fails the promise it stands in, and not one that ends something else.
+  assert.deepEqual(found("await new Promise((resolve, reject) => {\n  child.once('exit', resolve);\n  setTimeout(() => reject(new Error('late')), 20_000).unref();\n});"), [[3, 'setTimeout(…, 20_000)']]);
+  assert.deepEqual(found("Promise.race([asked, new Promise((_, lost) => { setTimeout(lost, 5, 'late'); })]);"), [[1, 'setTimeout(…, 5)']]);
+  assert.deepEqual(found("new Promise((resolve, reject) => { run().catch(reject); setTimeout(() => stop.abort(), 5); });\nsetTimeout(() => reject(), 5);"), []);
+  assert.deepEqual(found("new Promise((resolve, reject) => setTimeout(() => reject(error), 0));"), []);
+  // What the code under test is given, and what a planted file says, are no limits of the test.
+  assert.deepEqual(found("test('a', { skip: false }, () => run({ timeout: 5 }));\nconst planted = `test('b', { timeout: 5 }, () => {});`;"), []);
 });

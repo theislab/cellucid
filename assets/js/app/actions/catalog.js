@@ -661,7 +661,7 @@ export function createActionCatalog(definitions) {
       throw new ContractError('action-recorded-as-target', `Action "${definition.type}" is recorded as "${definition.recordedAs}", which must be an action of the catalog that records its own step, waits for no other (awaitsLoads) and touches the same domains`);
     }
   }
-  const sorted = Object.freeze([...byType.values()].sort((a, b) => a.type.localeCompare(b.type)));
+  const sorted = Object.freeze([...byType.values()].sort((a, b) => (a.type < b.type ? -1 : 1)));
   return Object.freeze({
     /** @param {string} type */
     get(type) {

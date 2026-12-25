@@ -44,6 +44,7 @@ import { closeMenuWithin } from '../components/menu.js';
 import { createShape } from '../components/shape.js';
 import { coalesceToFrame } from '../components/controls.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 /** The sidebar a reveal is waiting for, and the promise every caller gets. */
 let pendingReveal = null;
@@ -378,9 +379,9 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     swipeFrom = null;
     if (from !== null && from - event.clientY > 24) openFromBar();
   };
-  const nameObserver = datasetName === null || phoneSheetName === null
-    ? null
-    : new MutationObserver(() => { phoneSheetName.textContent = datasetName.textContent; });
+  // The name lies on the bar, which may be under a press as another dataset lands: its words change in place.
+  const nameBar = () => writeText(phoneSheetName, datasetName.textContent);
+  const nameObserver = datasetName === null || phoneSheetName === null ? null : new MutationObserver(nameBar);
   if (phoneSheetBar !== null) {
     phoneSheetBar.addEventListener('click', openFromBar);
     phoneSheetBar.addEventListener('pointerdown', onBarPointerDown);
@@ -388,7 +389,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     setControlAvailability(phoneSheetBar, null);
   }
   if (nameObserver !== null) {
-    phoneSheetName.textContent = datasetName.textContent;
+    nameBar();
     nameObserver.observe(datasetName, { childList: true, characterData: true, subtree: true });
   }
 

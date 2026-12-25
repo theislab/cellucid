@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
@@ -30,7 +30,7 @@ const POINT_COUNT = 1_000_000;
 
 async function open(page) {
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   // No lookup tree, so no tree's draw order, for the frames compared.
   await page.locator('#cell-info-toggle').uncheck();

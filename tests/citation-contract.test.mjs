@@ -41,15 +41,15 @@ const citing = lines => CFF.replace(/preferred-citation:[\s\S]*?(?=# END celluci
 const AUTHOR = ['  authors:', '    - family-names: "Inecik"', '      given-names: "Kemal"'];
 
 test('the software is cited by its version, and without one where none is known', async () => {
-  const software = parsePreferredCitation(citing(['  type: software', '  title: "Cellucid"', ...AUTHOR, '  url: "https://www.cellucid.com"']));
-  assert.equal(apa(software, { version: '1.2.3' }), 'Inecik, K. Cellucid, version 1.2.3. https://www.cellucid.com');
-  assert.equal(apa(software), 'Inecik, K. Cellucid. https://www.cellucid.com');
+  const software = parsePreferredCitation(citing(['  type: software', '  title: "Cellucid"', ...AUTHOR, '  url: "https://app.cellucid.com"']));
+  assert.equal(apa(software, { version: '1.2.3' }), 'Inecik, K. Cellucid, version 1.2.3. https://app.cellucid.com');
+  assert.equal(apa(software), 'Inecik, K. Cellucid. https://app.cellucid.com');
   assert.equal(bibtex(software, { version: '1.2.3' }), [
     '@misc{cellucid,',
     '  author = {Inecik, Kemal},',
     '  title  = {{Cellucid}},',
     '  note   = {Version 1.2.3},',
-    '  url    = {https://www.cellucid.com},',
+    '  url    = {https://app.cellucid.com},',
     '}',
     '',
   ].join('\n'));

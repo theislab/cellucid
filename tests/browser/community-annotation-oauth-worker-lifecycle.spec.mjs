@@ -1,7 +1,7 @@
-import { once } from 'node:events';
 import { createPrivateKey } from 'node:crypto';
 import { createServer } from 'node:https';
 
+import { listenForBrowsers } from './helpers/free-port.mjs';
 import {
   closeContextWithApplicationRetirement,
   expect,
@@ -107,15 +107,10 @@ async function startWorkerServer() {
       });
     }
   );
-  server.listen(0);
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('Synthetic worker server has no TCP address');
-  }
-  origin = `https://127.0.0.1:${address.port}`;
+  const port = await listenForBrowsers(server, null);
+  origin = `https://127.0.0.1:${port}`;
   return {
-    crossSiteOrigin: `https://localhost:${address.port}`,
+    crossSiteOrigin: `https://localhost:${port}`,
     origin,
     serverErrors,
     async close() {
@@ -252,22 +247,9 @@ test(
       }
       expect(workerServer.serverErrors).toEqual([]);
     } finally {
-      const cleanup = await Promise.allSettled([
-        context === null
-          ? undefined
-          : closeContextWithApplicationRetirement(context),
-        workerServer?.close(),
-      ]);
+      if (context !== null) await closeContextWithApplicationRetirement(context);
+      await workerServer?.close();
       globalThis.fetch = previousFetch;
-      const cleanupErrors = cleanup
-        .filter(result => result.status === 'rejected')
-        .map(result => result.reason);
-      if (cleanupErrors.length) {
-        throw new AggregateError(
-          cleanupErrors,
-          'OAuth lifecycle test cleanup failed'
-        );
-      }
     }
   }
 );

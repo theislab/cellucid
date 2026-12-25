@@ -281,10 +281,11 @@ test.describe('groups named by numbers', () => {
           trees: [trees()],
         };
         if (zoom !== undefined) {
-          // As a person's drag over the heatmap zooms it: its trees' axes follow in the relayout after it.
+          // As a person's drag over the heatmap zooms it: its trees' axes follow in a call of their own on the plot, asked
+          // as the zoom ends (`followTrees`); one asked now starts once that has ended.
+          const { onPlot } = await import('/assets/js/app/analysis/plots/plot-calls.js');
           await window.Plotly.relayout(figure, zoom);
-          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-          await new Promise(done => setTimeout(done, 0));
+          await onPlot(figure, () => {});
           drawn.trees.push(trees());
         }
         return drawn;

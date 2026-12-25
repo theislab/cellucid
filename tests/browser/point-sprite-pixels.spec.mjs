@@ -34,9 +34,10 @@
  */
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const WEBGL_HARNESS = '/tests/browser/fixtures/webgl-harness.html';
 
@@ -622,7 +623,7 @@ for (const look of SCREEN_LOOKS) {
       const page = await context.newPage();
       try {
         await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=point-sprite-cap-css`, { waitUntil: 'domcontentloaded' });
-        await dismissWelcome(page);
+        await expectStarted(page);
         await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
         // The plot alone: the sidebar hidden, its slide finished.
         await page.locator('#sidebar-toggle').click();
@@ -657,7 +658,7 @@ for (const look of SCREEN_LOOKS) {
         });
         // The middle 600 × 600 CSS pixels, clear of the controls at the edges.
         const middle = { x: 250, y: 50, width: 600, height: 600 };
-        const span = inkedSpan(decodePng(await page.screenshot({ clip: middle, scale: 'css' })));
+        const span = inkedSpan(decodePng(await page.screenshot({ clip: middle, scale: 'css', ...WITHOUT_NOTICES })));
         const disc = look.sizeAttenuation === 0 ? pointSize : 160;
         spans.push({ ...span, disc: Math.min(disc, gpuMax / deviceScaleFactor) });
       } finally {

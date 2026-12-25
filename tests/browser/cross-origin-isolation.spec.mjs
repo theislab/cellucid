@@ -26,7 +26,7 @@ import { expect, test } from './helpers/test.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { APP_ORIGIN, DEPLOYED_APP_ORIGIN, sampleUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { WORKER_SCRIPTS, workerScriptPath } from './helpers/worker-scripts.mjs';
 
 const LOCAL_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'current-ui-smoke.h5ad');
@@ -61,7 +61,7 @@ test('an isolated page starts, opens a sample and a local file, runs an analysis
 
   await test.step('it starts isolated and opens the sample from a host that only allows CORS', async () => {
     await page.goto(sampleAt(DEPLOYED_APP_ORIGIN), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
     expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
@@ -70,7 +70,7 @@ test('an isolated page starts, opens a sample and a local file, runs an analysis
   await test.step('memory shared with a module worker is written there and read here', async () => {
     const shared = await page.evaluate(async script => {
       const cells = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
-      const worker = new Worker(script, { type: 'module' });
+      const worker = window.__sharing = new Worker(script, { type: 'module' });
       try {
         const said = await new Promise((resolve, reject) => {
           worker.onmessage = event => resolve(event.data);
@@ -139,7 +139,7 @@ test('an isolated page starts, opens a sample and a local file, runs an analysis
 for (const { kind, origin } of SERVED) {
   test(`every worker of the app starts on an isolated page of ${kind}`, async ({ page }) => {
     await page.goto(sampleAt(origin), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
 
@@ -154,7 +154,7 @@ for (const { kind, origin } of SERVED) {
       // it starts has a scope, which is isolated as its page is.
       const started = page.waitForEvent('worker', worker => worker.url().split('#')[0] === `${origin}${script}`);
       const refused = page.evaluate(address => new Promise(resolve => {
-        const worker = new Worker(address, { type: 'module' });
+        const worker = window.__started = new Worker(address, { type: 'module' });
         worker.addEventListener('error', event => resolve(event.message || 'its script was refused'), { once: true });
         (window.__startedWorkers ??= []).push(worker);
       }), `${origin}${script}`);

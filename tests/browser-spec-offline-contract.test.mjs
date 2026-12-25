@@ -16,8 +16,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const BROWSER_TESTS = fileURLToPath(new URL('./browser/', import.meta.url));
-const HELPER = path.join('helpers', 'offline.mjs');
+const HELPER = 'helpers/offline.mjs';
 
 async function sources(directory) {
   const found = [];
@@ -33,7 +35,7 @@ test('only the offline helper takes a browser context offline', async () => {
   const offenders = [];
   let helperSets = 0;
   for (const file of await sources(BROWSER_TESTS)) {
-    const relative = path.relative(BROWSER_TESTS, file);
+    const relative = relativePath(BROWSER_TESTS, file);
     const lines = (await readFile(file, 'utf8')).split('\n');
     lines.forEach((line, index) => {
       // `setOffline(false)` brings the connection back: nothing waits on that.

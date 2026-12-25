@@ -8,7 +8,8 @@
  * rest, after which the gene has a value on every cell and the lines go. A
  * file stored by donor has donors none of whose cells are among the sample:
  * what compares donors or groups says before Run and beside its result how
- * many of them it is of, and is of every one once their genes are read. The planner's arithmetic, the
+ * many of them it is of, and is of every one once their genes are read. The bounds of the legend
+ * reach as far as the numbers read so far. The planner's arithmetic, the
  * reader's segments and the analyses' cells are held by
  * `tests/gene-sample-contract.test.mjs`; this is the app, in each engine.
  */
@@ -43,7 +44,11 @@ const HELD = { device: { link: { latencyMs: 200, bytesPerMs: 100 } } };
 const DONORS = 12;
 const donorOf = cell => Math.floor(cell * DONORS / CELLS);
 
-function atlas() {
+/** The rows with a peak of their own (`atlas`): each of a gene no other such row has. */
+const PEAKS = { from: CELLS - GENES, to: GENES };
+
+/** With `peaks`, the gene named as each row of `PEAKS` is 40 there, and 1 to 13 in every other cell; the field `row` says which cell is which. */
+function atlas({ peaks = false } = {}) {
   const data = new Float32Array(CELLS * PER_CELL);
   const indices = new Int32Array(CELLS * PER_CELL);
   const indptr = new Int32Array(CELLS + 1);
@@ -53,7 +58,8 @@ function atlas() {
       data[cell * PER_CELL + j] = 1 + ((cell * 7 + j) % 13);
     }
     // A row's genes ascend.
-    indices.subarray(cell * PER_CELL, (cell + 1) * PER_CELL).sort();
+    const row = indices.subarray(cell * PER_CELL, (cell + 1) * PER_CELL).sort();
+    if (peaks && cell >= PEAKS.from && cell < PEAKS.to) data[cell * PER_CELL + row.indexOf(cell)] = 40;
     indptr[cell + 1] = (cell + 1) * PER_CELL;
   }
   return anndataZarrZip({
@@ -63,13 +69,14 @@ function atlas() {
     obs: {
       donor_id: { categories: Array.from({ length: DONORS }, (_, donor) => `D${donor}`), codes: Int8Array.from({ length: CELLS }, (_, cell) => donorOf(cell)) },
       condition: { categories: ['well', 'ill'], codes: Int8Array.from({ length: CELLS }, (_, cell) => donorOf(cell) % 2) },
+      ...(peaks ? { row: Float32Array.from({ length: CELLS }, (_, cell) => cell) } : {}),
     },
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, i) => Math.sin(i) * 10), columns: 2 } },
   });
 }
 
-/** The file over one link, slow and shared or as fast as it answers, with a version (ETag). */
-function serve(bytes, { slow }) {
+/** The file over one link, slow and shared or as fast as it answers (`link.slow`, read at each request), standing still until `link.held` settles, with a version (ETag). */
+function serve(bytes, link) {
   let free = 0;
   return async route => {
     const request = route.request();
@@ -84,12 +91,13 @@ function serve(bytes, { slow }) {
     const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range ?? '');
     const start = range === null ? 0 : Number(range[1]);
     const end = range === null ? bytes.length - 1 : Math.min(range[2] === '' ? bytes.length - 1 : Number(range[2]), bytes.length - 1);
-    if (slow) {
+    if (link.slow) {
       const now = performance.now();
       const at = Math.max(now + LATENCY_MS, free) + (end + 1 - start) / BYTES_PER_MS;
       free = at;
       await new Promise(resolve => setTimeout(resolve, Math.max(0, at - performance.now())));
     }
+    await link.held;
     if (range === null) return route.fulfill({ status: 200, headers, body: bytes });
     return route.fulfill({ status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${bytes.length}` }, body: bytes.subarray(start, end + 1) });
   };
@@ -198,6 +206,67 @@ test.describe('over a link as it is measured', () => {
       const state = window._cellucidState;
       return Array.from(state.varData.fields[state.activeVarFieldIndex].values).filter(Number.isNaN).length;
     })).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  test('a share chosen stays while genes are read for more cells by themselves, Read reads it, and the bounds of the legend then reach as far as the numbers do', async ({ page }) => {
+    test.setTimeout(360_000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
+    page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
+    const url = `${SAMPLE_ORIGIN}/gene-sample/further.zarr.zip`;
+    const link = { slow: true };
+    await page.route(url, serve(atlas({ peaks: true }), link));
+    await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => window._cellucidState?.getGeneSample()?.cells ?? null), { timeout: 120_000 }).not.toBeNull();
+    await openCollapsedPanels(page);
+    await whenStartupCodeLoaded(page);
+    // Every cell chosen, not read yet.
+    const share = page.locator('#gene-read-percent');
+    const read = page.locator('#gene-read-action');
+    await page.locator('#gene-read-slider').press('End');
+    await expect(share).toHaveValue('100');
+    await chooseGene(page, 'g5');
+    await expect.poll(() => page.evaluate(() => window._cellucidState.getGeneSampleGrowth()), { timeout: 60_000 }).toBeNull();
+    // The cells read come first: a gene whose peak is in the last ones.
+    const peaking = await page.evaluate(async ({ from, to }) => {
+      const { values } = await window._comparisonModule.dataLayer.ensureObsFieldLoaded('row');
+      const unread = Array.from(values.subarray(window._cellucidState.getGeneSample().cells));
+      return `g${unread.findLast(row => row >= from && row < to)}`;
+    }, PEAKS);
+    await chooseGene(page, peaking);
+    const maximum = page.locator('#legend').getByRole('textbox', { name: 'Maximum', exact: true });
+    await expect(maximum).toHaveValue('13');
+
+    // More cells read by themselves, as the steps that fill the gene time read them (`topUpGeneSample`; how many it
+    // makes is the link's to say): under way, the link standing still.
+    let go;
+    link.held = new Promise(resolve => { go = resolve; });
+    await expect.poll(() => page.evaluate(() => {
+      const state = window._cellucidState;
+      if (state.getGeneSampleGrowth() === null) state.readGenesForMoreCells(state.pointCount, { topUp: true }).catch(() => {});
+      return state.getGeneSampleGrowth() !== null;
+    })).toBe(true);
+    await expect(share).toHaveValue('100');
+    await expect(read).toHaveText('Read');
+    await read.click();
+    link.slow = false;
+    go();
+    await expect(maximum).toHaveValue('40', { timeout: 60_000 });
+    await expect(page.locator('#gene-read-block')).toBeHidden({ timeout: 60_000 });
+    const range = () => page.evaluate(() => {
+      const state = window._cellucidState;
+      return state.getLegendModel(state.getActiveField()).filter;
+    });
+    // A bound past the range before is set as typed, and a slider's step goes from the end the values have now.
+    const minimum = page.locator('#legend').getByRole('textbox', { name: 'Minimum', exact: true });
+    await minimum.fill('30');
+    await minimum.press('Enter');
+    await expect(minimum).toHaveValue('30');
+    await expect.poll(range).toEqual({ min: 30, max: 40 });
+    await page.locator('#legend').getByRole('slider', { name: 'Maximum, slider' }).press('ArrowLeft');
+    await expect.poll(async () => (await range()).max).toBeLessThan(40);
+    expect((await range()).max).toBeGreaterThan(39);
     expect(errors).toEqual([]);
   });
 });

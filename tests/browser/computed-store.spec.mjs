@@ -20,7 +20,7 @@
 
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=computed-store`;
@@ -42,8 +42,11 @@ function collectBrowserErrors(page) {
  * `read` it and compare every value with what was written, or `close`.
  */
 async function startStore(page) {
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    // On the page's machine, as the workers the app starts are (`helpers/device.mjs`).
+    const machine = await window.__cellucidMachineHeld;
     const source = `
+      (await import('${location.origin}/assets/js/utils/machine.js')).holdMachine(${JSON.stringify(machine ?? null)});
       const [{ createComputedStore }, { sendArray }, { specOfRead }, { readsStream }] = await Promise.all([
         import('${location.origin}/assets/js/data/kept/computed-store.js'),
         import('${location.origin}/assets/js/numerics/engine/handoff.js'),
@@ -117,7 +120,7 @@ async function startStore(page) {
       };
       postMessage({ ready: true });
     `;
-    const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })), { type: 'module' });
+    const worker = window.__storeWorker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })), { type: 'module' });
     const waiting = new Map();
     let next = 0;
     const ready = new Promise((resolve, reject) => {
@@ -173,7 +176,7 @@ async function scratchFiles(page) {
 
 async function openApp(page) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // The page's own idle collection has run: it meets nothing half written by this spec.
   await keptCollected(page);

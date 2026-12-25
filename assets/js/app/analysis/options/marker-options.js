@@ -14,7 +14,9 @@
  *   minCellsFor(entry, record)  `record.minCells`
  *   pages              [{id, name}] (the "Cells" choice)
  *   geneFamilyCounts   {mito, ribo, hemo}: genes each family matches
- *   hasHighlyVariable  whether the file marks highly variable genes
+ *   hasHighlyVariable  whether the file marks highly variable genes; null
+ *                      while they are being read: the choice of them is
+ *                      then kept where it is held, and not offered
  *   expressionMatrices {choices: [{value, label, counts}], reason}: the matrices the
  *                      genes can be read from (`DataLayer.getExpressionMatrices`)
  *
@@ -168,9 +170,9 @@ export function geneFilterOptions(group) {
       key: 'onlyGenes', kind: 'select', label: 'Only genes in', stepLabel: 'Only genes', tip: 'analysis-gene-filters', group,
       default: 'all',
       defaultText: 'All genes',
-      choices: context => [
+      choices: (context, record) => [
         { value: 'all', label: 'All genes' },
-        ...(context?.hasHighlyVariable ? [{ value: ONLY_HIGHLY_VARIABLE, label: 'Highly variable' }] : []),
+        ...((context?.hasHighlyVariable ?? record?.onlyGenes === ONLY_HIGHLY_VARIABLE) ? [{ value: ONLY_HIGHLY_VARIABLE, label: 'Highly variable' }] : []),
         { value: 'list', label: 'A gene list' },
       ],
     },

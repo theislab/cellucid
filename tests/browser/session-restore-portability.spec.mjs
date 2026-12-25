@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { cameraStatesIn, rewriteShownValue, sessionManifest, startingViewBytes } from './helpers/session-files.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
@@ -68,7 +68,7 @@ function observeProductErrors(page) {
 /** Open the start dataset. */
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -294,11 +294,9 @@ async function loadSessionFile(page, name, bytes) {
   });
 }
 
-test('a session reopens the dataset it records, from a sample or a link', async ({
-  page,
-}, testInfo) => {
-  // The manifest records where the dataset was opened from, so loading the
-  // session with another dataset (or none) open opens its own one first.
+// The manifest records where the dataset was opened from, so loading the
+// session with another dataset (or none) open opens its own one first.
+test('a session reopens the sample it records', async ({ page }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await openDataset(page);
   await poseCamera(page);
@@ -318,8 +316,12 @@ test('a session reopens the dataset it records, from a sample or a link', async 
   await expectAnnounced(page, restored, 1, 'the sample reopens and restores');
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   expect(await readLiveOrbit(page)).toEqual(sampleOrbit);
+  expect(productErrors).toEqual([]);
+});
 
-  // The same file, linked by its address: it states its id (current-ui).
+test('a session reopens the link it records', async ({ page }, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  // The sample's file, linked by its address: it states its id (current-ui).
   const link = `${SAMPLE_ORIGIN}/tests/browser/fixtures/catalog/current-ui.h5ad`;
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(link)}`, {
     waitUntil: 'domcontentloaded',
@@ -337,6 +339,9 @@ test('a session reopens the dataset it records, from a sample or a link', async 
 
   await openDataset(page);
   await page.locator('#dataset-select').selectOption('__none__');
+  await expect(page.locator('#dataset-name')).not.toHaveText(
+    'Current UI fixture',
+  );
   await beginStep(page);
   await loadSessionFile(page, 'link.cellucid-session', linkSession);
   await expectAnnounced(page, restored, 1, 'the link reopens and restores');
@@ -400,7 +405,7 @@ async function publish(page, stateBytes) {
 async function openPublished(page, stateBytes) {
   await publish(page, stateBytes);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
 }
 

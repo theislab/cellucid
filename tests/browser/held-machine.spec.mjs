@@ -6,14 +6,15 @@
  *
  * - The device's machine is held on the page and handed to every worker the
  *   page starts (the reader worker, and the decode workers that one
- *   starts).
+ *   starts), and held in a document of a test's own at the app's origin.
  * - A plan does not follow what the runner measures: the file's answers
  *   held back 370 ms, as a loaded runner answers a request to itself, open
  *   the same cells in the same order, genes read for every one, and a
- *   share raised with Apply is shown in place. Measured, the same answers
- *   make the link a slow one, genes are read for a sample of the raised
- *   share, and it is read anew: what fails `open-cells-in-place.spec.mjs`
- *   beside other runs.
+ *   share raised with Apply is shown in place.
+ * - A plan follows what the device holds: a link held that slow, the answers
+ *   on time, reads genes for a sample of the raised share, and it is read
+ *   anew. A runner whose answers were measured that late would plan the
+ *   same, which is what the hold keeps from every other spec.
  *
  * Fixture: `helpers/share-dataset.mjs`.
  */
@@ -28,7 +29,7 @@ import { SHARE_CELLS, shareDataset } from './helpers/share-dataset.mjs';
 
 const URL_OF_FILE = `${SAMPLE_ORIGIN}/held-machine/cells.zarr.zip`;
 
-/** How long a held-back answer waits: longer than the 278 ms a round trip at which 1,500 cells' first gene passes its time. */
+/** A round trip, in milliseconds: longer than the 278 at which 1,500 cells' first gene passes its time, shorter than the one at which 600 cells' does. */
 const LATE_MS = 370;
 
 /**
@@ -108,9 +109,19 @@ test('the device\'s machine is held on the page and handed to every worker it st
   const other = await openThenRaise(browser, { device: own });
   expect(other.held).toEqual(ownMachine);
   for (const worker of other.workers) expect(worker.held, worker.script).toEqual(ownMachine);
+
+  // A document of a test's own, from which it asks for what is kept, runs the same modules held the same way.
+  const context = await browser.newContext({ device: own });
+  const beside = await context.newPage();
+  await beside.goto('/robots.txt');
+  expect(await beside.evaluate(async () => {
+    const { heldMachine } = await import('/assets/js/utils/machine.js');
+    return heldMachine();
+  })).toEqual(ownMachine);
+  await closeContextWithApplicationRetirement(context);
 });
 
-test('a plan does not follow what the runner measures: answers held back open the same cells, genes for every one, a raised share in place', async ({ browser }) => {
+test('a plan follows what the device holds, not what the runner measures: answers held back open the same cells, genes for every one, a raised share in place', async ({ browser }) => {
   test.setTimeout(240_000);
   // On the fixture's device, with the file's answers on time and held back.
   for (const lateMs of [0, LATE_MS]) {
@@ -119,13 +130,14 @@ test('a plan does not follow what the runner measures: answers held back open th
     expect(raised, `answers ${lateMs} ms late: genes for every one of the 1,500 cells`).toBeNull();
     expect(scenes, `answers ${lateMs} ms late: the raised share is shown in place`).toBe(0);
   }
-  // Measured, the same held-back answers are a slow link: the raised share's
-  // genes are read for a sample, in the file's cell order, and it is read anew.
-  const measured = await openThenRaise(browser, { device: { link: 'measured' }, lateMs: LATE_MS });
-  expect(measured.held).not.toHaveProperty('link');
-  expect(measured.opened).toBeNull();
-  expect(measured.raised?.of).toBe(1500);
-  expect(measured.raised.cells).toBeLessThan(1500);
-  expect(measured.raised.fit.limit).toBe('geneTime');
-  expect(measured.scenes).toBe(1);
+  // The link held that slow, the answers on time: the raised share's genes
+  // are read for a sample, in the file's cell order, and it is read anew.
+  const link = { latencyMs: LATE_MS, bytesPerMs: deviceOf().link.bytesPerMs };
+  const slow = await openThenRaise(browser, { device: { link } });
+  expect(slow.held.link).toEqual(link);
+  expect(slow.opened).toBeNull();
+  expect(slow.raised?.of).toBe(1500);
+  expect(slow.raised.cells).toBeLessThan(1500);
+  expect(slow.raised.fit.limit).toBe('geneTime');
+  expect(slow.scenes).toBe(1);
 });

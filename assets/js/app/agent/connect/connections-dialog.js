@@ -27,7 +27,7 @@ export function createConnectionsDialog(dom, { remove, forget, now = () => Date.
     if (!dom?.[key]) throw new TypeError(`The agent connections dialog needs its ${key}.`);
   }
   const doc = dom.dialog.ownerDocument;
-  const app = wireAppDialog(dom.dialog);
+  const app = wireAppDialog(dom.dialog, { onClose: () => showConfirm(false) });
   const controller = new AbortController();
   const { signal } = controller;
 
@@ -87,7 +87,6 @@ export function createConnectionsDialog(dom, { remove, forget, now = () => Date.
       showConfirm(false);
     }
   }, { signal });
-  dom.dialog.addEventListener('close', () => showConfirm(false), { signal });
 
   return {
     open(opener = null) {

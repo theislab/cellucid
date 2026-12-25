@@ -24,9 +24,11 @@
  * - `main.js` marks `data-code-started` in the task its graph ran in: the
  *   page shows it in tests/browser/page-bundle.spec.mjs and
  *   tests/browser/style-gate.spec.mjs.
- * - What computes is loaded once the first view stands (`main.js`
- *   `loadAnalysis`, `loadComputeEngine`): one static import of it from a module of the start
- *   would put all of it back before every first view.
+ * - What computes, and what draws a computed result, is loaded once the first
+ *   view stands (`main.js` `loadAnalysis`, `loadComputeEngine`) or once it is
+ *   asked for: one static import of it from a module of the start would put all
+ *   of it back before every first view. So nothing the app asks for on demand
+ *   is in the start, and the start is at most a share of the app's code.
  */
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -37,6 +39,8 @@ import { fileURLToPath } from 'node:url';
 import { build, transformSync } from 'esbuild';
 
 import './helpers/process-of-its-own.mjs';
+
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -58,7 +62,7 @@ function topLevelAwait(source, file) {
   } catch (error) {
     const found = (error.errors ?? []).find(item => /top-level await/i.test(item.text));
     if (found === undefined) throw error;
-    return `${path.relative(ROOT, file)}:${found.location?.line ?? '?'}`;
+    return `${relativePath(ROOT, file)}:${found.location?.line ?? '?'}`;
   }
 }
 
@@ -90,23 +94,42 @@ test('no module of the application awaits at its top level', () => {
 });
 
 /**
- * What is loaded beside the start: the analyses, Compute's forms and its engine with every kernel and program
- * (`hvg-flavors.js` is a table the forms read, no program).
+ * What is loaded beside the start: the analyses with their actions and operations, Compute's forms, what draws its
+ * diagnostics, and its engine with every kernel and program (`hvg-flavors.js` is a table the forms read, no program).
  */
 const BESIDE_THE_START = [
-  /app\/analysis\/comparison-module\.js$/, /app\/compute\/ui\/(family-row|install|carry-over)\.js$/,
+  /app\/analysis\/(comparison-module|actions)\.js$/, /app\/analysis\/operations\/(compute-manager|operation-handlers)\.js$/,
+  /app\/compute\/ui\/(family-row|install|carry-over)\.js$/, /app\/compute\/(diagnostics|order-statistics)\.js$/,
   /app\/compute\/(engine|resolve|price|run|chain|search)\.js$/, /app\/compute\/kernels\/(?!facts\/)/, /numerics\/programs\/(?!hvg-flavors\.js$)/, /app\/worker-pool\/kernel-run\.js$/,
 ];
 
-test('the page starts without the code of the analyses and of what computes', async () => {
+/**
+ * The most of the app's code the start may hold, by the bytes of its sources. What a first view does not show comes
+ * after it; a start over this share holds something that does not belong to it.
+ */
+const START_SHARE = 0.71;
+
+/** The page's module graph, and the start: each module the entry imports before it runs, with the module that brought it. */
+async function pageGraph() {
   const entry = 'assets/js/app/main.js';
   const { metafile: { inputs } } = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, splitting: true, format: 'esm', outdir: 'start', write: false, metafile: true, logLevel: 'silent' });
-  /** Each module the entry imports before it runs, with the module that brought it. */
   const start = new Map([[entry, null]]);
   for (const [file] of start) {
     for (const { path: to, kind } of inputs[file].imports) if (kind === 'import-statement' && to in inputs && !start.has(to)) start.set(to, file);
   }
+  return { inputs, start };
+}
+
+test('the page starts without the code of the analyses and of what computes, or any part it asks for later', async () => {
+  const { inputs, start } = await pageGraph();
   for (const later of BESIDE_THE_START) assert.ok(Object.keys(inputs).some(file => later.test(file)), `${later} names a module of the app`);
   const early = [...start].filter(([file]) => BESIDE_THE_START.some(later => later.test(file))).map(([file, by]) => `${file} (imported by ${by})`);
   assert.deepEqual(early, [], 'each of these is loaded beside the start; what the start needs of it stands in a module of its own');
+  const askedFor = Object.entries(inputs).flatMap(([by, { imports }]) => imports
+    .filter(({ kind, path: part }) => kind === 'dynamic-import' && start.has(part))
+    .map(({ path: part }) => `${part} (asked for by ${by}, imported by ${start.get(part)})`));
+  assert.deepEqual(askedFor, [], 'each of these is asked for on demand and held by the start: the start loads it for every page');
+  const bytesOf = files => files.reduce((sum, file) => sum + inputs[file].bytes, 0);
+  const share = bytesOf([...start.keys()]) / bytesOf(Object.keys(inputs));
+  assert.ok(share <= START_SHARE, `the start holds ${start.size} modules, ${(100 * share).toFixed(1)} % of the app's code, over ${100 * START_SHARE} %`);
 });

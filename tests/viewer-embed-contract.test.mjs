@@ -115,7 +115,7 @@ test('the embedded address is exactly viewer=embedded and carries no credentials
   for (const search of ['viewer=true', 'viewer=framed', 'viewer=embedded&viewerId=a', 'viewer=embedded&viewer=embedded', 'embedded=true']) {
     assert.equal(isEmbeddedViewerAddress(new URLSearchParams(search)), false, search);
   }
-  globalThis.window = { location: new URL('https://www.cellucid.com/?viewer=embedded') };
+  globalThis.window = { location: new URL('https://app.cellucid.com/?viewer=embedded') };
   try {
     assert.equal(getViewerHostConfig(), EMBEDDED_VIEWER_HOST);
   } finally {
@@ -237,7 +237,7 @@ test('a worker reads the host through the port the page hands it', async () => {
 
 test('a viewer host source opens its channel and reads its documents through the widget', async () => {
   const { scope, parent } = embeddingPage();
-  globalThis.window = { location: new URL('https://www.cellucid.com/?viewer=embedded') };
+  globalThis.window = { location: new URL('https://app.cellucid.com/?viewer=embedded') };
   const realParent = Object.getOwnPropertyDescriptor(globalThis, 'parent');
   const realListener = globalThis.addEventListener;
   // `connectEmbeddedHost()` reads the page's own window: this one.

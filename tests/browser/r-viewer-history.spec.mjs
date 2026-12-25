@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 
 import { openHostHistoryPage } from './helpers/host-history-page.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { endInterpreter, viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
 const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'history-golden.cellucid-session');
@@ -124,11 +124,7 @@ test('an R turn, history changes and a pushed session travel the channel', async
       refused: { code: 'viewer-load-refused', said: 'The viewer did not load history-golden.cellucid-session: This page loads one session.' },
     });
   } finally {
-    if (child.exitCode === null) {
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-    }
+    await endInterpreter(child, { said: () => stderr });
     rmSync(control, { recursive: true, force: true });
   }
 });

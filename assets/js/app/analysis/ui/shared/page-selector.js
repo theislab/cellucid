@@ -51,7 +51,7 @@ import { isPlainRecord } from '../../../../utils/exact-record.js';
 import { PAGES } from '../../../../words/data-names.js';
 import { PLACES } from '../../../../words/place-names.js';
 import { createPressHold } from '../../../ui/core/press-hold.js';
-import { writeText } from '../../../utils/dom-utils.js';
+import { placeChildren, writeText } from '../../../utils/dom-utils.js';
 import { createShape } from '../../../ui/components/shape.js';
 import { fitNames } from '../../../ui/components/name-list.js';
 import { ContractError } from '../../../../utils/errors.js';
@@ -90,6 +90,12 @@ function makeTabOperable(tab, { label, pressed, disabled }) {
   tab.setAttribute('aria-disabled', disabled ? 'true' : 'false');
   tab.tabIndex = disabled ? -1 : 0;
 }
+
+/**
+ * A page's chip: what stands in the group (`root`), its toggle button, and
+ * the input of its color where a person can change it.
+ * @typedef {{root: HTMLElement, tab: HTMLButtonElement, colorInput: HTMLInputElement|null}} PageChip
+ */
 
 /**
  * PageSelectorComponent Class
@@ -146,26 +152,34 @@ export class PageSelectorComponent {
 
     // DOM references
     this._tabsContainer = null;
+    /** @type {HTMLButtonElement|null} */
     this._selectAllButton = null;
-    this._pagesById = null;
-    this._chipsById = null;
+    /** @type {HTMLElement|null} */
+    this._selectAllRow = null;
+    /** The chip of every page offered, by its id. @type {Map<string, PageChip>} */
+    this._chips = new Map();
+    /** @type {import('../../../ui/components/name-list.js').NameList|null} */
+    this._shownNames = null;
     this._labelEl = null;
     this._modeIndicatorEl = null;
-    this._selectAllButton = null;
-    this._pagesById = null;
-    this._chipsById = null;
 
     // Render initial state
     this.render();
   }
 
   /**
-   * Render the complete page selector
+   * Build the page selector: its caption, and the chips' group or the line
+   * that says there is no page.
    */
   render() {
     if (!this.container) return;
 
     this.container.innerHTML = '';
+    this._tabsContainer = null;
+    this._selectAllButton = null;
+    this._selectAllRow = null;
+    this._chips = new Map();
+    this._shownNames = null;
     this.container.className = 'control-block analysis-page-selector';
 
     // The chips are a group of toggle buttons, so the caption names the group
@@ -220,7 +234,7 @@ export class PageSelectorComponent {
     this._tabsContainer.addEventListener('input', (event) => this._handleColorInput(event));
     this.container.appendChild(this._tabsContainer);
 
-    this._renderTabs(pages);
+    this._showTabs(pages);
   }
 
   /**
@@ -234,48 +248,28 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Build every chip for `pages`. Called when the page set itself changes;
-   * a selection change only updates the existing chips (`_syncTabs`).
+   * Show `pages`, in their order. A page keeps its chip for as long as it is
+   * offered, whatever its name, color or cells become, so a press on it, the
+   * focus and a color being picked hold.
+   * @param {Array<Object>} pages
    */
-  _renderTabs(pages) {
-    const focused = this._tabsContainer.contains(document.activeElement)
-      ? document.activeElement
-      : null;
-    const focusedPageId = focused?.dataset?.pageId ?? null;
-    const focusWasSelectAll = focused !== null
-      && focusedPageId === null
-      && focused.closest('.analysis-page-actions') !== null;
-
-    // `render()` hands this a fresh, empty container, so the chips are only
-    // ever appended; a chip index replaces every later query for them.
-    this._pagesById = new Map(pages.map(page => [page.id, page]));
-    this._chipsById = new Map();
-
-    if (this.supportsDynamicMode) {
-      const dynamicTab = this._createDynamicTab();
-      this._chipsById.set(DYNAMIC_CHIP, dynamicTab);
-      this._tabsContainer.appendChild(dynamicTab);
-    }
+  _showTabs(pages) {
+    const before = this._chips;
+    this._chips = new Map();
+    if (this.supportsDynamicMode) this._chips.set(DYNAMIC_CHIP, before.get(DYNAMIC_CHIP) ?? this._createDynamicTab());
     pages.forEach((page, index) => {
-      const { wrapper, tab } = this._createPageTab(page, index);
-      this._chipsById.set(page.id, tab);
-      this._tabsContainer.appendChild(wrapper);
+      const chip = before.get(page.id) ?? this._createPageTab(page);
+      this._syncPageTab(chip, page, index);
+      this._chips.set(page.id, chip);
     });
-    fitNames(this._tabsContainer.querySelectorAll('.analysis-page-chip .chip-name'));
-
-    this._selectAllButton = null;
-    if (this.showSelectAll && pages.length > 1 && this.allowMultiSelect) {
-      this._renderSelectAllButton(pages);
+    const shown = [...this._chips.values()].map(chip => chip.root);
+    if (this.showSelectAll && this.allowMultiSelect && pages.length > 1 && this._getSelectionCandidates(pages).length > 0) {
+      this._selectAllRow ??= this._createSelectAllRow();
+      shown.push(this._selectAllRow);
     }
+    placeChildren(this._tabsContainer, shown);
+    this._shownNames = fitNames(this._tabsContainer.querySelectorAll('.analysis-page-chip .chip-name'), this._shownNames);
     this._syncTabs(pages);
-
-    if (focused === null) return;
-    const replacement = focusedPageId !== null
-      ? this._findChip(focusedPageId)
-      : (focusWasSelectAll ? this._selectAllButton : null);
-    if (replacement !== null && !replacement.hidden && replacement.tabIndex >= 0) {
-      replacement.focus({ preventScroll: true });
-    }
   }
 
   /**
@@ -284,7 +278,7 @@ export class PageSelectorComponent {
    * @returns {HTMLButtonElement|null}
    */
   _findChip(pageId) {
-    return this._chipsById?.get(pageId) ?? null;
+    return this._chips.get(pageId)?.tab ?? null;
   }
 
   /**
@@ -293,14 +287,9 @@ export class PageSelectorComponent {
    * @param {Array<Object>} pages
    */
   _syncTabs(pages) {
-    for (const [pageId, chip] of this._chipsById) {
-      if (pageId === DYNAMIC_CHIP) {
-        this._syncDynamicTab(chip);
-        continue;
-      }
-      const selectable = chip.dataset.selectable === 'true';
-      const pressed = selectable && !this._isDynamicMode && this._selectedPages.has(pageId);
-      chip.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+    for (const [pageId, { tab }] of this._chips) {
+      if (pageId === DYNAMIC_CHIP) this._syncDynamicTab(tab);
+      else tab.setAttribute('aria-pressed', this._isPressed(pageId) ? 'true' : 'false');
     }
     if (this._selectAllButton !== null) {
       const candidates = this._getSelectionCandidates(pages);
@@ -308,13 +297,18 @@ export class PageSelectorComponent {
         && candidates.every(id => this._selectedPages.has(id));
       this._selectAllButton.hidden = this._isDynamicMode || candidates.length === 0;
       this._selectAllButton.dataset.allSelected = allSelected ? 'true' : 'false';
-      this._selectAllButton.textContent = allSelected ? 'Deselect all' : 'Select all';
+      writeText(this._selectAllButton, allSelected ? 'Deselect all' : 'Select all');
     }
   }
 
+  /** Whether a page's chip is pressed: chosen, and with cells to compare. @param {string} pageId */
+  _isPressed(pageId) {
+    return !this._isDynamicMode && this._selectedPages.has(pageId) && this._getCellCount(pageId) > 0;
+  }
+
   /**
-   * Create the Dynamic tab element
-   * @returns {HTMLElement}
+   * Create the Dynamic chip
+   * @returns {PageChip}
    */
   _createDynamicTab() {
     const tab = document.createElement('button');
@@ -337,7 +331,7 @@ export class PageSelectorComponent {
       tab.appendChild(countSpan);
     }
 
-    return tab;
+    return { root: tab, tab, colorInput: null };
   }
 
   /**
@@ -347,9 +341,9 @@ export class PageSelectorComponent {
   _syncDynamicTab(tab) {
     const nameSpan = tab.querySelector('.chip-name');
     const activePageName = this._isDynamicMode ? this._getActivePageName() : '';
-    nameSpan.textContent = activePageName
+    writeText(nameSpan, activePageName
       ? `${this.dynamicLabel}: ${activePageName}`
-      : this.dynamicLabel;
+      : this.dynamicLabel);
 
     let dynamicCellCount = null;
     const countSpan = tab.querySelector('.chip-count');
@@ -357,9 +351,9 @@ export class PageSelectorComponent {
       const activePageId = this._isDynamicMode ? this._getActivePageId() : null;
       dynamicCellCount = activePageId ? this._getCellCount(activePageId) : null;
       countSpan.hidden = dynamicCellCount === null;
-      countSpan.textContent = dynamicCellCount === null
+      writeText(countSpan, dynamicCellCount === null
         ? ''
-        : formatCompactCount(dynamicCellCount);
+        : formatCompactCount(dynamicCellCount));
     }
 
     makeTabOperable(tab, {
@@ -393,67 +387,80 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Create a single page chip: its toggle button plus, for a highlight page
-   * whose color is editable, the color input laid over the swatch beside it.
-   * The rest of a page takes its color from that page's.
-   * @returns {{ wrapper: HTMLDivElement, tab: HTMLButtonElement }}
+   * Create a page's chip: its toggle button and, for a highlight page whose
+   * color is editable, the color input laid over the swatch beside it. The
+   * rest of a page takes its color from that page's. `_syncPageTab` says the
+   * rest.
+   * @param {Object} page
+   * @returns {PageChip}
    */
-  _createPageTab(page, index) {
-    const cellCount = this._getCellCount(page.id);
-    const isSelectable = cellCount > 0;
+  _createPageTab(page) {
     const derived = page?._derived || null;
-    const currentColor = this._resolvePageColor(page, index);
-
-    const chip = document.createElement('div');
-    chip.className = 'analysis-page-chip';
+    const root = document.createElement('div');
+    root.className = 'analysis-page-chip';
     const tab = document.createElement('button');
-    chip.appendChild(tab);
     tab.className = derived ? 'chip chip-derived' : 'chip';
     tab.dataset.pageId = page.id;
-    tab.dataset.selectable = isSelectable ? 'true' : 'false';
-    makeTabOperable(tab, {
-      label: [
-        page.name,
-        derived ? 'derived page' : null,
-        isSelectable ? formatCells(cellCount) : 'no cells, cannot be selected'
-      ],
-      pressed: false,
-      disabled: !isSelectable
-    });
-    if (!isSelectable) {
-      tab.title = `${page.name} has zero cells and cannot be selected`;
-    }
+    root.appendChild(tab);
 
     const swatch = document.createElement('span');
     swatch.className = 'color-swatch';
     swatch.setAttribute('aria-hidden', 'true');
-    StyleManager.setVariable(swatch, '--swatch-color', currentColor);
     tab.appendChild(swatch);
 
-    if (this.showColorPicker && isSelectable && derived === null) {
-      const colorInput = document.createElement('input');
+    let colorInput = null;
+    if (this.showColorPicker && derived === null) {
+      colorInput = document.createElement('input');
       colorInput.type = 'color';
       colorInput.className = 'color-swatch-input';
       colorInput.dataset.pageId = page.id;
-      colorInput.value = currentColor;
-      colorInput.setAttribute('aria-label', `Highlight color for ${page.name}`);
-      colorInput.title = `Highlight color for ${page.name}`;
-      chip.appendChild(colorInput);
     }
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'chip-name';
-    nameSpan.textContent = page.name;
     tab.appendChild(nameSpan);
 
     if (this.showCellCounts) {
       const countSpan = document.createElement('span');
       countSpan.className = 'chip-count';
-      countSpan.textContent = formatCompactCount(cellCount);
       tab.appendChild(countSpan);
     }
 
-    return { wrapper: chip, tab };
+    return { root, tab, colorInput };
+  }
+
+  /**
+   * A page's chip says the page as it is now: its name, its color and its
+   * cells. A page of none cannot be chosen, nor its color.
+   * @param {PageChip} chip
+   * @param {Object} page
+   * @param {number} index
+   */
+  _syncPageTab({ root, tab, colorInput }, page, index) {
+    const cellCount = this._getCellCount(page.id);
+    const isSelectable = cellCount > 0;
+    const color = this._resolvePageColor(page, index);
+    tab.dataset.selectable = isSelectable ? 'true' : 'false';
+    makeTabOperable(tab, {
+      label: [
+        page.name,
+        page._derived ? 'derived page' : null,
+        isSelectable ? formatCells(cellCount) : 'no cells, cannot be selected'
+      ],
+      pressed: this._isPressed(page.id),
+      disabled: !isSelectable
+    });
+    tab.title = isSelectable ? '' : `${page.name} has zero cells and cannot be selected`;
+    StyleManager.setVariable(tab.querySelector('.color-swatch'), '--swatch-color', color);
+    const nameSpan = tab.querySelector('.chip-name');
+    writeText(nameSpan, page.name);
+    const countSpan = tab.querySelector('.chip-count');
+    if (countSpan !== null) writeText(countSpan, formatCompactCount(cellCount));
+    if (colorInput === null) return;
+    if (colorInput.value !== color) colorInput.value = color;
+    colorInput.setAttribute('aria-label', `Highlight color for ${page.name}`);
+    colorInput.title = `Highlight color for ${page.name}`;
+    placeChildren(root, isSelectable ? [tab, colorInput] : [tab]);
   }
 
   /**
@@ -530,35 +537,35 @@ export class PageSelectorComponent {
 
     if (this._isDynamicMode) {
       const activePageName = this._getActivePageName();
-      this._modeIndicatorEl.textContent = activePageName ? `(${activePageName})` : '(Dynamic)';
+      writeText(this._modeIndicatorEl, activePageName ? `(${activePageName})` : '(Dynamic)');
     } else {
       const selectedCount = this._selectedPages.size;
       if (selectedCount === 0) {
-        this._modeIndicatorEl.textContent = '(None)';
+        writeText(this._modeIndicatorEl, '(None)');
       } else if (selectedCount === 1) {
         const pageId = Array.from(this._selectedPages)[0];
         const pageName = this._getPageName(pageId);
-        this._modeIndicatorEl.textContent = `(${pageName})`;
+        writeText(this._modeIndicatorEl, `(${pageName})`);
       } else {
-        this._modeIndicatorEl.textContent = `(${formatCountOf(selectedCount, 'page')})`;
+        writeText(this._modeIndicatorEl, `(${formatCountOf(selectedCount, 'page')})`);
       }
     }
   }
 
   /**
-   * Render the select all / deselect all button. Only base pages (not
-   * derived) are toggled, to match expected behavior.
+   * Create the select all / deselect all button, in its row. Only base pages
+   * (not derived) are toggled, to match expected behavior.
+   * @returns {HTMLElement} The row
    */
-  _renderSelectAllButton(pages) {
-    if (this._getSelectionCandidates(pages).length === 0) return;
+  _createSelectAllRow() {
     const actionsRow = document.createElement('div');
     actionsRow.className = 'analysis-page-actions';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-compact';
     actionsRow.appendChild(btn);
-    this._tabsContainer.appendChild(actionsRow);
     this._selectAllButton = btn;
+    return actionsRow;
   }
 
   /**
@@ -777,63 +784,14 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Update cell counts display (call after highlights change)
-   */
-  updateCounts() {
-    if (!this.container) return;
-    const pages = this._getPages();
-    const rendered = this._pagesById instanceof Map
-      && this._tabsContainer?.isConnected === true
-      && this._pagesById.size === pages.length
-      && pages.every(page => this._pagesById.get(page.id) !== undefined);
-    // A changed page set (or a selection the new counts invalidate) needs the
-    // full rebuild; otherwise only the counts and availability change, which
-    // are written into the existing chips.
-    const selectionStillValid = [...this._selectedPages].every(
-      pageId => this._getCellCount(pageId) > 0
-    );
-    if (!rendered || !selectionStillValid
-      || (this.supportsDynamicMode && !this._isDynamicMode && this._selectedPages.size === 0)) {
-      this.refresh();
-      return;
-    }
-    let availabilityChanged = false;
-    for (const page of pages) {
-      const chip = this._findChip(page.id);
-      if (chip === null) continue;
-      const cellCount = this._getCellCount(page.id);
-      const selectable = cellCount > 0;
-      if ((chip.dataset.selectable === 'true') !== selectable) {
-        availabilityChanged = true;
-        break;
-      }
-      const countSpan = chip.querySelector('.chip-count');
-      const text = formatCompactCount(cellCount);
-      if (countSpan !== null) writeText(countSpan, text);
-      const label = [
-        page.name,
-        page._derived ? 'derived page' : null,
-        selectable ? formatCells(cellCount) : 'no cells, cannot be selected'
-      ].filter(Boolean).join(', ');
-      chip.setAttribute('aria-label', label);
-    }
-    if (availabilityChanged) {
-      this.refresh();
-      return;
-    }
-    this._syncTabs(pages);
-    this._updateModeIndicator();
-  }
-
-  /**
-   * Refresh the component (call when pages change externally)
-   * Also updates the dynamic tab if active page changed
+   * Show the pages as they are now: one made or gone, its name, its color,
+   * its cells, and which one is active.
    */
   refresh() {
     if (!this.container) return;
-    // A page added, removed or emptied elsewhere builds the chips again:
-    // never under a press on them (`ui/core/press-hold.js`). A selector not
-    // in a page (a test's) has no press to wait for.
+    // A chip that comes or goes moves those after it: never under a press on
+    // them (`ui/core/press-hold.js`). A selector not in a page (a test's) has
+    // no press to wait for.
     if (this.container.ownerDocument?.defaultView != null) {
       this._pressLifecycle ??= new AbortController();
       this._holdForPress ??= createPressHold(this.container, this._pressLifecycle.signal);
@@ -853,7 +811,14 @@ export class PageSelectorComponent {
       if (!there.has(pageId) || this._getCellCount(pageId) === 0) this._selectedPages.delete(pageId);
     }
     if (this.supportsDynamicMode && this._selectedPages.size === 0) this._isDynamicMode = true;
-    this.render();
+    const pages = this._getPages();
+    // Its first page, or its last one gone: chips in place of the line that says there is none, or the reverse.
+    if (this._tabsContainer === null || (pages.length === 0 && !this.supportsDynamicMode)) {
+      this.render();
+      return;
+    }
+    this._showTabs(pages);
+    this._updateModeIndicator();
   }
 
   /**
@@ -874,8 +839,8 @@ export class PageSelectorComponent {
     this._selectedPages.clear();
     this._modeIndicatorEl = null;
     this._selectAllButton = null;
-    this._pagesById = null;
-    this._chipsById = null;
+    this._tabsContainer = null;
+    this._chips.clear();
     if (this.container) {
       this.container.innerHTML = '';
     }

@@ -2,14 +2,19 @@
  * Theme bootstrap (runs before CSS loads).
  *
  * Purpose:
- * - Apply the persisted theme to `documentElement.dataset.theme` as early as possible
- *   to avoid a flash of the wrong theme while CSS is still downloading.
+ * - Apply the theme of the persisted choice to `documentElement.dataset.theme` as early
+ *   as possible to avoid a flash of the wrong theme while CSS is still downloading: the
+ *   light or the dark one, or, for `system`, the one the computer is set to.
  * - Apply the persisted viewer background mode early as well (`data-viewer-background`)
  *   since it is part of the overall visual theme (grid, studio or plain; light or dark).
  *
  * Notes:
- * - This file is loaded directly from `index.html` (not bundled).
- * - `index.html` declares the exact current defaults before this script runs.
+ * - This file is loaded directly from `index.html` (not bundled), and from the pages
+ *   beside the app (`terms.html`, `privacy.html`, the sign-in windows, ...), where
+ *   nothing else owns the theme: with `system` chosen it follows the computer while the
+ *   page is open. In the app `ThemeManager.init()` takes that over with the choice
+ *   (`data-theme-choice`).
+ * - The page declares the exact current defaults before this script runs.
  * - A preference this browser did not keep, or one this version does not know,
  *   starts the page on the declared defaults; invalid declared defaults remain
  *   actionable errors.
@@ -25,6 +30,7 @@
     }
 
     const validThemes = new Set(['light', 'dark']);
+    const validChoices = new Set([...validThemes, 'system']);
     // Restates `rendering/viewer-backgrounds.js`, which a classic script
     // cannot import; tests/viewer-background-enum-contract.test.mjs holds the
     // two to the same list.
@@ -67,21 +73,31 @@
         return null;
       }
     };
-    const storedTheme = stored('cellucid_theme', validThemes);
+    const choice = stored('cellucid_theme', validChoices) ?? declaredTheme;
     const storedBackground = stored('cellucid_viewer_background', validBackgrounds);
 
-    const theme = storedTheme === null ? declaredTheme : storedTheme;
-    // A background the person never chose follows the theme: its twin in the
-    // theme's group, at the same place (`viewer-backgrounds.js` `backgroundForTheme`).
-    const ordered = [...validBackgrounds];
-    const half = ordered.length / 2;
-    const at = ordered.indexOf(declaredBackground);
-    const followed = theme === 'dark' && at < half ? ordered[at + half]
-      : theme === 'light' && at >= half ? ordered[at - half] : declaredBackground;
-    const background = storedBackground === null ? followed : storedBackground;
-    root.dataset.theme = theme;
-    root.dataset.viewerBackground = background;
-    if (document.body) document.body.dataset.viewerBackground = background;
+    const show = () => {
+      const theme = choice !== 'system' ? choice
+        : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      // A background the person never chose follows the theme: its twin in the
+      // theme's group, at the same place (`viewer-backgrounds.js` `backgroundForTheme`).
+      const ordered = [...validBackgrounds];
+      const half = ordered.length / 2;
+      const at = ordered.indexOf(declaredBackground);
+      const followed = theme === 'dark' && at < half ? ordered[at + half]
+        : theme === 'light' && at >= half ? ordered[at - half] : declaredBackground;
+      const background = storedBackground === null ? followed : storedBackground;
+      root.dataset.theme = theme;
+      root.dataset.viewerBackground = background;
+      if (document.body) document.body.dataset.viewerBackground = background;
+    };
+    root.dataset.themeChoice = choice;
+    show();
+    if (choice === 'system') {
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+        if (root.dataset.themeChoice === 'system') show();
+      });
+    }
   } catch (error) {
     // Preserve the original owner failure for ThemeManager.init(), which is the
     // single module-bootstrap boundary. This prevents the app from starting

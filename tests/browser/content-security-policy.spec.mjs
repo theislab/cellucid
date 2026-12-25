@@ -28,7 +28,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { GOOGLE_SCRIPT_HEADERS } from './helpers/google-hosts.mjs';
 import { APP_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const ANALYTICS = [
   'https://www.googletagmanager.com/gtag/js?id=G-K4774ZWGEQ',
@@ -129,7 +129,7 @@ test('the policy blocks nothing the app loads, and another site\'s scripts only 
   url.searchParams.set('sampleCatalog', `${APP_ORIGIN}/tests/browser/fixtures/demo-catalog/`);
   url.searchParams.set('dataset', 'synthetic-cell-types-2d');
   await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
   await expect(page.locator('#dataset-name')).toHaveText('Synthetic cell-type islands — 2D');
   expect(await page.evaluate(() => window.__violations)).toEqual([]);
@@ -138,6 +138,8 @@ test('the policy blocks nothing the app loads, and another site\'s scripts only 
   expect(await loadScripts(page, REFUSED)).toEqual(REFUSED.map(() => 'refused'));
   expect(loaded.sort()).toEqual([...ALLOWED].sort());
 
+  // The browser reports a refusal in a task of its own, which may come after the script's `error`.
+  await expect.poll(() => page.evaluate(() => window.__violations.length)).toBe(REFUSED.length);
   const violations = await page.evaluate(() => window.__violations);
   expect(violations.map(violation => violation.directive).every(directive => directive.startsWith('script-src'))).toBe(true);
   expect(violations.length).toBe(REFUSED.length);

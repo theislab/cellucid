@@ -24,7 +24,7 @@ import { expect, test } from './helpers/test.mjs';
 import {
   AGENT_DATASET_URL, CELL_TYPE, COLOR_BY_SCORE, installScriptedModel, observeProductErrors, openAgentDataset, openChat, queueReplies, say,
 } from './helpers/agent-chat.mjs';
-import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import { APP_ORIGIN, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
@@ -171,7 +171,7 @@ test('a reply\'s figure: drawn, opened and closed, changed since a recolor, its 
   // A reload: the conversation comes back with its figure as a recipe, and the card draws it again.
   await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await continueWhereLeftOff(page);
   await expect(page.locator('#agent-chat-panel')).toBeVisible();
   const again = page.locator('#agent-chat-log figure.chat-figure[data-figure="f1"]');
@@ -196,8 +196,11 @@ const asPerson = (page, type, params = {}) => page.evaluate(async ([actionType, 
 /** The state of the computed result named `name` (`compute.list`). */
 const resultState = async (page, name) => (await asPerson(page, 'compute.list')).results.find(row => row.result === name)?.state ?? null;
 
-test('a diagnostic\'s figure: drawn, live while another result is computed, after a reload not made here until Make', async ({ page }) => {
-  const errors = observeProductErrors(page);
+/**
+ * The agent shows the distributions of the QC metrics the person computed: the result's name and the step its card is
+ * of, once the card is drawn.
+ */
+async function diagnosticShown(page) {
   await openAgentDataset(page);
   await openChat(page);
   // The person computes the cells' QC metrics; the agent shows its distributions.
@@ -216,6 +219,14 @@ test('a diagnostic\'s figure: drawn, live while another result is computed, afte
   await expect.poll(() => pictureDrawn(card)).toBe(true);
   const step = Number((await page.evaluate(() => window._cellucidHistories.current().active.headId)).slice(1));
   await expect(status).toHaveText(`After step ${step}`);
+  return { name, step };
+}
+
+test('a diagnostic\'s figure: drawn, live while another result is computed, after a reload not made here until Make', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const { name, step } = await diagnosticShown(page);
+  const card = page.locator('#agent-chat-log figure.chat-figure[data-figure="f1"]');
+  const status = card.locator('.chat-figure-status-text');
 
   // Another result computed: a step, and another result in the computed state, but not this picture's.
   await asPerson(page, 'compute.highly-variable-genes', { flavor: 'seurat' });
@@ -228,30 +239,39 @@ test('a diagnostic\'s figure: drawn, live while another result is computed, afte
   // until they are made. The card says so and offers Make, which makes them (no step), then draws.
   await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await continueWhereLeftOff(page);
-  const again = page.locator('#agent-chat-log figure.chat-figure[data-figure="f1"]');
-  const line = again.locator('.chat-figure-status-text');
-  const make = again.locator('.chat-figure-action');
-  await expect(again).toBeVisible();
+  const make = card.locator('.chat-figure-action');
+  await expect(card).toBeVisible();
+  await expect(status).toHaveText('Not made here');
   expect(await resultState(page, name)).toBe('not-made');
-  await expect(line).toHaveText('Not made here');
   await expect(make).toHaveText('Make');
-  await expect(again).toHaveAttribute('data-image', 'none');
+  await expect(card).toHaveAttribute('data-image', 'none');
   const steps = await page.evaluate(() => window._cellucidHistories.current().active.steps.size);
   await make.click();
-  await expect(line).toHaveText(`After step ${step}`);
+  await expect(status).toHaveText(`After step ${step}`);
   await expect(make).toBeHidden();
-  await expect.poll(() => pictureDrawn(again)).toBe(true);
+  await expect.poll(() => pictureDrawn(card)).toBe(true);
   expect(await resultState(page, name)).toBe('ready');
   expect(await page.evaluate(() => window._cellucidHistories.current().active.steps.size), 'Make records no step').toBe(steps);
+  expect(errors).toEqual([]);
+});
 
-  // Reloaded again, and the values made by the page, not the card (the person's Make in Computed): the card follows
+test('a diagnostic\'s figure after a reload waits for its own result\'s values, whoever makes them, and then draws by itself', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const { name, step } = await diagnosticShown(page);
+  await asPerson(page, 'compute.highly-variable-genes', { flavor: 'seurat' });
+  await idle(page);
+  const card = page.locator('#agent-chat-log figure.chat-figure[data-figure="f1"]');
+  const line = card.locator('.chat-figure-status-text');
+  const make = card.locator('.chat-figure-action');
+
+  // Reloaded, and the values made by the page, not the card (the person's Make in Computed): the card follows
   // the computed data and draws, no click. Another result's values made first leave it as it is: it waits for its
   // own, saying so, and reads nothing meanwhile.
   await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await continueWhereLeftOff(page);
   await expect(line).toHaveText('Not made here');
   const other = (await asPerson(page, 'compute.list')).results.find(row => row.method === 'highly-variable-genes').result;
@@ -280,7 +300,7 @@ test('a diagnostic\'s figure: drawn, live while another result is computed, afte
   await asPerson(page, 'compute.make', { result: name });
   await expect(line).toHaveText(`After step ${step}`);
   await expect(make).toBeHidden();
-  await expect.poll(() => pictureDrawn(again)).toBe(true);
+  await expect.poll(() => pictureDrawn(card)).toBe(true);
   expect(await page.evaluate(() => [...window._figurePictureReads]), 'its own values made: drawn once').toEqual([name]);
   expect(errors).toEqual([]);
 });
@@ -360,7 +380,7 @@ test('figures leave the page as pictures: the export a ZIP with each at its size
   // longer shown, has no picture until the export draws it at its step and shows the step shown again.
   await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await continueWhereLeftOff(page);
   await expect(second).toHaveAttribute('data-image', 'shown');
   await expect(first).toHaveAttribute('data-image', 'none');

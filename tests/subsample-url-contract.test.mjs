@@ -63,8 +63,8 @@ test('a subsample is written as the parameters that reproduce it, and a link car
   assert.deepEqual(entries, [['cells', '500'], ['sample', 'stratified'], ['seed', '3'], ['by', 'sample'], ['alloc', 'balanced']]);
   const request = parseSubsampleUrlParameters(new URLSearchParams(entries));
   assert.deepEqual({ ...request }, { mode: 'subsample', method: 'stratified', k: 500, seed: 3, field: 'sample', allocation: 'balanced', strict: true });
-  const link = subsampleLink('https://www.cellucid.com/?data=gh%3Aa%2Fb&theme=dark', new URLSearchParams('data=gh:a/b'), spec);
-  assert.equal(link, 'https://www.cellucid.com/?data=gh%3Aa%2Fb&cells=500&sample=stratified&seed=3&by=sample&alloc=balanced');
+  const link = subsampleLink('https://app.cellucid.com/?data=gh%3Aa%2Fb&theme=dark', new URLSearchParams('data=gh:a/b'), spec);
+  assert.equal(link, 'https://app.cellucid.com/?data=gh%3Aa%2Fb&cells=500&sample=stratified&seed=3&by=sample&alloc=balanced');
   const shared = readDataSourceUrlParameters(`${link}&theme=dark`);
   assert.equal(shared.get('cells'), '500');
   assert.equal(shared.get('by'), 'sample');

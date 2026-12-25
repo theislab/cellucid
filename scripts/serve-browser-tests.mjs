@@ -15,6 +15,7 @@ import {
   resolveBrowserTestPorts,
   servesSources,
 } from './browser-test-ports.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 import { workingTreePage } from './lib/working-tree-page.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -177,6 +178,25 @@ const SUITE_SITES = Object.freeze([
   ['cellucid-library', 'tests/fixtures/library/'],
 ]);
 
+/**
+ * Modules that hold the page's one instance of something, by what holds it on the page itself. A page as deployed runs
+ * them from its bundle, so one a test imports there by its path is a second instance, which knows nothing of the page:
+ * a wait for its actions ends at once, whatever the page does. The server answers such an import with a script that
+ * says so, and the test fails instead of waiting for nothing. Only modules that nothing a test runs by its path there
+ * imports in its turn: the determinism specs run every kernel so.
+ */
+const HELD_BY_THE_PAGE = new Map([
+  ['assets/js/app/actions/index.js', 'window._cellucidActions'],
+  ['assets/js/app/notification-center.js', 'its cards, as a person sees them'],
+]);
+
+/** What a script of `request` gets in place of the module at `relative`, or null where it is the module. */
+function secondInstance(request, relative) {
+  const instead = HELD_BY_THE_PAGE.get(relative);
+  if (instead === undefined || request.headers['sec-fetch-dest'] !== 'script' || servesSources(new URL(`http://${request.headers.host}`).hostname)) return null;
+  return Buffer.from(`throw new Error(${JSON.stringify(`A page as deployed runs its bundle: ${relative} imported by its path is a second instance that knows nothing of the page. Ask the page: ${instead}.`)});\n`);
+}
+
 async function servedIndexPage(request) {
   const built = await readFile(path.join(repositoryRoot, 'index.html'), 'utf8');
   const build = deployedBuild(request.headers.cookie);
@@ -234,14 +254,14 @@ async function serve(request, response) {
   if (pathname === '/') pathname = '/index.html';
 
   const candidate = path.resolve(repositoryRoot, `.${pathname}`);
-  const relative = path.relative(repositoryRoot, candidate);
+  const relative = relativePath(repositoryRoot, candidate);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
     send(response, 403, 'Forbidden', common);
     return;
   }
   // Developer secrets (`.env`: API keys for the live agent tests) and the
   // repository's own metadata are never served, though they sit in the root.
-  if (relative.split(path.sep).some(segment => segment === '.git' || /^\.env(?:\.|$)/.test(segment))) {
+  if (relative.split('/').some(segment => segment === '.git' || /^\.env(?:\.|$)/.test(segment))) {
     send(response, 403, 'Forbidden', common);
     return;
   }
@@ -259,7 +279,6 @@ async function serve(request, response) {
   }
 
   const extension = path.extname(candidate).toLowerCase();
-  const portableRelative = relative.split(path.sep).join('/');
   // The keys of a Zarr store folder carry no extension (`.zgroup`, `X/0.0`,
   // `zarr.json`): every file below a `.zarr/` folder is served as bytes.
   // The CORS port serves datasets opened by link: every file the site does not
@@ -268,8 +287,8 @@ async function serve(request, response) {
   // an unknown type there is a site file the inventory has not typed.
   const contentType = pathname === '/_cellucid/health'
     ? 'text/plain; charset=utf-8'
-    : inventoryContentTypes.get(portableRelative) ??
-      (/\.zarr\//.test(portableRelative) ? 'application/octet-stream' : contentTypes.get(extension)) ??
+    : inventoryContentTypes.get(relative) ??
+      (/\.zarr\//.test(relative) ? 'application/octet-stream' : contentTypes.get(extension)) ??
       (allowCors ? 'application/octet-stream' : undefined);
   if (contentType === undefined) {
     send(
@@ -281,11 +300,16 @@ async function serve(request, response) {
     return;
   }
 
-  if (portableRelative === 'index.html') {
+  if (relative === 'index.html') {
     sendBytes(request, response, await servedIndexPage(request), contentType, common);
     return;
   }
-  if (portableRelative === 'cellucid-web-assets.json') {
+  const second = secondInstance(request, relative);
+  if (second !== null) {
+    sendBytes(request, response, second, contentType, common);
+    return;
+  }
+  if (relative === 'cellucid-web-assets.json') {
     sendBytes(request, response, await servedInventory(request), contentType, common);
     return;
   }

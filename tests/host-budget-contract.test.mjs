@@ -131,6 +131,65 @@ test('a host that refuses for its limit and names its reset (Zenodo hides Retry-
   assert.ok(time.now() >= 11 * 1000, `each reset waited for (${time.now()} ms)`);
 });
 
+test('of requests refused together for a spent budget, the first one answered waits for the reset too: none is said or counted as a failure', async () => {
+  const { time, hosts, link } = setup();
+  const bytes = pattern(1000);
+  const resetAt = 5000;
+  const sentAt = [];
+  const fetch = async (url, init) => {
+    sentAt.push(time.now());
+    if (time.now() >= resetAt) return ranged(bytes, init);
+    // Answered one after another: at the first refusal the others are still on their way.
+    await new Promise(resolve => { time.after(100 * sentAt.length, resolve); });
+    return new Response('', { status: 429, headers: { 'X-RateLimit-Limit': '133', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String((EPOCH + resetAt) / 1000) } });
+  };
+  const source = httpByteSource({ url: 'https://zenodo.org/api/records/1/files/a.h5ad/content', size: bytes.length }, { fetch, hosts });
+  const retried = [];
+  link.responses.onRetry = error => retried.push(error);
+  const waits = [];
+  const starts = [0, 300, 600];
+  const read = await Promise.all(starts.map(start => source.read(start, 10, { link, onWait: wait => waits.push(wait) })));
+  assert.deepEqual(read, starts.map(start => bytes.subarray(start, start + 10)));
+  assert.deepEqual(sentAt.slice(0, 3), [0, 0, 0], 'on their way together');
+  assert.ok(sentAt.slice(3).every(at => at >= resetAt), `asked again only once the budget is back (${sentAt})`);
+  assert.equal(retried.length, 0, 'a wait the host named is no failure');
+  const said = waits.filter(wait => wait !== null).map(wait => wait.text);
+  assert.ok(said.length > 0 && said.every(text => /^zenodo\.org limits how many requests it answers \(133 requests a window\): /.test(text)), said.join(' | '));
+});
+
+test('with the budget spent and another request on its way, a refusal that is not for the limit is a failure still, and so is one for a limit whose end the host does not say', async () => {
+  const spent = until => ({ 'X-RateLimit-Limit': '133', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String((EPOCH + until) / 1000) });
+  const left = until => ({ ...spent(until), 'X-RateLimit-Remaining': '7' });
+  // What is answered, and whether the read asks again (counted) or ends with it.
+  const refusals = {
+    'a fault of the host, its budget spent': [() => new Response('', { status: 500, headers: spent(5000) }), true],
+    'a gateway without an answer, its budget spent': [() => new Response('', { status: 502, headers: spent(5000) }), true],
+    'a limit it does not say the end of': [() => new Response('', { status: 429 }), true],
+    'a limit of another kind, its budget not spent': [() => new Response('', { status: 429, headers: left(5000) }), true],
+    'a connection that fails': [() => { throw new TypeError('Failed to fetch'); }, true],
+    'a file that is not there, the budget spent': [() => new Response('', { status: 404, headers: spent(5000) }), false],
+  };
+  for (const [what, [refuse, askedAgain]] of Object.entries(refusals)) {
+    const { time, hosts, link } = setup();
+    const bytes = pattern(1000);
+    let asked = 0;
+    const fetch = async (url, init) => {
+      asked++;
+      if (asked === 1) return refuse();
+      // The other request, on its way while the first is refused.
+      if (asked === 2) await new Promise(resolve => { time.after(500, resolve); });
+      return ranged(bytes, init);
+    };
+    const source = httpByteSource({ url: 'https://zenodo.org/api/records/1/files/a.h5ad/content', size: bytes.length }, { fetch, hosts });
+    const counted = [];
+    link.responses.onRetry = error => counted.push(error);
+    const [first, second] = await Promise.allSettled([source.read(0, 10, { link }), source.read(500, 10, { link })]);
+    assert.equal(second.status, 'fulfilled', what);
+    assert.equal(first.status, askedAgain ? 'fulfilled' : 'rejected', what);
+    assert.equal(counted.length, askedAgain ? 1 : 0, `${what}: counted once where it is asked again`);
+  }
+});
+
 test('a 429 with a readable Retry-After holds every request to the host, is not counted, and the host is asked fewer at once after', async () => {
   const { time, hosts, link } = setup();
   const bytes = pattern(1000);

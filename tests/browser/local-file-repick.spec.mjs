@@ -7,7 +7,8 @@
  * starting as the file says. The dataset select's "already open" shortcut
  * is for choosing a listed dataset again, never for a file the person just
  * handed over. A `.rds` opened again in the tab reads the store kept the
- * first time, so the second opening converts nothing.
+ * first time, so the second opening converts nothing; one the page held in
+ * memory, as where its storage gives no answer in time, is converted again.
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -15,14 +16,17 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { expectNoFailureAnnounced, observePage, readRecord } from './helpers/dataset-loading.mjs';
 import { createByteReader } from '../../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../../assets/js/formats/zip/index.js';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { keptStoreDirectories as keptStores } from './helpers/origin-storage.mjs';
+import { KEPT_FOR_LATER, OPENED_FROM_STORAGE, keptAs, keptStoreDirectories as keptStores } from './helpers/origin-storage.mjs';
+
+// A store is kept where the storage answers in time, else in memory for its tab: the page says which, and either is right.
+test.use({ device: { storageAnswerMs: 'measured' } });
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const H5AD = path.join(FIXTURES, 'current-ui-smoke.h5ad');
@@ -38,7 +42,7 @@ async function corpusFile(name) {
 async function start(page) {
   const errors = await observePage(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
   return errors;
@@ -97,13 +101,14 @@ test('the file that is open, picked again, opens again: an .h5ad, then an .rds f
     await pickTwice(page, file, {
       name: 'Corpus Seurat object',
       cells: 120,
-      afterFirst: async () => { kept = await keptStores(page); },
+      afterFirst: async () => {
+        if (!await keptAs(page, KEPT_FOR_LATER)) return;
+        kept = await keptStores(page);
+        expect(kept).toHaveLength(1);
+      },
     });
     // The second opening read the store the first one kept, and kept no other.
-    if (kept !== null) {
-      expect(kept).toHaveLength(1);
-      expect(await keptStores(page)).toEqual(kept);
-    }
+    if (kept !== null && await keptAs(page, OPENED_FROM_STORAGE)) expect(await keptStores(page)).toEqual(kept);
   });
   expect(errors).toEqual([]);
 });

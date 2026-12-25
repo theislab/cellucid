@@ -53,6 +53,7 @@
  * | `passEntryNs` | the nanoseconds the thread that fills a pass's stream spends on an entry (its filter, its canonical form, its copy into a block), held for passes by cells and by genes alike, or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passEntryNs`, from what each stream's fill read and how long its reader took, by how the pass reads |
  * | `passIntakeNs` | the nanoseconds the thread that fills a pass's stream spends on a decoded byte it takes in (handing chunks to decoders and taking them back, placing and converting them, posting the blocks), or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passIntakeNs`, from what each stream's fill took in and the time its reader counted on it (`formats/io/activity.js` `spent`) |
  * | `heldPassNs` | `{pack, again}`, the nanoseconds the thread that fills a pass's stream spends on an entry it packs to hold, and on one it hands over again from what it holds (unpacking and posting it), or null: none measured (a price takes the stated ones) | `app/worker-pool/kernel-run.js` `heldPassNs`, from what each stream's fill packed and handed over again |
+ * | `storageAnswerMs` | milliseconds this browser's storage may go without an answer before what a person asked for goes on without it: no rate, but the limit the time its disk takes is held against, so a busy disk decides what is kept as a slow link decides a plan | `utils/indexed-db-open.js` `answerWithinMs` (`ANSWER_WITHIN_MS`, never measured) |
  * | `cores` | the cores a pool is sized by | `navigator.hardwareConcurrency`, read by `formats/io/decode-pool.js`, `formats/zarr/open.js`, `data/anndata/write/pool-encoder.js`, `formats/io/decoder-memory.js`, `app/analysis/shared/performance-config.js` |
  *
  * A new rate that feeds a plan gets a name here and is read with
@@ -107,6 +108,7 @@ const MEASURES = Object.freeze({
   passEntryNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds an entry above 0, or null' }),
   passIntakeNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds a decoded byte above 0, or null' }),
   heldPassNs: Object.freeze({ holds: value => value === null || (typeof value === 'object' && positive(value.pack) && positive(value.again)), is: '{pack, again}, nanoseconds an entry above 0, or null' }),
+  storageAnswerMs: Object.freeze({ holds: positive, is: 'a number of milliseconds above 0' }),
   cores: Object.freeze({ holds: value => Number.isInteger(value) && value >= 1, is: 'a whole number of cores, 1 or more' }),
 });
 

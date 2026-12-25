@@ -10,6 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,7 +30,7 @@ const FILES = await sources(path.join(ROOT, 'assets', 'js'));
 // file names are written; on Windows `path.relative` joins with `\`, and the
 // lookups below found nothing.
 const CODE = new Map(await Promise.all(FILES.map(async file => [
-  path.relative(ROOT, file).split(path.sep).join('/'),
+  relativePath(ROOT, file),
   await readFile(file, 'utf8'),
 ])));
 const HTML = await readFile(path.join(ROOT, 'index.html'), 'utf8');

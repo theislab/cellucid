@@ -114,22 +114,19 @@ function zipEntries(bytes) {
 
 /**
  * Record, from now on, every read operation the app's read activity log
- * tells of (it keeps only those under way): the page's own module, imported
- * once the app has loaded it.
+ * tells of (it keeps only those under way), from the page's own log.
  */
 async function recordReadActivities(page) {
-  await page.evaluate(async () => {
-    const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
+  await page.evaluate(() => {
     window.__readActivities = new Map();
-    getReadActivityLog().subscribe(activity => window.__readActivities.set(activity.id, activity));
+    window._cellucidReads.subscribe(activity => window.__readActivities.set(activity.id, activity));
   });
 }
 
 /** The read operations of the page, as the app's read activity log told of them. */
 async function readActivities(page) {
-  return page.evaluate(async () => {
-    const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
-    getReadActivityLog().flush();
+  return page.evaluate(() => {
+    window._cellucidReads.flush();
     return [...window.__readActivities.values()].map(({ kind, label, status }) => ({ kind, label, status }));
   });
 }
@@ -265,6 +262,8 @@ test('a later visit opening the same cells shows genes at once from the gene ind
   await chooseGene(page, 'g5');
   expect(await geneValues(page)).toEqual(first);
   await chooseGene(page, 'g9');
+  // Every value in before what was read for them is looked at.
+  expect((await geneValues(page)).filter(Number.isNaN)).toEqual([]);
   // Whole from the start, with no index read: only each gene's values not
   // read before (over a link the app measures slower than a disk, the index
   // is the structure and a gene's values are read as it is shown).
@@ -278,7 +277,6 @@ test('a later visit opening the same cells shows genes at once from the gene ind
     .filter(range => range === null || (range[0] < indicesEnd && range[1] > indicesStart));
   expect(indexReads, 'no read of the index').toEqual([]);
   test.info().annotations.push({ type: 'requests', description: `first visit, first gene ${firstGeneRequests}; later visit, two genes ${counter.requests - before}` });
-  expect((await geneValues(page)).filter(Number.isNaN)).toEqual([]);
 
   // Work of the person's is refused for room while anything kept of the dataset that can be made again is there.
   const indexed = async () => (await readActivities(page)).filter(activity => activity.kind === 'index').length;

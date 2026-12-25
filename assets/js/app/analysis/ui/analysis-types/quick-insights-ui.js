@@ -57,6 +57,7 @@ import { lowerFirst } from '../../../../utils/text-case.js';
 import { PAGES } from '../../../../words/data-names.js';
 import { PLACES } from '../../../../words/place-names.js';
 import { ContractError } from '../../../../utils/errors.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 /**
  * Finite values from which Quick's quartiles and median are selected by an
@@ -233,7 +234,7 @@ export class QuickInsights extends FollowingAnalysisUI {
       '.insights-page-selector-section > .disclosure-header > .disclosure-desc'
     );
     if (!modeIndicator) return;
-    modeIndicator.textContent = this._describePageMode();
+    writeText(modeIndicator, this._describePageMode());
   }
 
   /**
@@ -585,7 +586,7 @@ export class QuickInsights extends FollowingAnalysisUI {
    */
   onHighlightChanged() {
     // Update page selector cell counts
-    this._pageSelector?.updateCounts();
+    this._pageSelector?.refresh();
 
     // Clear cache when cell counts change
     this._cache.clear();

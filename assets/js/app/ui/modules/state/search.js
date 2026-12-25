@@ -19,6 +19,7 @@ import { openMenu } from '../../components/menu.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { searchWords, stepMatches } from '../../../history/search.js';
 import { debounce } from '../../../../utils/debounce.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { focusField } from '../../core/focus-field.js';
 
 /** The Filter menu's choices: each a key of the query and its value. */
@@ -132,7 +133,7 @@ export function filterChoices(steps, domainName, now) {
   };
   return {
     domains: [...domains].map(([id, count]) => ({ id, label: domainName(id), count }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
+      .sort((a, b) => a.label.localeCompare(b.label, 'en')),
     days: [...days].sort((a, b) => b[0] - a[0]).map(([day, count]) => ({ day, label: dayLabel(day), count })),
   };
 }
@@ -168,7 +169,7 @@ export function createSearch({ box, toggle, input, filterButton, onChange, onClo
 
   function writeFilterButton() {
     const on = filtersOn();
-    filterButton.textContent = on.length === 0 ? 'Filter' : `Filter · ${on.length}`;
+    writeText(filterButton, on.length === 0 ? 'Filter' : `Filter · ${on.length}`);
     filterButton.setAttribute('aria-label', on.length === 0 ? 'Filter the steps' : `Filter the steps: ${on.join(', ')}`);
   }
 

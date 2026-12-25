@@ -25,6 +25,7 @@ import { act, openRows } from './helpers/compute-rows.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { lookAt } from './helpers/walk.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 /** 60 genes named as human ones, the five the library's model names among them, and the field voted on, `cell_type`. */
 const MARKED = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compute-clustering-first-class.h5ad');
@@ -135,8 +136,8 @@ test('what a model predicted is suggested for every category of a field open to 
     await lookAt(page, testInfo, 'suggested', { subject: VOTING, box: VOTING, widths: 'as-is' });
     // Asked again, there is nothing left to suggest.
     await offered.click();
+    await whenNotified(page, /suggested already/);
     await expect(asked).toHaveCount(0);
-    await expect(page.locator('.notification', { hasText: 'suggested already' })).toBeVisible();
     await card.getByRole('button', { name: 'Delete' }).click();
     await asked.getByRole('button', { name: 'Delete' }).click();
     await expect(card).toHaveCount(0);

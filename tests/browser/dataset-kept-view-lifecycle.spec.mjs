@@ -4,8 +4,10 @@ import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { currentUiLike, listCatalogDatasets } from './helpers/catalog-datasets.mjs';
 import { SAMPLE_CATALOG_URL as CATALOG_ROOT } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const CATALOG_DATASET_URL =
   `/?sampleCatalog=${encodeURIComponent(CATALOG_ROOT)}` +
@@ -17,6 +19,7 @@ const ALTERNATE_DATASET_OPTION =
 const ZERO_DATASET_ID = 'current-ui-zero';
 const ZERO_DATASET_NAME = 'Unsupported zero-cell fixture';
 const ZERO_DATASET_OPTION = `dataset:local-demo:${ZERO_DATASET_ID}`;
+const CATEGORY_LABELS = Object.freeze(['alpha', 'beta', 'gamma']);
 const ALTERNATE_CATEGORY_LABELS = Object.freeze([
   'delta',
   'epsilon',
@@ -83,11 +86,12 @@ async function settleRendering(page) {
   }));
 }
 
-async function selectCategoricalOutlierView(page) {
+/** Color by cell_type, whose legend names `labels`, and filter half the cells: the dataset replaced had three too. */
+async function selectCategoricalOutlierView(page, labels) {
   await page.locator('#categorical-field').selectOption({
     label: 'cell_type',
   });
-  await expect(page.locator('.legend-item')).toHaveCount(3);
+  await expect(page.locator('.legend-item')).toContainText(labels);
   await expect(page.locator('#outlier-filter-container')).toBeVisible();
   await page.locator('#outlier-filter').fill('50');
   await page.locator('#outlier-filter').dispatchEvent('change');
@@ -229,7 +233,7 @@ test(
     await page.goto(CATALOG_DATASET_URL, {
       waitUntil: 'domcontentloaded',
     });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
 
     await expect(page.locator('#dataset-name')).toHaveText(
@@ -303,21 +307,21 @@ test(
       expect(productErrors).toEqual([]);
     });
 
-    await selectCategoricalOutlierView(page);
+    await selectCategoricalOutlierView(page, CATEGORY_LABELS);
     await expect(page.locator('#filter-count')).toHaveText(
       'Showing 60 of 120 cells',
     );
     await openFigureExportDownload(page);
     await settleRendering(page);
     const beforePublication = await capturePublishedView(page);
-    const beforeCanvas = await page.locator('#glcanvas').screenshot();
+    const beforeCanvas = await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES);
     const beforeSvg = await exportSvg(
       page,
       testInfo,
       `${testInfo.project.name}-same-n-before`,
     );
     expect(beforeSvg).toContain('Current UI fixture');
-    for (const label of ['alpha', 'beta', 'gamma']) {
+    for (const label of CATEGORY_LABELS) {
       expect(beforeSvg).toContain(label);
     }
 
@@ -397,7 +401,7 @@ test(
     await expect(page.locator('.split-badge.active')).toHaveCount(1);
     await expect(page.locator('#split-clear-btn')).toBeDisabled();
     await expect(page.locator('#camera-lock-btn')).toBeDisabled();
-    await selectCategoricalOutlierView(page);
+    await selectCategoricalOutlierView(page, ALTERNATE_CATEGORY_LABELS);
     // The alternate's latent space keeps 60 cells under the 50% cut.
     await expect(page.locator('#filter-count')).toHaveText(
       'Showing 60 of 120 cells',
@@ -409,7 +413,7 @@ test(
     );
     await settleRendering(page);
     const afterPublication = await capturePublishedView(page);
-    const afterCanvas = await page.locator('#glcanvas').screenshot();
+    const afterCanvas = await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES);
     const afterSvg = await exportSvg(
       page,
       testInfo,
@@ -568,9 +572,9 @@ test(
     await page.goto(CATALOG_DATASET_URL, {
       waitUntil: 'domcontentloaded',
     });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
-    await selectCategoricalOutlierView(page);
+    await selectCategoricalOutlierView(page, CATEGORY_LABELS);
     await openFigureExportDownload(page);
     await configureSmallPngExport(page);
     await page.evaluate(() => window.__sameNFrameGate.arm());
@@ -587,7 +591,7 @@ test(
     await expect(page.locator('#dataset-name')).toHaveText(
       ALTERNATE_DATASET_NAME,
     );
-    await selectCategoricalOutlierView(page);
+    await selectCategoricalOutlierView(page, ALTERNATE_CATEGORY_LABELS);
     const pausedBeforeRelease = await page.evaluate(
       () => window.__sameNFrameGate.inspect(),
     );
@@ -646,7 +650,7 @@ test(
     await page.goto(CATALOG_DATASET_URL, {
       waitUntil: 'domcontentloaded',
     });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
@@ -656,6 +660,7 @@ test(
     ).toContainText(ZERO_DATASET_NAME);
     await page.locator('#split-keep-view-btn').click();
     await expect(page.locator('.split-badge')).toHaveCount(2);
+    await waitForPageAtRest(page);
     const before = await capturePublishedView(page);
 
     await page.locator('#dataset-select').selectOption(ZERO_DATASET_OPTION);

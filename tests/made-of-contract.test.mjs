@@ -163,7 +163,7 @@ async function held(t, { own, made, changes: table }) {
   }
 }
 
-test('each way a field of one\'s own changes puts what was made of it out of date, everywhere alike, and nothing else', { timeout: 600_000 }, t => held(t, { own: OWN, made: MADE, changes: CHANGES }));
+test('each way a field of one\'s own changes puts what was made of it out of date, everywhere alike, and nothing else', t => held(t, { own: OWN, made: MADE, changes: CHANGES }));
 
 const agreed = mapping => ['field.consensus', {
   key: 'agreed', field: obs('cell_type'), mapping: mapping.map(([category, label]) => ({ category, status: 'consensus', label, voters: 3 })), settings: { minAnnotators: 1, threshold: 0.5 },
@@ -186,11 +186,11 @@ const AMONG_GROUPS = [
   ['the field deleted', [['field.delete', { field: obs('groups') }]], ['T of groups'], { gone: true }],
 ];
 
-test('a comparison of one group with every other cell reads which cells are in it, and not how the others are grouped', { timeout: 600_000 }, t => held(t, {
+test('a comparison of one group with every other cell reads which cells are in it, and not how the others are grouped', t => held(t, {
   own: OWN, made: { differential: { of: ['T of groups'], run: AGAINST_REST } }, changes: AMONG_GROUPS,
 }));
 
-test('a comparison within a category reads that category\'s cells, a number the cells are compared by its values, a consensus its labels', { timeout: 600_000 }, t => held(t, {
+test('a comparison within a category reads that category\'s cells, a number the cells are compared by its values, a consensus its labels', t => held(t, {
   own: [...OWN, agreed([['T', 'T cell'], ['B', 'B cell'], ['NK', 'NK cell']])],
   made: {
     differential: { of: ['T of groups', 'arm'], run: WITHIN },
@@ -207,7 +207,7 @@ test('a comparison within a category reads that category\'s cells, a number the 
 const leiden = resolution => ['compute.leiden', { resolution, key_added: 'leiden' }];
 const scored = gene => ['compute.score-genes', { gene_list: { name: 'activity', genes: [gene] }, key_added: 'activity', ctrl_size: 2, n_bins: 2 }];
 
-test('a change of a column of the file, or of clusters computed here, puts what was made of it out of date', { timeout: 600_000 }, t => held(t, {
+test('a change of a column of the file, or of clusters computed here, puts what was made of it out of date', t => held(t, {
   own: [leiden(1), scored('CD4')],
   made: {
     markers: { of: ['cell_type'], run: ['markers', { groupBy: 'cell_type', minCells: 2 }] },
@@ -227,7 +227,7 @@ test('a change of a column of the file, or of clusters computed here, puts what 
   ],
 }));
 
-test('an enrichment is out of date once the markers it read are others, not once they are the same again', { timeout: 600_000 }, async t => {
+test('an enrichment is out of date once the markers it read are others, not once they are the same again', async t => {
   const { page, asked } = await madePage(t, { markers: MADE.markers, enrichment: MADE.enrichment });
   const again = options => page.run('markers', options);
   await again({ minCells: 2 });
@@ -238,7 +238,7 @@ test('an enrichment is out of date once the markers it read are others, not once
   assert.deepEqual([names(after.analysis), after.figure.enrichment, 'enrichment' in after.history], [['enrichment'], ['the result it was read from is another now'], true]);
 });
 
-test('a result put back from a session says what it said before it was saved', { timeout: 600_000 }, async t => {
+test('a result put back from a session says what it said before it was saved', async t => {
   const { page, asked, base, jump } = await madePage(t, { differential: MADE.differential, markers: MADE.markers });
   for (const changes of [[], CHANGES[0][1]]) {
     for (const [type, params] of changes) await page.act(type, params);
@@ -253,7 +253,7 @@ test('a result put back from a session says what it said before it was saved', {
   }
 });
 
-test('the results another matrix or other gene names would close are those shown', { timeout: 600_000 }, async t => {
+test('the results another matrix or other gene names would close are those shown', async t => {
   const page = await openAnalysedPage(t);
   assert.equal(page.module.resultsShown(), 0);
   await page.run('composition', { cellTypes: 'cell_type', samples: 'donor', condition: 'condition' });
@@ -301,7 +301,7 @@ async function whileItRuns(page, name, during) {
   }
 }
 
-test('a run is of what there was when it was pressed, says what changed since, and is given again by a verify, which does it before the change', { timeout: 600_000 }, async t => {
+test('a run is of what there was when it was pressed, says what changed since, and is given again by a verify, which does it before the change', async t => {
   const page = await openAnalysedPage(t);
   for (const [type, params] of OWN) await page.act(type, params);
   let base = page.history.active.headId;
@@ -333,7 +333,7 @@ test('a run is of what there was when it was pressed, says what changed since, a
   }
 });
 
-test('a comparison of results is of those there were when it was pressed, and of no other after it ran again', { timeout: 600_000 }, async t => {
+test('a comparison of results is of those there were when it was pressed, and of no other after it ran again', async t => {
   const page = await openAnalysedPage(t);
   await page.run('markers', { groupBy: 'cell_type', minCells: 2 });
   const first = page.history.active.headId;

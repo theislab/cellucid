@@ -25,7 +25,7 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { applyUndoRedo, takeSteps, waitForHistory } from './helpers/state-history.mjs';
@@ -41,7 +41,7 @@ const CELL_TYPE = { source: 'obs', key: 'cell_type' };
 
 async function openCurrentUi(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
@@ -340,9 +340,13 @@ test('the figure page is filled, arranged and saved by hand in its window', asyn
   await expect.poll(async () => (await act(page, 'figure.page.get')).rows[0].panels.map(({ share }) => share)[0]).toBeLessThan(1);
   const [{ panels }] = (await act(page, 'figure.page.get')).rows;
   expect(panels[0].share + panels[1].share).toBeCloseTo(2, 6);
-  const shown = await sheet.locator('.figure-page-picture').evaluateAll(images => images.map(image => ({
-    wide: image.getBoundingClientRect().width, own: image.naturalWidth / image.naturalHeight, drawn: image.getBoundingClientRect().width / image.getBoundingClientRect().height,
-  })));
+  // A picture drawn anew has its own shape once it is read (`decode`); until then it has the one before.
+  const shown = await sheet.locator('.figure-page-picture').evaluateAll(async images => {
+    await Promise.all(images.map(image => image.decode()));
+    return images.map(image => ({
+      wide: image.getBoundingClientRect().width, own: image.naturalWidth / image.naturalHeight, drawn: image.getBoundingClientRect().width / image.getBoundingClientRect().height,
+    }));
+  });
   expect(shown[0].wide / shown[1].wide).toBeCloseTo(panels[0].width / panels[1].width, 2);
   for (const { own, drawn } of shown) expect(drawn).toBeCloseTo(own, 1);
 

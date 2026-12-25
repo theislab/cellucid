@@ -33,7 +33,7 @@ records why each part is built so: developer doc 40's index, "Where to change X"
 | A method whose later steps are sized by what its earlier steps make (a selection's genes, the groups left) | its chain's `second` (`app/compute/chain.js`), with `least` where the most those sizes could be says little | the run makes it once the first part ran; `price.js` says its price "up to", or "from" |
 | A Compute step's label, scanpy line or citation | `app/compute/methods/<id>.js` (`describe`, `code(params, read)`, `cite` with `when`), said of `define-method.js` `resolvedParams`; the lines' pieces (the cells, matrix, graph and root a run read) in `app/compute/methods/lines.js` | `app/compute/methods/index.js` (`recipeOutcome`: the outcome's `resolved` and `cite`); a new line: a chain in `scripts/lib/method-line-cases.mjs`, then `scripts/generate-method-lines.py` (`compute-method-lines-contract`) |
 | Which options of a method an agent's tool lists (the rest keep their defaults, listed by `compute.options`) | `app/compute/methods/define-method.js` (`isToolOption`: the essentials, the shared options, an option with `means`) | `app/actions/definitions/compute.js` (`paramsOf`: `x-tool: false`), `app/agent/bridge/mcp-tools.js` (the tool's schema), `app/compute/methods/index.js` (`optionAnswers`); `tests/compute-tools-budget.test.mjs` (`CEILING`) |
-| A diagnostic of a computed result | its declaration in `app/compute/methods/<id>.js` (`diagnostics`) | its builder and what one of its marks stands for in `app/compute/diagnostics.js` (`DIAGNOSTIC_BUILDERS[id] = {draw, marks}`; `tests/compute-diagnostics-contract.test.mjs` names one without a builder and holds each `marks` to what it draws), drawn by `app/analysis/ui/components/plot-panel.js` in `app/compute/ui/computed-list.js` |
+| A diagnostic of a computed result | its declaration in `app/compute/methods/<id>.js` (`diagnostics`) | its builder in `app/compute/diagnostics.js` (`DIAGNOSTIC_BUILDERS`) and what one of its marks stands for in `app/compute/diagnostic-marks.js` (`DIAGNOSTIC_MARKS`; `tests/compute-diagnostics-contract.test.mjs` names one without either and holds each `marks` to what it draws), drawn by `app/analysis/ui/components/plot-panel.js` in `app/compute/ui/computed-list.js` |
 
 ### A run and its results
 
@@ -167,7 +167,8 @@ records why each part is built so: developer doc 40's index, "Where to change X"
 | `table-reads.js` | How a mounted result's table is read for the page: once, by what its groups are called now, kept while it is one of the last two; both readings above are made of it. |
 | `diagnostic-reads.js` | What a diagnostic reads besides the result: a gene of the matrix it was computed from and its graph's joined cells, at the run's cells (`geneAtCells`, `joinedAtCells`), and the view's colors of them (`viewColorsAt`; `viewColorParts` and `sameColors` say whether they changed). |
 | `program-reads.js` | The gene programs of a result (`methods/gene-programs.js`) as Enrichment tests them: every gene's score in each, and what each program is called now, read once and kept while nothing of them changes. |
-| `diagnostics.js` | A result's diagnostics: the plot and the table each draws, from the result alone (`diagnosticOf`, `DIAGNOSTIC_BUILDERS`). Below. |
+| `diagnostics.js` | A result's diagnostics: the plot and the table each draws, from the result alone (`diagnosticOf`, `DIAGNOSTIC_BUILDERS`). Loaded once the first view stands, with the analyses' operations it computes by, or sooner by the first read of one. Below. |
+| `diagnostic-marks.js` | What is known of a diagnostic before it is drawn, which the page's start holds: which a result draws (`diagnosticsOf`), what one mark of each stands for (`DIAGNOSTIC_MARKS`), what its files are called. |
 | `carried-colors.js` | The colors a labeling keeps from the field it was made from: read before the mount (`shownCategoryColors`, with the palette each view chose for the field), given after it in every view (`carryCategoryColors`), the new categories in that palette and distinct from those kept (`data/distinct-colors.js`), the palette's name kept with them, in the `colors` domain the computation's step touches. |
 | `search.js` | A search: a computation on the queue that answers numbers and makes no step (`createComputeSearch`: `search`, `price`); planned as a run of the same params, its chain the method's `searchChain`, computed by `run.js` `search`; the sides as scope rows (`scopeRowsOf`). What the plot's Cut and Separate ask before they record a step. |
 | `ui/install.js`, `ui/family-rows.js` | Registers what draws Compute's rows with the accordion, and keeps the count in "Computed (n)"; the family rows shown and `focusComputeMethod` (the empty view's Make a UMAP: a row opened at a method, the keyboard on Run), apart so that what asks for a row at the start does not load them. |
@@ -716,7 +717,7 @@ the run holds to read the matrix once, and the matrix read (`passes`, `matrixRea
 `diagnosticOf` answers the plot of an existing plot type and the table each diagnostic draws, from the
 result alone: one builder a diagnostic in `DIAGNOSTIC_BUILDERS`.
 
-- **Marks.** Each builder says what one of its marks stands for (`marks`: `'cells'` where its plot
+- **Marks.** What one mark of each stands for is in `diagnostic-marks.js` (`marks`: `'cells'` where its plot
   holds a single cell's value, else `'groups'`), read before anything is drawn.
 - **Reads.** Only what its declaration names (`reads`, `reads.ranked`, `reads.colors`, `axes`); any
   other read is refused by name. An input is read as its kind is: a matrix one gene at a time, a graph
@@ -726,7 +727,7 @@ result alone: one builder a diagnostic in `DIAGNOSTIC_BUILDERS`.
   `by`, the cells' identity until another is), which is no part of the recipe. The answer names it
   (`by`), and what reads it for an agent counts it among the groups its numbers are of.
 - **Tables.** The one table is what the CSV writes (by `csv-export.js` `toCSVCell`;
-  `diagnosticFileName` names the files) and what `compute.result` answers. `tableBy`: a result's column
+  `diagnostic-marks.js` `diagnosticFileName` names the files) and what `compute.result` answers. `tableBy`: a result's column
   of the cells by any field's groups (`compute.result`'s `by`), by the by-group table's rules;
   `frameBy`: a table of the cells by them, the mean of each of its columns.
   `rankedGenes`: the one order of a selection's genes.

@@ -24,8 +24,8 @@ import { runGang } from '../../assets/js/numerics/engine/gang.js';
 import { heldOfChain } from '../../assets/js/numerics/engine/held.js';
 import { fillStream, openSender, placePiece, receiveArray, sendArray, streamWireOf } from '../../assets/js/numerics/engine/handoff.js';
 import { STREAM_SLOTS, inputLengthsOf, splitInputs } from '../../assets/js/numerics/engine/inline.js';
-import { layoutOf } from '../../assets/js/numerics/engine/layout.js';
-import { scratchSlotsOf } from '../../assets/js/numerics/engine/scratch.js';
+import { layoutOf, warmsKernels } from '../../assets/js/numerics/engine/layout.js';
+import { kernelScratchBytes, scratchSlotsOf } from '../../assets/js/numerics/engine/scratch.js';
 import { buffersOf, gatheredOf, isResident, outputStreamsOf, shapeOf } from '../../assets/js/numerics/program.js';
 import { abortReason, cancelled, isCancellation, onAbort } from '../../assets/js/utils/abort.js';
 import { fromWire } from '../../assets/js/utils/error-wire.js';
@@ -276,7 +276,7 @@ export async function runOnGang(gang, program, {
   const written = outputStreamsOf(program, specs, streams);
   // As a chain of one plans it: handed over, its inputs held by rows lie outside the arenas (`held.js`).
   const [byRows] = heldOfChain([{ program, S, specs, links: {}, wanted: [], members }], !shared);
-  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared, Object.fromEntries(Object.keys(written).map(name => [name, isResident(streams[name], slots)])), { handed: !shared, members, held: byRows, gathered: gatheredOf(program, S, params) });
+  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared, Object.fromEntries(Object.keys(written).map(name => [name, isResident(streams[name], slots)])), { handed: !shared, members, held: byRows, gathered: gatheredOf(program, S, params), warms: warmsKernels(program, members), kernelBytes: kernelScratchBytes(specs) });
   // As the page does: a stream's fill stops the run when it fails, and is stopped, and waited for, once the run is over.
   const stop = new AbortController();
   const unlink = onAbort(signal, () => stop.abort(abortReason(signal)));

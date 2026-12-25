@@ -123,7 +123,7 @@ test('the view card is an MCP App: listed, read as HTML with its wishes to the h
 
 test('a result passes its _meta to the card; a picture over a chat\'s bound is refused by name', async () => {
   const { env, token, tab } = await connected();
-  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: 'https://www.cellucid.com/?dataset=pancreas', version: '0.9.7' } };
+  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: 'https://app.cellucid.com/?dataset=pancreas', version: '0.9.7' } };
   const answers = [
     { result: { content: [{ type: 'text', text: '{}' }], isError: false, _meta: meta } },
     { result: { content: [{ type: 'image', data: 'A'.repeat(RELAY_BUNDLE.protocol.resultImageMaxBytes + 4), mimeType: 'image/png' }], isError: false } },
@@ -466,7 +466,7 @@ test('the caller going away, or an MCP cancellation, stops the call in the tab',
   assert.ok(tab.socket.messages().some(message => message.type === 'cancel' && message.id === calls[1].id));
 });
 
-test('a connection removed in Cellucid while its call runs: the call is stopped in the tab and the agent told, other connections untouched', { timeout: 20_000 }, async () => {
+test('a connection removed in Cellucid while its call runs: the call is stopped in the tab and the agent told, other connections untouched', async () => {
   const { env, token, tab } = await connected();
   const other = await connectAgent(worker, env, { tab });
   const calls = serveTab(tab.socket);
@@ -581,9 +581,9 @@ test('subscriptions/listen is acknowledged with no notification types and closed
   assert.deepEqual(events[0], { jsonrpc: '2.0', method: 'notifications/subscriptions/acknowledged', params: { _meta: { 'io.modelcontextprotocol/subscriptionId': 7 }, notifications: {} } });
   assert.deepEqual(events[1], { jsonrpc: '2.0', id: 7, result: { resultType: 'complete', _meta: { 'io.modelcontextprotocol/subscriptionId': 7 } } });
   // A Cellucid page (an allowed origin) reads it, as it reads every other answer of the endpoint.
-  const fromPage = await mcp(worker, env, token, listen.message, { ...listen.headers, Origin: 'https://www.cellucid.com' });
+  const fromPage = await mcp(worker, env, token, listen.message, { ...listen.headers, Origin: 'https://app.cellucid.com' });
   assert.equal(fromPage.status, 200);
-  assert.equal(fromPage.headers.get('Access-Control-Allow-Origin'), 'https://www.cellucid.com');
+  assert.equal(fromPage.headers.get('Access-Control-Allow-Origin'), 'https://app.cellucid.com');
   assert.equal(fromPage.headers.get('Vary'), 'Origin');
 });
 

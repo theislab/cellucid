@@ -95,6 +95,10 @@ test('a row is drawn anew only when what it is drawn from changed', () => {
   // A result computed from it (QC flags from QC metrics) does not: only a diagnostic that reads its dependants is drawn
   // again (`reads.dependants`), and Remove asks the list as it stands when it is pressed.
   assert.equal(rowDrawnFrom({ ...row, dependants: ['obs/outlier'] }), rowDrawnFrom(row));
+  // What changes under a person who has the row's plot open, or a name in it half typed, is written in place.
+  for (const [part, value] of [['otherCells', { sentence: 'It is of 900 cells; 800 are shown.' }], ['visitOnly', 'It is held for this visit only.']]) {
+    assert.equal(rowDrawnFrom({ ...row, [part]: value }), rowDrawnFrom(row), part);
+  }
   // A row object made again with the same facts (the list asked again after another result landed) is drawn from the same.
   assert.equal(rowDrawnFrom(structuredClone(row)), rowDrawnFrom(row));
 });

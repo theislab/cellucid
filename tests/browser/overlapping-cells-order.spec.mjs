@@ -12,7 +12,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 
@@ -114,7 +114,7 @@ for (const { label, reversed } of [
       obsm: { X_umap_2d: coordinates(2), X_umap_3d: coordinates(3) },
     });
     await page.goto(`/?sampleCatalog=${encodeURIComponent(root)}&dataset=overlapping-cells`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await waitForDatasetReady(page, CELLS);
     const field = { source: 'obs', key: 'sample' };
     await dispatch(page, 'color.by', { field });

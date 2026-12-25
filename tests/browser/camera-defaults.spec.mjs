@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseNavigationMode } from './helpers/dataset-ready.mjs';
 import { clickOnEdge } from './helpers/split-clicks.mjs';
@@ -203,7 +203,7 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
       `&dataset=${DATASET_ID}&acceptance=viewer-renderer-contracts`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
@@ -618,7 +618,7 @@ test('Orbit and Planar targets follow the sidebar-aware visual center, the sideb
       `&dataset=${DATASET_ID}&acceptance=sidebar-aware-camera-center`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
@@ -697,13 +697,10 @@ test('Orbit and Planar targets follow the sidebar-aware visual center, the sideb
   await page.mouse.move(panned.expectedX, panned.expectedY);
   const beforeZoom = panned.camera;
   await page.mouse.wheel(0, -80);
-  await page.evaluate(() => new Promise(resolve => {
-    requestAnimationFrame(() => requestAnimationFrame(resolve));
-  }));
+  await expect.poll(async () => (
+    (await readTargetVisualCenter(page)).camera.orbit.radius
+  )).toBeLessThan(beforeZoom.orbit.radius);
   const afterZoom = await readTargetVisualCenter(page);
-  expect(afterZoom.camera.orbit.radius).toBeLessThan(
-    beforeZoom.orbit.radius,
-  );
   expect(afterZoom.camera.orbit.target).toEqual(beforeZoom.orbit.target);
 
   await page.locator('#sidebar-toggle').click();
@@ -712,6 +709,7 @@ test('Orbit and Planar targets follow the sidebar-aware visual center, the sideb
   expect(collapsedPlanar.camera).toEqual(afterZoom.camera);
   await page.locator('#sidebar-toggle').click();
   await expect(page.locator('#sidebar')).not.toHaveClass(/hidden/);
+  await waitForTargetVisualCenter(page);
 
   const singlePick = await page.evaluate(() => {
     const viewer = window._cellucidViewer;
@@ -805,7 +803,7 @@ test('coarse LOD picking follows the rendered live and snapshot prefixes', async
       `&dataset=${DATASET_ID}&acceptance=coarse-lod-picking-prefix`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
@@ -1036,7 +1034,7 @@ test('unlocked mixed-mode panes render orbit anchors only in Orbit panes', async
       `&dataset=${DATASET_ID}&acceptance=per-pane-orbit-anchor`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
@@ -1121,7 +1119,7 @@ test('responsive sidebar CSS remains live and republishes the target center', as
       `&dataset=${DATASET_ID}&acceptance=responsive-sidebar-camera-center`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
@@ -1251,7 +1249,7 @@ test('the resize handle shown after the window widens takes a drag and a width b
       `&dataset=${DATASET_ID}&acceptance=responsive-sidebar-held-media`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Deterministic 3-D orbit fixture');
   await showMap(page, 3);
@@ -1310,7 +1308,7 @@ test('sidebar drag coalesces camera geometry without synchronous layout reads', 
       `&dataset=${DATASET_ID}&acceptance=sidebar-resize-performance`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
@@ -1368,7 +1366,7 @@ test('a 3-D dataset opens with every open cell in the picture, from any side and
     `/?sampleCatalog=${encodeURIComponent(SYNTHETIC_3D_ROOT)}&dataset=${DATASET_ID}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Corners of the box');
   await waitForTargetVisualCenter(page);
   expect(await farthestCellInPicture(page)).toBeLessThan(1);

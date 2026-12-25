@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { expect, test } from './helpers/test.mjs';
 import { appUrl, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
+import { listenForBrowsers } from './helpers/free-port.mjs';
 
 
 for (const { what, search, said } of [
@@ -28,7 +29,6 @@ for (const { what, search, said } of [
     await expect(failed.locator('.opening-step')).toHaveText(said);
     // Opening the same link again meets the same refusal: the way on leads.
     await expect(failed.locator('.opening-actions button')).toHaveText(['Open without this link', 'Try again']);
-    await expect(page.locator('#welcome-modal[open]')).toHaveCount(0);
     await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
     // Open without this link drops every parameter the link named its data
     // with, and keeps the page's own (the sample catalog).
@@ -51,18 +51,18 @@ test('the startup failure screen holds the keyboard and folds the technical mess
   await expect(failure).toHaveAttribute('role', 'alert');
   await expect(failure).toHaveAttribute('data-failure', 'browser');
   await expect(failure).toHaveCount(1);
-  await expect(failure.locator('.welcome-title')).toHaveText('This browser cannot run Cellucid');
-  await expect(failure.locator('.welcome-intro')).not.toContainText('AbortSignal');
+  await expect(failure.locator('.brand-title')).toHaveText('This browser cannot run Cellucid');
+  await expect(failure.locator('.brand-intro')).not.toContainText('AbortSignal');
   // The application behind it is out of reach: Tab stays on the screen.
   // WebKit, like Safari, moves to links and buttons with Option+Tab (plain
   // Tab reaches them only with "Press Tab to highlight each item" on).
   await page.keyboard.press(tabKey(testInfo.project.name));
   await expect(failure.getByRole('link', { name: 'Try again' })).toBeFocused();
-  const details = failure.locator('details.welcome-details');
+  const details = failure.locator('details.brand-details');
   await expect(details).not.toHaveAttribute('open', /.*/);
-  await expect(details.locator('.welcome-details-text')).toBeHidden();
+  await expect(details.locator('.brand-details-text')).toBeHidden();
   await details.locator('summary').click();
-  await expect(details.locator('.welcome-details-text')).toContainText('This browser lacks AbortSignal.any');
+  await expect(details.locator('.brand-details-text')).toContainText('This browser lacks AbortSignal.any');
   await page.screenshot({
     path: testInfo.outputPath(
       `startup-failure-${testInfo.project.name}.png`
@@ -102,8 +102,8 @@ test('a data link that does not open leaves Cellucid running and offers the ways
   // The host's own answer, said as the host's (`formats/io/byte-source.js`).
   const reason = /^missing-startup-link\.h5ad was not found at .* \(HTTP 404, not found\): the link or record does not exist, or it moved\. Check the link, or ask its owner\.$/;
   await expect(failed.locator('.opening-step')).toHaveText(reason);
-  await expect(failed.locator('.welcome-details-text')).toBeHidden();
-  await expect(failed.locator('.welcome-details-text')).toContainText('missing-startup-link.h5ad');
+  await expect(failed.locator('.brand-details-text')).toBeHidden();
+  await expect(failed.locator('.brand-details-text')).toContainText('missing-startup-link.h5ad');
   await expect(page.locator('.notification', { hasText: 'missing-startup-link.h5ad' })).toHaveCount(0);
   // A missing file stays missing however often it is asked for: the way on
   // the failure leads with is opening Cellucid without the link.
@@ -148,7 +148,7 @@ test('a browser whose graphics process hands back a lost context is told to relo
   const failure = page.locator('#cellucid-startup-failure');
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('data-failure', 'graphics');
-  await expect(failure.locator('.welcome-title')).toHaveText('The browser\u2019s graphics stopped working');
+  await expect(failure.locator('.brand-title')).toHaveText('The browser\u2019s graphics stopped working');
   await expect(failure).toContainText('Reload the page; if this happens again, restart the browser.');
   await expect(failure).not.toContainText(/shader/i);
   await expect(failure.getByRole('link', { name: 'Open Cellucid without this link' })).toHaveCount(0);
@@ -261,9 +261,9 @@ async function silentServer() {
     sockets.add(socket);
     arrived();
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenForBrowsers(server);
   return {
-    origin: `http://127.0.0.1:${server.address().port}`,
+    origin: `http://127.0.0.1:${port}`,
     inFlight,
     close: () => {
       for (const socket of sockets) socket.destroy();
@@ -314,8 +314,8 @@ for (const { name, search = '', held = null, address: named = null, phase, doing
       } else {
         const failed = page.locator('.opening-overlay[data-state="failed"]');
         await expect(failed).toBeVisible();
-        await expect(failed.locator('.welcome-details-text')).toContainText(`Startup stalled while ${doing}`);
-        await expect(failed.locator('.welcome-details-text')).toContainText(address);
+        await expect(failed.locator('.brand-details-text')).toContainText(`Startup stalled while ${doing}`);
+        await expect(failed.locator('.brand-details-text')).toContainText(address);
         await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
         await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
       }
@@ -388,7 +388,7 @@ test('a dataset that stops arriving before its first view is a data failure, not
   const failed = page.locator('.opening-overlay[data-state="failed"]');
   await expect(failed).toBeVisible();
   await expect(failed.locator('.opening-title')).toHaveText('The data could not be opened');
-  await expect(failed.locator('.welcome-details-text')).toContainText('Startup stalled while opening the dataset');
+  await expect(failed.locator('.brand-details-text')).toContainText('Startup stalled while opening the dataset');
   await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
   await expect(failed.getByRole('button', { name: 'Open without this link' })).toBeVisible();
   await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);

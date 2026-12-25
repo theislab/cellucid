@@ -17,11 +17,12 @@
  */
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { releaseVertexAttribute } from '../assets/js/rendering/gl-utils.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SOURCES = [join(ROOT, 'assets', 'js'), join(ROOT, 'assets', 'workers')];
@@ -70,7 +71,7 @@ test('no attribute in the web app is pointed at no buffer', () => {
     for (const path of sourceFiles(directory)) {
       const source = readFileSync(path, 'utf8');
       pointers += [...source.matchAll(ATTRIBUTE_POINTER)].length;
-      for (const line of nullPointers(source)) offenders.push(`${relative(ROOT, path)}:${line}`);
+      for (const line of nullPointers(source)) offenders.push(`${relativePath(ROOT, path)}:${line}`);
     }
   }
   assert.ok(pointers > 0, 'the check reads the attribute pointers it guards');

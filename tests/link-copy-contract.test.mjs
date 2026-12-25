@@ -8,7 +8,8 @@
  * - Only no answer opens it: a computer offline, a host that cannot be
  *   reached or says nothing, a web page in the host's place. A host's own
  *   answer (401, 403, 404, 5xx, a refusal of other websites) is said as it is.
- * - A read of what is not kept says so, at once, and can be asked again.
+ * - A read of what is not kept says so, at once, and can be asked again: that
+ *   a part is held, nothing, or that the storage gives no answer.
  * - Back online the host is asked once: the same version is read on, another
  *   is never read into the dataset shown, a refusal is said; the dataset
  *   stays open in each.
@@ -26,6 +27,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { genesApart, zipped } from './helpers/genes-apart.mjs';
+import { holdMachineAtRest } from './helpers/machine-at-rest.mjs';
 import { createLocks } from './helpers/opfs-on-disk.mjs';
 import { until } from './helpers/until.mjs';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
@@ -39,9 +41,11 @@ import { filesReadSignedIn, linksOnRecord, noAnswerOf } from '../assets/js/data/
 import { readersLeft } from '../assets/js/data/anndata-reader-client.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
 import { LocalDemoDataSource } from '../assets/js/data/local-demo-source.js';
+import { getOpeningProgress } from '../assets/js/data/opening-progress.js';
 import { ProviderRegistry } from '../assets/js/data/sources/registry.js';
 import { probeHttpResource } from '../assets/js/formats/io/byte-source.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
+import { storageWaitOf } from '../assets/js/utils/storage-wait.js';
 import { listKeptStores, removeKeptStores } from '../assets/js/data/anndata/transcode/space.js';
 
 // Every open cell, and every gene read for all of them: what an opening shows first, and the cells a gene is read for, follow
@@ -147,7 +151,8 @@ test('a file held in part opens, and a gene that is not held says so at once, as
   await leave(site, source);
 });
 
-test('back online, the host is asked once by itself; the same version is told once and kept as checked now', async t => {
+/** Who hears that this computer is online again: told by calling each. */
+function hearingOnline(t) {
   const online = new Set();
   globalThis.addEventListener = (type, listener, { signal } = {}) => {
     assert.equal(type, 'online');
@@ -155,6 +160,11 @@ test('back online, the host is asked once by itself; the same version is told on
     signal?.addEventListener('abort', () => online.delete(listener));
   };
   t.after(() => { delete globalThis.addEventListener; });
+  return online;
+}
+
+test('back online, the host is asked once by itself; the same version is told once and kept as checked now', async t => {
+  const online = hearingOnline(t);
   const site = browser(t);
   const url = site.put('/atlas.zarr.zip', ATLAS_ZIP);
   await visited(site, url, [2]);
@@ -249,6 +259,106 @@ test('a host that says nothing at all opens the copy after a link\'s first answe
   await until(() => copy.state === 'same', 'the question was answered');
   assert.equal((await geneOf(source, 9))[0], 9);
   await leave(site, source);
+});
+
+/** From now on `site`'s browser gives no answer from its file system: `asked` resolves once it was asked, `answer()` lets it. */
+function fileSystemSilent(site) {
+  const { storage } = site.disk.environment.navigator;
+  const { getDirectory } = storage;
+  const asked = promiseWithResolvers();
+  const answered = promiseWithResolvers();
+  storage.getDirectory = () => {
+    asked.resolve();
+    return answered.promise.then(() => getDirectory());
+  };
+  return {
+    asked: asked.promise,
+    answer() {
+      storage.getDirectory = getDirectory;
+      answered.resolve();
+    },
+  };
+}
+
+/**
+ * Let a silent storage answer (`answer`), and have it waited for as in any
+ * other test from then on: a wait made short for the silence would take a busy
+ * computer's answer for none.
+ */
+function answersAgain(answer) {
+  holdMachineAtRest();
+  answer();
+}
+
+test('on a storage slower than an opening waits for, a copy opens once it answers, and is never said to be held only in part', async t => {
+  const site = browser(t);
+  t.after(() => holdMachineAtRest());
+  const url = site.put('/lung.h5ad', LUNG);
+  const first = await visited(site, url);
+  holdMachineAtRest({ storageAnswerMs: 20 });
+  site.now('offline');
+  const silent = fileSystemSilent(site);
+  const opening = open(url);
+  opening.catch(() => {});
+  await silent.asked;
+  await until(() => storageWaitOf().remaining() === 0, 'the time an opening waits for the storage is over');
+  assert.equal(getOpeningProgress().snapshot().step, 'Reading the copy kept in this browser', 'what the person waits for, not the host');
+  answersAgain(silent.answer);
+  const source = await opening;
+  assert.deepEqual(await geneOf(source, 3), first.get(3));
+  await leave(site, source);
+});
+
+test('a copy whose storage gives no answer opens from its host once that says the version, asked again as it always is', async t => {
+  const online = hearingOnline(t);
+  const site = browser(t);
+  t.after(() => holdMachineAtRest());
+  const url = site.put('/lung.h5ad', LUNG);
+  const first = await visited(site, url);
+  holdMachineAtRest({ storageAnswerMs: 20 });
+  site.now('offline');
+  const silent = fileSystemSilent(site);
+  t.after(() => silent.answer());
+  let source = null;
+  let failure = null;
+  void open(url).then(opened => { source = opened; }, error => { failure = error; });
+  await silent.asked;
+  await until(() => storageWaitOf().remaining() === 0, 'the time an opening waits for the storage is over');
+  const asked = site.requests.length;
+  site.now('up');
+  assert.equal(site.requests.length, asked, 'nothing is asked of the host before the browser says it is online');
+  for (const listener of [...online]) listener();
+  await until(() => source !== null || failure !== null, 'the dataset open');
+  assert.equal(failure, null);
+  assert.equal(copyOf(source).state, 'same');
+  assert.deepEqual(await geneOf(source, 3), first.get(3));
+  silent.answer();
+  await leave(site, source);
+});
+
+test('a storage that does not say what is kept is said beside why the host did not answer: never that the copy is gone, nor nothing', async t => {
+  const site = browser(t);
+  t.after(() => holdMachineAtRest());
+  site.ranges = false;
+  const url = site.put('/atlas.zarr.zip', ATLAS_ZIP);
+  await visited(site, url, [2]);
+  holdMachineAtRest({ storageAnswerMs: 100 });
+  site.now('offline');
+  const unread = /^This browser's storage gives no answer yet/;
+  // The record of the link is read, what is kept of its file is not.
+  const silent = fileSystemSilent(site);
+  assert.match(saidOfCopy(await copyOrFailure(url)) ?? '', unread);
+  answersAgain(silent.answer);
+  await until(() => storageWaitOf().remaining() > 0, 'the storage is waited for again');
+  // Nor is the record.
+  holdMachineAtRest({ storageAnswerMs: 100 });
+  const answer = site.disk.environment.indexedDB.silence('requests');
+  const failure = await copyOrFailure(url);
+  assert.equal(failure.code, 'host-offline');
+  assert.match(saidOfCopy(failure) ?? '', unread);
+  answersAgain(answer);
+  await until(() => storageWaitOf().remaining() > 0, 'the storage is waited for again');
+  assert.equal(await copyOrFailure(url), 'the copy');
 });
 
 test('a copy that is gone is said beside why the host did not answer', async t => {
@@ -536,6 +646,75 @@ for (const [label, openList, openAgain] of [
     await leave(site, anew);
   });
 }
+
+test('what is held of a listed store is said as the storage says it when it is said: a part, no answer, or nothing', async t => {
+  const site = browser(t);
+  t.after(() => holdMachineAtRest());
+  const folder = serveList(site);
+  const show = async source => {
+    source.shownId = 'atlas';
+    await source.getMetadata('atlas');
+    return source;
+  };
+  const first = await show(await linkedFolder(folder));
+  await geneOf(first, 2);
+  await linksOnRecord();
+  await leave(site, first);
+
+  // A storage that is slow while the store opens has answered by the time a gene is chosen.
+  site.now('offline');
+  const listed = await linkedFolder(folder);
+  holdMachineAtRest({ storageAnswerMs: 50 });
+  const answer = site.disk.environment.indexedDB.silence('requests');
+  const opening = show(listed);
+  opening.catch(() => {});
+  await until(() => storageWaitOf().remaining() === 0, 'the time an opening waits for the storage is over');
+  answersAgain(answer);
+  const source = await opening;
+  assert.equal((await geneOf(source, 2))[0], 2);
+  await assert.rejects(geneOf(source, 9), { code: 'link-copy-part', message: 'This browser holds only part of The atlas, and this computer is offline.' });
+  // Nor is a silence said to be a "no" then.
+  holdMachineAtRest({ storageAnswerMs: 50 });
+  const answerOnceMore = site.disk.environment.indexedDB.silence('requests');
+  await assert.rejects(geneOf(source, 9), { code: 'link-copy-unread', message: "This browser's storage gives no answer yet to what it holds of The atlas, and this computer is offline." });
+  answersAgain(answerOnceMore);
+  await assert.rejects(geneOf(source, 9), { code: 'link-copy-part' });
+  await leave(site, source);
+
+  // The browser made room: the list stayed, what was read of the store went.
+  await keptCatalog().remove((await keptCatalog().list()).filter(record => record.kind !== 'dataset-list').map(record => record.path));
+  await assert.rejects(linkedFolder(folder).then(show), error => {
+    assert.equal(error.code, 'link-copy-none');
+    assert.match(error.message, /This browser holds no copy of The atlas, and this computer is offline\.$/);
+    return true;
+  });
+});
+
+test('a list does not advise the download of a file while the storage does not say whether it is kept', async t => {
+  const site = browser(t);
+  t.after(() => holdMachineAtRest());
+  site.ranges = false;
+  const folder = serveList(site);
+  const first = await linkedFolder(folder);
+  first.shownId = 'lung';
+  await first.getMetadata('lung');
+  await linksOnRecord();
+  await leave(site, first);
+
+  holdMachineAtRest({ storageAnswerMs: 50 });
+  const silent = fileSystemSilent(site);
+  const source = await linkedFolder(folder);
+  await source.listDatasets();
+  const [{ name, error }, ...others] = source.unlistedDatasets();
+  assert.deepEqual([name, error.code, others], ['Lung', 'link-copy-unread', []]);
+  assert.match(error.message, /serves lung\.h5ad only whole .*This browser's storage gives no answer yet/);
+  answersAgain(silent.answer);
+  await until(() => storageWaitOf().remaining() > 0, 'the storage is waited for again');
+  const again = await linkedFolder(folder);
+  assert.deepEqual((await again.listDatasets()).map(dataset => dataset.name), ['The atlas', 'Lung'], 'its download was kept');
+  await leave(site, source);
+  await leave(site, again);
+});
 
 test('a dataset a linked folder lists by its file is kept as only listed until it is opened, from its host or from the copy, and as opened from then on', async t => {
   const site = browser(t);

@@ -16,7 +16,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
 
@@ -48,7 +48,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -153,7 +153,15 @@ function headerGeometry(page, panelId, className) {
   }, { id: panelId, cls: className });
 }
 
-test('the controls of a panel header: outside its summary, at its right end, reached by keyboard, docking without toggling, Dock all, inside a shrunk window, and through the layout state domain', async ({
+/** Each step leaves the panels docked, as the next finds them. */
+async function dockAgain(page, ...ids) {
+  for (const id of ids) {
+    await control(page, id, 'accordion-dock-btn').click();
+    await expect(frameOf(page, id)).not.toHaveClass(/\baccordion-floating\b/);
+  }
+}
+
+test('the controls of a panel header: outside its summary, at its right end, reached by keyboard, docking without toggling', async ({
   page,
   browserName,
 }) => {
@@ -161,14 +169,6 @@ test('the controls of a panel header: outside its summary, at its right end, rea
   await openDataset(page);
   // WebKit, like Safari, tabs through buttons only with Option held.
   const tab = tabKey(browserName);
-  const openedSize = page.viewportSize();
-  // Each step leaves the panels docked, as the next finds them.
-  const dockAgain = async (...ids) => {
-    for (const id of ids) {
-      await control(page, id, 'accordion-dock-btn').click();
-      await expect(frameOf(page, id)).not.toHaveClass(/\baccordion-floating\b/);
-    }
-  };
 
   await test.step('no summary in the app contains an interactive element, in any panel state', async () => {
     expect(await nestedInteractive(page)).toEqual([]);
@@ -215,7 +215,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     await expect(analysisWindow).toHaveCount(0);
 
     // Docked and opened again from its header.
-    await dockAgain(PANEL);
+    await dockAgain(page, PANEL);
     await page.locator(`#${PANEL} > summary`).click({ position: { x: 24, y: 10 } });
     await expect(page.locator(`#${PANEL}`)).toHaveAttribute('open', '');
   });
@@ -255,7 +255,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
         await expectFloatingSettled(frameOf(page, PANEL));
       }
     }
-    await dockAgain(PANEL);
+    await dockAgain(page, PANEL);
   });
 
   await test.step('a panel toggles from the keyboard, and Tab reaches its controls next to it', async () => {
@@ -334,8 +334,15 @@ test('the controls of a panel header: outside its summary, at its right end, rea
       .toHaveCount(1);
     await expect(details).toHaveAttribute('open', '');
     expect(await toggles(page, PANEL)).toBe(2); // a torn-off panel opens
-    await dockAgain(PANEL);
+    await dockAgain(page, PANEL);
   });
+  expect(productErrors).toEqual([]);
+});
+
+test('floating panels come back: by Dock all, inside a window that shrinks, and through the layout state domain', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openDataset(page);
+  const openedSize = page.viewportSize();
 
   await test.step('Dock all brings every floating section back to its place', async () => {
     // With every section undocked the sidebar would stay a column
@@ -398,7 +405,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
       }
     }
     // The window in front first: in the shrunk screen it covers the other.
-    await dockAgain(OTHER_PANEL, PANEL);
+    await dockAgain(page, OTHER_PANEL, PANEL);
     await page.setViewportSize(openedSize);
   });
 
@@ -445,7 +452,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     // restore floats the panels it adds in the value's order, by id).
     await control(page, PANEL, 'accordion-dock-btn').click();
     await control(page, OTHER_PANEL, 'accordion-dock-btn').click();
-    expect(await sidebarOrder(page)).toEqual(docked);
+    await expect.poll(() => sidebarOrder(page)).toEqual(docked);
   });
   expect(productErrors).toEqual([]);
 });

@@ -160,10 +160,9 @@ test('a data host that fails for a moment is read to the end with its requests s
     // What the page made of the failure, for whoever reads this run.
     const said = await page.evaluate(async () => {
       const { getTransferLog } = await import('/assets/js/data/transfer-log.js');
-      const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
       return {
         transfers: getTransferLog().entries().map(entry => ({ status: entry.status, requests: entry.requests, retrying: entry.retrying, waiting: entry.waiting, detail: entry.detail })),
-        reads: getReadActivityLog().entries().map(activity => ({ label: activity.label, status: activity.status, requests: activity.requests, waiting: activity.waiting?.text ?? null })),
+        reads: window._cellucidReads.entries().map(activity => ({ label: activity.label, status: activity.status, requests: activity.requests, waiting: activity.waiting?.text ?? null })),
         notices: [...document.querySelectorAll('.notification')].map(notice => notice.textContent.trim().slice(0, 300)),
       };
     });

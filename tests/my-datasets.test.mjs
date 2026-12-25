@@ -32,6 +32,8 @@ import { indexedDbKeyValueStore } from '../assets/js/utils/indexed-db-store.js';
 import {
   setNextCellSubsetRequest, takeCellSubsetRequest, resetCellSubsetRequests, withdrawNextCellSubsetRequest,
 } from '../assets/js/data/cell-subset-policy.js';
+import { initMyDatasetsMenu } from '../assets/js/app/ui/modules/my-datasets/menu.js';
+import { cardDocument } from './helpers/card-dom.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import {
   KIND_LABELS, datasetKind, describeEntryFacts, describeListStatus, describeMenuItem, describeOpenCells, describeOrigin,
@@ -387,6 +389,14 @@ test('forgotten: the record and its file\'s handle; its saved states only when a
   await assert.rejects(forgetMyDatasets(['lung-atlas'], { ...options, savedStates: true, listSaved: async () => { throw silent; } }), silent);
   assert.deepEqual((await library.list()).map(entry => entry.id), ['lung-atlas']);
   assert.deepEqual([removed.length, handles.length], [1, 1]);
+  // So of a file whose handle cannot be read now; a link has none, and is forgotten.
+  await library.record({ ...FACTS, id: 'cells', name: 'cells', source: { kind: 'file', name: 'cells.h5ad', dataset: 'cells' }, link: null }, { counted: true });
+  const unread = { ...options, readHandles: async () => { throw silent; } };
+  for (const ids of [['cells'], null]) await assert.rejects(forgetMyDatasets(ids, unread), silent);
+  assert.deepEqual((await library.list()).map(entry => entry.id).sort(), ['cells', 'lung-atlas']);
+  assert.equal(handles.length, 1);
+  assert.deepEqual(await forgetMyDatasets(['lung-atlas'], unread), { datasets: 1, handles: 0, savedStates: 0, savedStatesHeld: 0 });
+  assert.deepEqual(await forgetMyDatasets(['cells'], options), { datasets: 1, handles: 1, savedStates: 0, savedStatesHeld: 0 });
   // The whole list: every handle too, whatever dataset it was of.
   await library.record(FACTS, { counted: true });
   assert.deepEqual(await forgetMyDatasets(null, options), { datasets: 1, handles: 9, savedStates: 0, savedStatesHeld: 0 });
@@ -509,6 +519,119 @@ test('a menu item: its name, where it comes from and when; the one open now; one
     hint: 'File · choose it again',
     title: 'Choose it again: this browser does not let a page reopen a file by itself.',
   });
+});
+
+/** The menu of My datasets on a page of its own: `show` draws it, `items` are what it lists, `press` is a person's press begun or ended. */
+function menuPage(t) {
+  const doc = cardDocument(t);
+  const heard = new Map();
+  const later = [];
+  doc.defaultView = {
+    innerWidth: 1000, innerHeight: 800,
+    addEventListener: (type, listener) => heard.set(type, listener),
+    setTimeout: run => later.push(run),
+  };
+  const [root, button, menu, status] = ['div', 'button', 'div', 'p'].map(tag => doc.createElement(tag));
+  root.append(button, menu, status);
+  doc.body.append(root);
+  menu.hidden = true;
+  const chosen = [];
+  const list = initMyDatasetsMenu({ root, button, menu, status }, { onChoose: ({ name }) => chosen.push(name), onAll: () => chosen.push('All…') });
+  t.after(() => list.destroy());
+  return {
+    doc, button, menu, chosen,
+    show: (entries, currentId = null) => list.render({ entries, currentId, now: NOW, way: () => 'click', note: '' }),
+    items: () => menu.querySelectorAll('.open-menu-item'),
+    names: () => menu.querySelectorAll('.open-menu-item-label').map(label => label.textContent),
+    press(target) { heard.get('pointerdown')({ button: 0, isPrimary: true, pointerId: 1, target }); },
+    release(target) {
+      heard.get('click')();
+      target.click();
+      for (const run of later.splice(0)) run();
+    },
+  };
+}
+
+const [LUNG, HEART, LIVER] = ['lung', 'heart', 'liver'].map(id => entry({ id, name: id }));
+
+test('the open menu says at once which dataset has opened, and every item stays the one it was, where it was, with the focus', (t) => {
+  const { doc, button, show, items, names, chosen } = menuPage(t);
+  // The dataset on the plot has just opened: it was listed before, and what is kept of it now is not read yet.
+  show([LUNG, HEART, LIVER], 'another');
+  assert.equal(button.textContent, 'Choose a dataset…');
+  button.click();
+  const before = items();
+  before[1].focus();
+  show([LIVER, LUNG, HEART], 'liver');
+  assert.equal(button.textContent, 'liver');
+  assert.deepEqual(names(), ['lung', 'heart', 'liver', 'All…'], 'nothing moves under the pointer');
+  assert.deepEqual(items(), before);
+  assert.equal(doc.activeElement, before[1]);
+  assert.deepEqual(before.map(item => item.getAttribute('aria-current')), [null, null, 'true', null]);
+  assert.equal(before[2].title, 'The dataset open now.');
+  before[2].click();
+  assert.deepEqual(chosen, [], 'it is not offered as one to open again');
+  button.click();
+  assert.deepEqual(names(), ['liver', 'lung', 'heart', 'All…'], 'opened again, the most recent is first');
+  assert.equal(doc.activeElement, items()[1], 'on the first that can be chosen');
+  items()[1].click();
+  assert.deepEqual(chosen, ['lung']);
+});
+
+test('an open menu lists the datasets once they are read, and keeps the keyboard when the item it was on goes', (t) => {
+  const { doc, button, show, items, names, chosen } = menuPage(t);
+  show(null);
+  button.click();
+  assert.deepEqual(names(), ['All…']);
+  const [all] = items();
+  assert.equal(doc.activeElement, all);
+  show([LUNG, HEART]);
+  assert.deepEqual(names(), ['lung', 'heart', 'All…']);
+  assert.equal(items()[2], all);
+  assert.equal(doc.activeElement, all);
+  items()[0].focus();
+  show([HEART]);
+  assert.deepEqual(names(), ['heart', 'All…']);
+  assert.equal(doc.activeElement, items()[0]);
+  items()[0].click();
+  all.click();
+  assert.deepEqual(chosen, ['heart', 'All…']);
+});
+
+test('an open menu keeps its datasets while the storage gives no answer, and lets go of one that an answer leaves out', (t) => {
+  const { doc, button, show, items, names, chosen } = menuPage(t);
+  const silence = currentId => show(null, currentId);
+  show([LUNG, HEART, LIVER], 'lung');
+  button.click();
+  const before = items();
+  before[1].focus();
+  silence('lung');
+  assert.deepEqual(names(), ['lung', 'heart', 'liver', 'All…'], 'no answer is not that they are gone');
+  assert.deepEqual(items(), before);
+  assert.equal(doc.activeElement, before[1]);
+  silence('liver');
+  assert.deepEqual(before.map(item => item.getAttribute('aria-current')), [null, null, 'true', null], 'which one is open now needs no storage');
+  show([LIVER, HEART], 'liver');
+  assert.deepEqual(names(), ['heart', 'liver', 'All…'], 'an answer that one is gone takes it away');
+  assert.equal(doc.activeElement, before[1]);
+  silence('liver');
+  before[1].click();
+  assert.deepEqual(chosen, ['heart'], 'one that stands can be opened');
+  button.click();
+  assert.deepEqual(names(), ['All…'], 'opened in the silence, a menu lists what is known then');
+});
+
+test('a press on an item of the open menu chooses it, though it leaves the list meanwhile', (t) => {
+  const { button, show, items, names, chosen, press, release } = menuPage(t);
+  show([LUNG, HEART]);
+  button.click();
+  const [, heart] = items();
+  press(heart);
+  show([LUNG]);
+  assert.deepEqual(names(), ['lung', 'heart', 'All…'], 'the list waits for the release');
+  release(heart);
+  assert.deepEqual(chosen, ['heart']);
+  assert.deepEqual(names(), ['lung', 'All…']);
 });
 
 test('a row of All…: one line under its name, and the facts behind it', () => {

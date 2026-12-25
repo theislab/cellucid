@@ -22,7 +22,7 @@ import { fileFields, keptAbout } from '../anndata/transcode/kept-format.js';
 import { CATALOG_FILENAME } from '../input-formats.js';
 import { LINK_KIND, keptCatalog } from './catalog.js';
 import { registerKeptPlace } from './room.js';
-import { askStorage } from '../../utils/storage-wait.js';
+import { askOnPress, askStorage } from '../../utils/storage-wait.js';
 
 const DIRECTORY = 'cellucid-links';
 /** The kind of the records of a list of datasets: the list, a link to it, the starting views it names. */
@@ -71,13 +71,16 @@ async function whereKept(environment, work, otherwise) {
 }
 
 /**
- * `whereKept` for what an opening waits for: `otherwise` too where the
- * storage gives no answer in time.
+ * What `work` finds, for an opening that waits for it: null where nothing is
+ * kept, undefined where the storage gives no answer in time.
  *
- * @type {typeof whereKept}
+ * @template T
+ * @param {Object} environment
+ * @param {(catalog: ReturnType<typeof keptCatalog>) => Promise<T|null>} work
+ * @returns {Promise<T|null|undefined>}
  */
-function inTime(environment, work, otherwise) {
-  return askStorage(environment, () => whereKept(environment, work, otherwise), otherwise);
+function inTime(environment, work) {
+  return askStorage(environment, () => whereKept(environment, work, null), undefined);
 }
 
 /** Write one record with what it says (`entries`). */
@@ -139,18 +142,19 @@ export async function keepLinkCopy({ locators, url, identity = null, about = nul
 }
 
 /**
- * What the link `locator` opened when it was last asked for, or null.
+ * What the link `locator` opened when it was last asked for, or null;
+ * undefined where the storage gives no answer in time.
  *
  * @param {string} locator
  * @param {Object} [environment]
- * @returns {Promise<{opening: Object, dataset: string|null, connection: string|null, checkedAt: number, about: Object|null, beside: boolean}|null>}
+ * @returns {Promise<{opening: Object, dataset: string|null, connection: string|null, checkedAt: number, about: Object|null, beside: boolean}|null|undefined>}
  *   `about`: what its file is, for a person; `beside`: whether anything else is kept of it
  */
 export function keptLinkCopy(locator, environment = globalThis) {
   return inTime(environment, async catalog => {
     const found = await read(catalog, await linkId(locator));
     return found === null ? null : { .../** @type {any} */ (found.said), about: found.about, beside: found.beside };
-  }, null);
+  });
 }
 
 /**
@@ -168,9 +172,19 @@ export function listLinkCopies(environment = globalThis) {
   }, []);
 }
 
-/** Whether anything is kept of the version `identity` names, but the record of a link to it. @returns {Promise<boolean>} */
+/**
+ * Whether anything is kept of the version `identity` names, but the record of
+ * a link to it: undefined where the storage gives no answer. For whoever says
+ * so, asked as it is said, and by a budget of its own (`askOnPress`).
+ *
+ * @param {Object|null} identity
+ * @param {Object} [environment]
+ * @returns {Promise<boolean|undefined>}
+ */
 export function keepsAnyOf(identity, environment = globalThis) {
-  return inTime(environment, async catalog => (await catalog.ofFile(await fileFields(identity))).some(record => record.kind !== LINK_KIND && record.persist), false);
+  return askOnPress(() => whereKept(environment, async catalog => (
+    (await catalog.ofFile(await fileFields(identity))).some(record => record.kind !== LINK_KIND && record.persist)
+  ), false), undefined);
 }
 
 /** Keep the dataset list `list` (its JSON) read at `url`. @returns {Promise<void>} */
@@ -178,9 +192,9 @@ export async function keepDatasetList(url, list, environment = globalThis) {
   if (!isLoopbackUrl(url)) await whereKept(environment, async catalog => write(catalog, { ...await listFields(url), id: await listId(url), entries: { list, checkedAt: Date.now() } }), undefined);
 }
 
-/** The dataset list last read at `url`, or null. @returns {Promise<{list: unknown, checkedAt: number}|null>} */
+/** The dataset list last read at `url`, null, or undefined where the storage gives no answer in time. @returns {Promise<{list: unknown, checkedAt: number}|null|undefined>} */
 export function keptDatasetList(url, environment = globalThis) {
-  return inTime(environment, async catalog => /** @type {any} */ ((await read(catalog, await listId(url)))?.said ?? null), null);
+  return inTime(environment, async catalog => /** @type {any} */ ((await read(catalog, await listId(url)))?.said ?? null));
 }
 
 /** Keep the starting view `bytes` of the digest `sha256`, read at `url` beside its dataset list. @returns {Promise<void>} */
@@ -190,7 +204,7 @@ export async function keepStartingView({ url, sha256, bytes }, environment = glo
   }), undefined);
 }
 
-/** The starting view of the digest `sha256`, or null. @returns {Promise<Uint8Array|null>} */
+/** The starting view of the digest `sha256`, null, or undefined where the storage gives no answer in time. @returns {Promise<Uint8Array|null|undefined>} */
 export function keptStartingView(sha256, environment = globalThis) {
-  return inTime(environment, async catalog => /** @type {any} */ ((await read(catalog, viewId(sha256)))?.said.bytes ?? null), null);
+  return inTime(environment, async catalog => /** @type {any} */ ((await read(catalog, viewId(sha256)))?.said.bytes ?? null));
 }

@@ -46,7 +46,7 @@ function linkSource(subset) {
 const SPEC = Object.freeze({ method: 'uniform', nObs: 1000, k: 100, seed: 7, specVersion: 1 });
 
 test('the address names a subsample only when its specification reproduces it', () => {
-  const browser = installBrowser('https://www.cellucid.com/?data=old');
+  const browser = installBrowser('https://app.cellucid.com/?data=old');
   try {
     const addressOf = subset => {
       prepareUrlForDatasetSelection({ datasetId: 'atlas', source: linkSource(subset), sourceType: 'link' }).commit();
@@ -152,8 +152,24 @@ function element(extra = {}) {
     dataset: {},
     children: [],
     ownerDocument: { createElement: tag => element({ tag }) },
-    replaceChildren(...nodes) { this.children = nodes; },
-    appendChild(node) { this.children.push(node); },
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const node of nodes) this.appendChild(node);
+    },
+    appendChild(node) {
+      node.parent = this;
+      this.children.push(node);
+    },
+    insertBefore(node, there) {
+      node.remove();
+      node.parent = this;
+      this.children.splice(this.children.indexOf(there), 0, node);
+    },
+    remove() {
+      const siblings = this.parent?.children ?? [];
+      if (siblings.includes(this)) siblings.splice(siblings.indexOf(this), 1);
+      this.parent = null;
+    },
     addEventListener(type, handler) { listeners.set(type, handler); },
     fire(type) { listeners.get(type)?.(); },
     // What is said on a refused box, and how often it was shown.
@@ -165,7 +181,7 @@ function element(extra = {}) {
 }
 
 test('the control keeps the open subsample\'s exact count until the share is edited', async () => {
-  const browser = installBrowser('https://www.cellucid.com/');
+  const browser = installBrowser('https://app.cellucid.com/');
   const previousOption = globalThis.Option;
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {
@@ -225,7 +241,7 @@ test('the control is the person\'s again once the new cells are open, while what
   // with "All 2,282,447 cells" chosen until it is in). The cells being open,
   // another share can be applied at once; the earlier restoring then says
   // nothing.
-  const browser = installBrowser('https://www.cellucid.com/');
+  const browser = installBrowser('https://app.cellucid.com/');
   const previousOption = globalThis.Option;
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {
@@ -249,6 +265,7 @@ test('the control is the person\'s again once the new cells are open, while what
     };
     const notes = [];
     const asked = [];
+    let meanwhile = () => {};
     const control = initSubsampleControl({
       dom, state, notify: text => notes.push(text), viewCarry, getCellSubset: () => subset,
       reopen: async cellSubset => {
@@ -257,6 +274,9 @@ test('the control is the person\'s again once the new cells are open, while what
         subset = cellSubset.mode === 'all' ? { ...subset, kept: null, spec: null }
           : { ...subset, kept: Uint32Array.from({ length: k }, (_, i) => i), spec: { method: 'uniform', nObs: n, k, seed: 0, specVersion: 1 } };
         state.pointCount = k;
+        // The page shows the control anew once the new cells are published.
+        control.refresh();
+        meanwhile();
         return { shown: true, inPlace: false };
       },
     });
@@ -282,6 +302,48 @@ test('the control is the person\'s again once the new cells are open, while what
     restores[1](['a reason']);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(notes, ['Not kept after reading the cells again — a reason']);
+
+    // What is typed before the reading has ended stays, and Apply with it: typed before the cells are published, or after.
+    const applied = async share => {
+      dom.percent.value = share;
+      dom.percent.fire('input');
+      dom.apply.fire('click');
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    const type = share => () => {
+      dom.percent.value = share;
+      dom.percent.fire('input');
+    };
+    for (const [moment, during] of [['after', type('25')], ['before', () => { type('25')(); control.refresh(); }]]) {
+      meanwhile = during;
+      await applied('10');
+      assert.deepEqual([dom.percent.value, dom.slider.value, dom.apply.disabled], ['25', '25', false], `typed ${moment} the cells are published`);
+      // With nothing typed meanwhile, the settings show the cells opened.
+      meanwhile = () => {};
+      await applied('12.34567');
+      assert.deepEqual([dom.percent.value, dom.apply.disabled], ['12.35', true]);
+    }
+    // Typed after the press while an action before it is still under way, so that the reading has not begun: it stays too.
+    const { getActions } = await import('../assets/js/app/actions/index.js');
+    for (const restored of restores.splice(0)) restored([]);
+    await getActions().idle();
+    let earlierEnds;
+    const unprovide = getActions().provide('view.clear', () => new Promise(resolve => { earlierEnds = resolve; }));
+    const earlier = getActions().dispatch('view.clear', {});
+    await applied('10');
+    const readings = asked.length;
+    type('25')();
+    earlierEnds({});
+    await earlier;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    unprovide();
+    assert.equal(asked.length, readings + 1, 'the reading began after what was typed');
+    assert.deepEqual([dom.percent.value, dom.slider.value, dom.apply.disabled], ['25', '25', false], 'typed before the reading began');
+    // Another file opened after it shows its own cells.
+    type('40')();
+    subset = { nObs: 500, kept: null, spec: null, prioritySeed: 0, autoFit: null, reproduced: null };
+    control.refresh();
+    assert.deepEqual([dom.percent.value, dom.apply.disabled], ['100', true]);
     control.destroy();
   } finally {
     globalThis.Option = previousOption;
@@ -313,7 +375,7 @@ test('auto-fit never fits a dataset to fewer than two cells, and the plan refuse
 });
 
 test('the control does not offer a share of fewer than two cells, and says why', async () => {
-  const browser = installBrowser('https://www.cellucid.com/');
+  const browser = installBrowser('https://app.cellucid.com/');
   const previousOption = globalThis.Option;
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {
@@ -356,7 +418,7 @@ test('the control does not offer a share of fewer than two cells, and says why',
 });
 
 test('the control says one short line, and every fact behind it is a row of its Details table', async () => {
-  const browser = installBrowser('https://www.cellucid.com/');
+  const browser = installBrowser('https://app.cellucid.com/');
   const previousOption = globalThis.Option;
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {
@@ -456,7 +518,7 @@ test('the control says one short line, and every fact behind it is a row of its 
 });
 
 test('a subsample is stratified and judged by a column of the file, by the name the page shows it by', async () => {
-  const browser = installBrowser('https://www.cellucid.com/');
+  const browser = installBrowser('https://app.cellucid.com/');
   const previousOption = globalThis.Option;
   globalThis.Option = class { constructor(text, value, _default, selected) { Object.assign(this, { text, value, selected }); } };
   try {
@@ -560,7 +622,7 @@ test('a number is read as typed in any locale: a decimal point or comma, and tho
 });
 
 test('a subsample a few cells short of every cell is never "All", and Apply opens exactly it', async () => {
-  const browser = installBrowser('https://www.cellucid.com/');
+  const browser = installBrowser('https://app.cellucid.com/');
   const previousOption = globalThis.Option;
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {

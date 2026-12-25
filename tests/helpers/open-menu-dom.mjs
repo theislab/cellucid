@@ -4,7 +4,7 @@
  * `initDatasetConnections` reads from `dom` (`userDataOpenBtn`,
  * `userDataOpenMenu`, `userDataFileItem`, `userDataFolderItem`,
  * `userDataFileInput`, `userDataFolderInput`). `activate()` on an item clicks
- * it, which opens that item's file input.
+ * it, which its menu hears as in a page, and opens that item's file input.
  */
 function createFakeDocument() {
   return {
@@ -13,13 +13,14 @@ function createFakeDocument() {
   };
 }
 
-/** `hidden`: the menu waits hidden; its button and items are shown. */
-function createElement(ownerDocument, { hidden = false } = {}) {
+/** `hidden`: the menu waits hidden; its button and items are shown. `within`: the element that holds this one. */
+function createElement(ownerDocument, { hidden = false, within = null } = {}) {
   const listeners = new Map();
   return {
     disabled: false,
     hidden,
     ownerDocument,
+    within,
     listeners,
     addEventListener(type, listener) {
       listeners.set(type, listener);
@@ -30,13 +31,14 @@ function createElement(ownerDocument, { hidden = false } = {}) {
     },
     scrollIntoView() {},
     contains(node) {
-      return node === this;
+      for (let each = node; each; each = each.within) if (each === this) return true;
+      return false;
     },
     focus() {
       ownerDocument.activeElement = this;
     },
     activate() {
-      return listeners.get('click')?.();
+      for (let each = this; each; each = each.within) each.listeners.get('click')?.({ target: this });
     },
   };
 }
@@ -59,11 +61,12 @@ function createInput() {
  */
 export function createOpenMenuDom({ fileInput = createInput(), folderInput = createInput() } = {}) {
   const ownerDocument = createFakeDocument();
+  const menu = createElement(ownerDocument, { hidden: true });
   return {
     userDataOpenBtn: createElement(ownerDocument),
-    userDataOpenMenu: createElement(ownerDocument, { hidden: true }),
-    userDataFileItem: createElement(ownerDocument),
-    userDataFolderItem: createElement(ownerDocument),
+    userDataOpenMenu: menu,
+    userDataFileItem: createElement(ownerDocument, { within: menu }),
+    userDataFolderItem: createElement(ownerDocument, { within: menu }),
     userDataFileInput: fileInput,
     userDataFolderInput: folderInput,
   };

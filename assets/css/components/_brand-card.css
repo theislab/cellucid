@@ -1,0 +1,237 @@
+/* components/_brand-card.css - The brand card.
+
+   One card for every screen that speaks for Cellucid as a whole rather than
+   for one panel: the standalone pages (404.html, privacy.html,
+   assets/auth/callback.html) and the screens shown when the app cannot run
+   (app/startup-failure.js, ui/core/code-load-watch.js, <noscript>). Each one
+   fills it with its own content in the same order: the wordmark, a calm
+   heading, one short sentence, clear actions, quiet links, and technical
+   detail folded away. The empty viewer's start (components/_start.css) and a
+   failed opening (components/_opening.css) take its buttons and its Details.
+
+   The main app imports it through components/_index.css; the standalone pages
+   through page.css. Page placement lives in layouts/_page.css. */
+
+/* =========================================================================
+   The card
+   ========================================================================= */
+
+.brand-card {
+  position: relative;
+  background: var(--color-surface-elevated);
+  border: var(--border-default);
+  box-shadow: var(--shadow-lg);
+  max-width: 420px;
+  width: 100%;
+}
+
+.brand-header {
+  margin: var(--space-3) var(--space-3) 0;
+  padding: var(--space-3) var(--space-3) var(--space-2-5);
+  text-align: center;
+  background: var(--color-surface-secondary);
+  border: var(--border-light);
+}
+
+.brand-header > a {
+  display: inline-block;
+  vertical-align: top;
+}
+
+/* The picture ends at the mark's edge, so the height less the padding is the
+   mark's. */
+.brand-logo {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: 48px;
+  padding: 2px 0;
+  object-fit: contain;
+  margin: 0 auto var(--space-1-5);
+}
+
+/* A header that carries only the wordmark has no line below it to space. */
+.brand-header > .brand-logo:last-child,
+.brand-header > a:last-child > .brand-logo {
+  margin-bottom: 0;
+}
+
+/* The logo a page names has its letters in the ink of a light surface. In the
+   dark theme the same picture with light letters stands in its room, here and
+   on the panel's brand card. Not on paper, which is white in either theme. */
+@media screen {
+  :root[data-theme="dark"] :is(.brand-logo, .sidebar-logo) {
+    content: url("../../img/cellucid-logo-dark.svg?v=f39d154b4252");
+  }
+}
+
+.brand-tagline {
+  font-size: var(--type-label);
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.brand-body {
+  padding: var(--space-3);
+}
+
+/* The calm heading: the card's one title, the size of a dialog title. */
+.brand-title {
+  font-size: var(--type-title);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-tight);
+  color: var(--color-text-primary);
+  margin: 0 0 var(--space-2);
+  text-align: center;
+}
+
+.brand-intro {
+  font-size: var(--type-body);
+  line-height: var(--leading-relaxed);
+  color: var(--color-text-secondary);
+  margin: 0 0 var(--space-3);
+  text-align: center;
+}
+
+/* =========================================================================
+   Actions: one row per choice, the first one filled
+   ========================================================================= */
+
+.brand-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.brand-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  width: 100%;
+  padding: var(--space-2-5) var(--space-3);
+  background: var(--color-surface-secondary);
+  border: var(--border-default);
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  text-decoration: none;
+  color: var(--color-text-primary);
+  transition: var(--transition-colors);
+}
+
+.brand-btn:hover {
+  background: var(--color-border-light);
+}
+
+.brand-btn-primary {
+  background: var(--color-text-primary);
+  border-color: var(--color-text-primary);
+  color: var(--color-text-inverse);
+}
+
+.brand-btn-primary:hover {
+  background: var(--color-interactive-primary-hover);
+}
+
+.brand-btn-icon {
+  font-size: var(--control-glyph-lg);
+  width: var(--space-6);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.brand-btn-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-0-5);
+}
+
+.brand-btn-title {
+  font-size: var(--type-title);
+  font-weight: var(--font-weight-medium);
+}
+
+.brand-btn-desc {
+  font-size: var(--type-label);
+  color: inherit;
+  opacity: var(--opacity-70);
+}
+
+.brand-btn-link {
+  background: transparent;
+}
+
+/* =========================================================================
+   Quiet links and folded detail at the foot of the card
+   ========================================================================= */
+
+.brand-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2-5) 0 0;
+  border-top: var(--border-width-1) solid var(--color-border-light);
+  list-style: none;
+  font-size: var(--type-label);
+}
+
+.brand-links li {
+  margin: 0;
+}
+
+.brand-links a {
+  color: var(--color-text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.brand-links a:hover {
+  color: var(--color-text-primary);
+}
+
+/* What went wrong, for whoever asks: the exact message, folded by default. */
+.brand-details {
+  margin: var(--space-3) 0 0;
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+}
+
+.brand-details > summary {
+  width: fit-content;
+  margin: 0 auto;
+  cursor: pointer;
+  color: var(--color-text-secondary);
+}
+
+.brand-details > summary:hover {
+  color: var(--color-text-primary);
+}
+
+.brand-details-text {
+  margin: var(--space-2) 0 0;
+  padding: var(--control-box-padding-y) var(--control-box-padding-x);
+  background: var(--color-surface-tertiary);
+  border: var(--border-width-1) solid var(--color-border-light);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+/* A phone: the card keeps a gutter and a smaller wordmark. */
+@media (max-width: 480px) {
+  .brand-header {
+    margin: var(--space-2-5) var(--space-2-5) 0;
+  }
+
+  .brand-logo {
+    height: 32px;
+    padding: 1px 0;
+  }
+
+  .brand-body {
+    padding: var(--space-2-5);
+  }
+}

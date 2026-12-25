@@ -135,8 +135,8 @@ test('health names the contract and the endpoints; a missing or weak secret or a
     { RELAY_SIGNING_KEY: 'short' },
     { ALLOWED_ORIGINS: '*' },
     { ALLOWED_ORIGINS: 'http://evil.example' },
-    { ALLOWED_ORIGINS: 'https://www.cellucid.com/' },
-    { ALLOWED_ORIGINS: 'https://www.cellucid.com,https://www.cellucid.com' },
+    { ALLOWED_ORIGINS: 'https://app.cellucid.com/' },
+    { ALLOWED_ORIGINS: 'https://app.cellucid.com,https://app.cellucid.com' },
     { PAIRING: undefined },
   ]) {
     const response = await send(worker, freshEnv(overrides), '/health');

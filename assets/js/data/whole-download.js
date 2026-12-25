@@ -103,20 +103,20 @@ function transcoded(format) {
  * without downloading anything: unchanged when a kept store of it opens
  * without it (a format that is one stream), with its kept download
  * (`downloaded`, with its page checksums `downloadedChecks`, which every
- * read of it is checked against) otherwise; null when nothing is kept.
+ * read of it is checked against) otherwise; null when nothing is kept, and
+ * undefined where the storage did not say so in time.
  *
  * @param {{url: string, name: string, size: number, identity?: Object}} resource
  * @param {{format?: string|null}} [options]
- * @returns {Promise<Object|null>}
+ * @returns {Promise<Object|null|undefined>}
  */
 export async function keptCopyOf(resource, { format = null } = {}) {
   const identity = resource.identity ?? null;
-  if (transcoded(format)) {
-    const manifest = await keptStoreManifest(identity);
-    if (manifest !== null && manifest.whole !== false) return resource;
-  }
+  const manifest = transcoded(format) ? await keptStoreManifest(identity) : null;
+  if (manifest && manifest.whole !== false) return resource;
   const kept = await findKeptDownload(identity, resource.name);
-  return kept === null ? null : Object.freeze({ ...resource, size: kept.file.size, downloaded: kept.file, downloadedChecks: kept.checks });
+  if (kept) return Object.freeze({ ...resource, size: kept.file.size, downloaded: kept.file, downloadedChecks: kept.checks });
+  return manifest === undefined ? undefined : kept;
 }
 
 /**
@@ -141,7 +141,7 @@ export async function keptCopyOf(resource, { format = null } = {}) {
  */
 export async function wholeFileOf(resource, { format = null, title = null, signal = null, opening = null, transferKey = resource.url } = {}) {
   const kept = await keptCopyOf(resource, { format });
-  if (kept !== null) return kept;
+  if (kept) return kept;
   const identity = resource.identity ?? null;
   const notice = text => (opening?.notice ?? (value => getOpeningProgress().notice(value)))(text);
   const step = text => (opening?.step ?? (value => getOpeningProgress().step(value)))(text);

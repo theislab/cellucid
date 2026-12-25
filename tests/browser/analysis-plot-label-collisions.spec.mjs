@@ -56,10 +56,15 @@
  *
  * 9. What a person writes on a plot (its title, its axes' names) stands over it
  *    and at its axes, clear of all the plot says itself, on the page and in
- *    its file; an axis whose ends they wrote is drawn from one to the other.
+ *    its file, and nothing of the plot in the room of its title; an axis whose
+ *    ends they wrote is drawn from one to the other.
  *
  * 10. The title over a color bar that lies stands clear of the bar in a font
  *    whose lines are taller than the interface's.
+ *
+ * A text stands where the layout puts it whatever rectangle the engine gives
+ * for it: Firefox's reaches past the letters, a Mac's by two pixels more, which
+ * every run of Firefox stands in for (`helpers/mac-webkit.mjs`, `text-boxes`).
  *
  * Every plot laid out for its size is laid out again when it is resized
  * (`plots/size-fit.js`), so the checks also resize a drawn plot.
@@ -579,7 +584,9 @@ test.describe('analysis plot label collisions', () => {
     test(`a legend of ${TYPES.length} rows above ${name} ends above the marks at every size, and a file has the room for it`, async ({ page }) => {
       /** Where the legend ends and the plot area begins, the names it says, and how high the plot area is. */
       const drawn = await page.evaluate(async ({ plotType: type, options: chosen, data: pageData }) => {
-        const [{ plotTypeOf }, { plotFileOf }] = await Promise.all([import('/assets/js/app/analysis/plots/plot-picture.js'), import('/assets/js/app/analysis/plots/plot-file.js')]);
+        const [{ plotTypeOf }, { plotFileOf }, { around, glyphCells }] = await Promise.all([
+          import('/assets/js/app/analysis/plots/plot-picture.js'), import('/assets/js/app/analysis/plots/plot-file.js'), import('/tests/browser/helpers/drawn-text.mjs'),
+        ]);
         const definition = await plotTypeOf(type);
         const host = document.getElementById('plot-host');
         const read = root => {
@@ -588,7 +595,7 @@ test.describe('analysis plot label collisions', () => {
           const names = [...root.querySelectorAll('.legendtext')];
           const area = root.querySelector('.cartesianlayer .plot, .barlayer, .violinlayer, .pielayer');
           const marks = [...area.querySelectorAll('path')].map(mark => mark.getBoundingClientRect()).filter(box => box.height > 0);
-          const titles = [...area.querySelectorAll('g.titletext')].map(title => title.getBoundingClientRect());
+          const titles = [...area.querySelectorAll('g.titletext')].map(title => around(glyphCells(title)));
           // What of the legend the toolbar would take the press of.
           const buttons = [...root.querySelectorAll('.modebar-btn')].map(button => button.getBoundingClientRect()).filter(({ width }) => width > 0);
           const covered = [...root.querySelectorAll('.legend .traces')].filter(entry => {
@@ -793,7 +800,8 @@ test.describe('analysis plot label collisions', () => {
             expect({ overlaps: drawn.overlaps.filter(isNew), outside: drawn.outside.filter(isNew) }, at).toEqual({ overlaps: [], outside: [] });
             if (width === 720) expect(names.filter(words => !drawn.items.some(({ key }) => key.endsWith(` ${words}`))), `not drawn at ${at}`).toEqual([]);
             const title = drawn.items.find(({ key }) => key.startsWith('title '));
-            const over = drawn.items.filter(item => item !== title && item.top < title.bottom - 0.5).map(({ key }) => key);
+            expect(title.bottom, `the title's room at ${at}`).toBeLessThanOrEqual(drawn.titleRoom);
+            const over = drawn.items.filter(item => item !== title && item.top < drawn.titleRoom - 0.5).map(({ key }) => key);
             expect(over, `not under the title at ${at}`).toEqual([]);
             for (const [side, range] of Object.entries(ends)) {
               for (const [end, value] of range.entries()) expect(drawn.ranges[side][end], `${side}, end ${end}, at ${at}`).toBeCloseTo(value, 6);
@@ -957,10 +965,9 @@ async function measureLabels(page, { modulePath = null, data = null, options = {
       await Plotly.Plots.resize(figure);
       await refitToSize(figure);
     }
-    // What is drawn, in host pixels. Text is measured by its glyphs' cells,
-    // not by its client rectangle or `getBBox`, which Firefox pads; Plotly
-    // frames an annotation by that padded box, so an annotation is measured
-    // by its frame only where the frame is drawn.
+    // What is drawn, in host pixels. Text is measured by its glyphs' cells, as
+    // the plot places it, not by its client rectangle or `getBBox`, which
+    // Firefox pads; an annotation by its frame only where the frame is drawn.
     const { around, glyphCells, onPage } = await import('/tests/browser/helpers/drawn-text.mjs');
     const hostBox = host.getBoundingClientRect();
     const inHost = ({ left, top, right, bottom }) => ({ left: left - hostBox.left, top: top - hostBox.top, right: right - hostBox.left, bottom: bottom - hostBox.top });
@@ -1021,7 +1028,8 @@ async function measureLabels(page, { modulePath = null, data = null, options = {
       const { range = [], type, tickformat } = figure._fullLayout[`${side}axis`] ?? {};
       return [side, range.map(value => (type === 'log' ? 10 ** value : value) * (tickformat?.endsWith('%') ? 100 : 1))];
     }));
-    return { items, overlaps, outside, ranges };
+    // What the plot is laid out under: its title's room.
+    return { items, overlaps, outside, ranges, titleRoom: figure._fullLayout.meta?.cellucidTitleRoom ?? 0 };
   }, { modulePath, data, options, width, height, minimumWidth, resizeTo });
 }
 

@@ -14,7 +14,7 @@
 // being looked at, every time.
 
 import { expect, test } from './helpers/test.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { sampleUrl } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
@@ -40,7 +40,7 @@ test('the statistics line names the active field of the view being shown', async
   });
 
   await page.goto(launchUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );

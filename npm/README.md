@@ -1,5 +1,5 @@
 <p>
-  <img src="https://raw.githubusercontent.com/theislab/cellucid-python/main/cellucid-logo.svg" alt="Cellucid logo" width="360">
+  <img src="https://raw.githubusercontent.com/theislab/cellucid-python/main/cellucid-logo.svg" alt="Cellucid logo" width="240">
 </p>
 
 # Cellucid
@@ -10,7 +10,7 @@ Cellucid is a free, open-source web app for single-cell data. Open a count
 matrix or an annotated file, find cell types, compare conditions and samples,
 and make figures. Your files are read in the browser and are not uploaded.
 
-**[Explore Cellucid](https://www.cellucid.com)**
+**[Explore Cellucid](https://app.cellucid.com)**
 
 ---
 
@@ -19,13 +19,13 @@ and make figures. Your files are read in the browser and are not uploaded.
 **This package is a name reservation. There is nothing to run here yet.**
 
 Cellucid is a web application, not a JavaScript library. It is hosted at
-[www.cellucid.com](https://www.cellucid.com) and driven from Python or R, which
+[app.cellucid.com](https://app.cellucid.com) and driven from Python or R, which
 serve your data locally and open it in the browser. No npm install is involved
 in normal use.
 
 The `cellucid` name is held on npm for one specific future purpose: a
 local-serving CLI (`npx cellucid`) for offline, air-gapped, or firewalled
-environments that cannot reach `www.cellucid.com`. If that ships, it will
+environments that cannot reach `app.cellucid.com`. If that ships, it will
 appear here and this README will describe it.
 
 Its version matches Cellucid's: each Cellucid release (the web app and the
@@ -38,7 +38,7 @@ Every version holds the same pointers.
 
 | You have | Do this |
 |----------|---------|
-| A browser | Go to [www.cellucid.com](https://www.cellucid.com) |
+| A browser | Go to [app.cellucid.com](https://app.cellucid.com) |
 | Python / Jupyter | `pip install cellucid` |
 | R | `remotes::install_github("theislab/cellucid-r")`, or `install.packages("cellucid")` once CRAN lists this version |
 
@@ -67,7 +67,7 @@ troubleshooting are covered in the
 
 | Resource | URL |
 |----------|-----|
-| Application | https://www.cellucid.com |
+| Application | https://app.cellucid.com |
 | Documentation | https://docs.cellucid.com/en/latest/ |
 | Web app source | https://github.com/theislab/cellucid |
 | Python package | https://pypi.org/project/cellucid/ |

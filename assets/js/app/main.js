@@ -45,7 +45,6 @@ import { captureDatasetSourceRecord } from './session/dataset-source-record.js';
 import { provideAnnDataCopyAction } from './history/anndata-copy-save.js';
 import { createSpool } from './exports/cell-exports.js';
 import { capturePageChrome, planPageChrome } from './state-serializer/ui-controls.js';
-import { downloadBlob } from './utils/download.js';
 import { datasetFactsOf } from './ui/modules/state/dataset-facts.js';
 import { saveAnnDataQuestions } from './ui/modules/state/save-anndata-dialog.js';
 import { cellucidCitationReader } from './citation.js';
@@ -57,9 +56,11 @@ import { createPublishedDatasetState } from './dataset/published-state.js';
 import { createUnkeptWorkGuard } from './unkept-work-guard.js';
 import { createSignOutQuestion } from './sign-out-question.js';
 import { showConfirmDialog } from './ui/components/confirm-dialog.js';
+import { pressEnded } from './ui/core/press-hold.js';
 import { listMyDatasets, recordDatasetHolds, recordDatasetOpened } from './library/my-datasets.js';
 import { lastDatasetToOpen } from './library/last-dataset.js';
-import { hasPendingConnectCode } from './agent/bridge/connect-code.js';
+import { readChatPreferences } from './agent/chat/preferences.js';
+import { holdSidePanel } from './agent/dock.js';
 import {
   createLatestDatasetPublicationContinuationOwner,
   createLatestDatasetReloadCoordinator
@@ -69,6 +70,7 @@ import { createDatasetChanges } from './dataset/reload.js';
 import { initDockableAccordions } from './dockable-accordions.js';
 import { getDockableAccordions, setDockableAccordions } from './dockable-accordions-registry.js';
 import { installStateDomains } from './state/domains/index.js';
+import { viewsSteady } from './state/managers/views-change.js';
 import { installCompute, loadComputeEngine } from './compute/actions.js';
 import { createReferences } from './compute/reference.js';
 import { datasetNaming } from './ui/modules/dataset-open-action.js';
@@ -79,6 +81,7 @@ import { focusComputeMethod } from './compute/ui/family-rows.js';
 import { METHODS, methodOf } from './compute/methods/index.js';
 import { createFindField } from './ui/find/find-field.js';
 import { createComputedData } from './compute/computed-data.js';
+import { resultName } from './compute/results.js';
 import { createComputedRefs } from './compute/refs.js';
 import { createOwnFileRefs } from './session/own-files.js';
 import { installSettingsActions } from './ui/modules/settings-actions.js';
@@ -88,7 +91,6 @@ import { readShownCaption } from './ui/modules/cinematic-camera/captions.js';
 import { describeOpenDataset } from './reads/dataset.js';
 import { createFigurePage } from './figure-page/index.js';
 import { createFigurePageWindow } from './ui/modules/figure-page/index.js';
-import { installAnalysisActions } from './analysis/actions.js';
 import { placeNoticeCards } from './notification-center.js';
 import { notices } from '../utils/notices.js';
 import { installMatrixShareNotices } from './matrix-share-notices.js';
@@ -112,9 +114,11 @@ import { MAPPING_CANDIDATES_ROUTE } from '../data/dataset-mapping.js';
 import { initBenchmarkControls } from './ui/modules/benchmark/benchmark-controls.js';
 import { describeOpeningFailure, LINK_DATASET_UNREAD, LINK_SESSION_UNREAD } from './ui/modules/dataset-connections.js';
 import { canonicalServerAddress } from './ui/modules/address-routing.js';
+import { localPicksOf } from './ui/modules/local-picks.js';
 import { parseSubsampleUrlParameters } from './subsample-url.js';
 import { setNextCellSubsetRequest, setTabCellSubsetRequest, withdrawNextCellSubsetRequest } from '../data/cell-subset-policy.js';
 import { getDataSourceManager } from '../data/data-source-manager.js';
+import { getReadActivityLog } from '../data/read-activity-log.js';
 import { getTransferLog } from '../data/transfer-log.js';
 import { collectKept, forgetLeft, removeUnreferred } from '../data/kept/room.js';
 import { keptCatalog } from '../data/kept/catalog.js';
@@ -143,7 +147,6 @@ import {
   isExplainedFailure
 } from '../data/data-source.js';
 import { ThemeManager } from '../utils/theme-manager.js';
-import { afterWelcome, holdStartupFor } from '../utils/startup-sequence.js';
 import { webStorage, STORAGE_NOT_KEPT } from '../utils/web-storage.js';
 import { debug } from '../utils/debug.js';
 import { getGitHubAuthSession } from './community-annotations/github-auth.js';
@@ -197,8 +200,8 @@ document.documentElement.dataset.codeStarted = 'true';
 debug.log('Starting…');
 
 
-/** How long the start's window waits for the person's last datasets before it shows without them. */
-const WINDOW_WAITS_MS = 400;
+/** How long the empty viewer waits for the person's last datasets before it shows its beginning without them. */
+const BEGINNING_WAITS_MS = 400;
 
 /** The page chrome sessions and saved states carry outside the history. */
 const PAGE_CHROME = Object.freeze({ capture: () => capturePageChrome(), plan: chrome => planPageChrome(chrome) });
@@ -268,12 +271,6 @@ void analytics.load();
     // Back from signing in at GitHub (`ui/core/auth-fragment-init.js`): the
     // visit goes on where it was left, in the GitHub sync dialog.
     const backFromGitHub = window.cellucidGitHubSignIn?.startedHere === true;
-    // Whether this visit may begin with the start's window: a refused link
-    // shows its refusal; in a frame the page around it introduces the viewer,
-    // and its reader keeps the keyboard, which a dialog that opens by itself
-    // would take from them; a page opened to approve an agent's connection
-    // (the relay's link) goes straight to that question (`app/agent/connect/`).
-    const mayShowWindow = refusedLink === null && !inViewerHost && window.parent === window && !backFromGitHub && !hasPendingConnectCode();
 
     const canvas = document.getElementById('glcanvas');
     const labelLayer = document.getElementById('label-layer');
@@ -322,46 +319,99 @@ void analytics.load();
     const admitDeferredControls = retireDeferredControls(document);
 
     if (themeSelect instanceof HTMLSelectElement) {
-      themeSelect.value = ThemeManager.getTheme();
-      themeSelect.addEventListener('change', () => {
-        ThemeManager.setTheme(themeSelect.value);
+      // The menu shows the choice (System, not the theme it means now), and
+      // records it as its preference (`data-session-preference`,
+      // `state-serializer/ui-controls.js`). A pick in the menu is the person's
+      // and is kept for the next visit; what a session, a history step or an
+      // action hands over (`session-preference`) is shown on this page alone.
+      const showThemeChoice = () => {
+        themeSelect.value = ThemeManager.getChoice();
+        themeSelect.dataset.sessionPreference = themeSelect.value;
+      };
+      const onThemeChoice = (event, take) => themeSelect.addEventListener(event, () => {
+        try {
+          take();
+        } finally {
+          showThemeChoice();
+        }
       });
+      showThemeChoice();
+      onThemeChoice('change', () => ThemeManager.setTheme(themeSelect.value));
+      onThemeChoice('session-preference', () => ThemeManager.showTheme(themeSelect.dataset.sessionPreference));
     }
 
-    // The start: its window, the logo that calls it up again, and the empty
-    // viewer's beginning. The person's last datasets are read before it
-    // shows, so that it does not move under them; a storage that is slow to
-    // answer does not hold it.
+    // The start: the empty viewer's ways to open data, and Start over in the
+    // Session panel, which a page of someone else's (a notebook's viewer, an
+    // embed) has not.
     const myLastDatasets = askDatabase(globalThis, () => listMyDatasets(), []);
     /** @type {ReturnType<typeof initSidebarLayout>|null} */
     let sidebarLayout = null;
     const start = createStart({
-      dialog: /** @type {HTMLDialogElement} */ (document.getElementById('welcome-modal')),
-      logo: /** @type {HTMLButtonElement} */ (document.getElementById('start-window-open')),
-      offersStartOver: !inViewerHost,
+      startOver: inViewerHost || window.parent !== window ? null : {
+        button: /** @type {HTMLButtonElement} */ (document.getElementById('start-over-btn')),
+        next: /** @type {HTMLElement} */ (document.getElementById('my-datasets-btn')),
+      },
       chosen: () => sidebarLayout?.datasetChosen(),
+      pickLocal: localPicksOf({
+        fileInput: /** @type {HTMLInputElement} */ (document.getElementById('user-data-file-input')),
+        folderInput: /** @type {HTMLInputElement} */ (document.getElementById('user-data-folder-input')),
+        view: window,
+      }).pick,
     });
     void myLastDatasets.then(entries => start.setRecent(entries));
-    if (startupIntent.shouldShowWelcome && mayShowWindow) {
-      // What waits for the window to close waits from now on. A start that
-      // failed meanwhile has its own screen, and no window over it.
-      holdStartupFor(Promise.race([myLastDatasets, new Promise(resolve => { setTimeout(resolve, WINDOW_WAITS_MS); })])
-        .then(() => (document.getElementById('cellucid-startup-failure') === null ? start.show() : undefined)));
+    /** The person's last dataset, where the address names nothing to open and the page can open it with no click. */
+    const lastDataset = startupIntent.namesWhatToOpen || refusedLink !== null
+      ? Promise.resolve(null)
+      : myLastDatasets.then(entries => lastDatasetToOpen(entries));
+    // Every opening is shown from its first moment: over the empty viewer
+    // while no dataset is shown, as a notification with Cancel otherwise.
+    /** @type {ReturnType<typeof createDataState>|null} */
+    let dataState = null;
+    const stopShowingOpenings = showOpeningProgress({
+      hasDataset: () => (dataState?.pointCount ?? 0) > 0,
+      beginning: start.beginning,
+      host: /** @type {HTMLElement} */ (document.querySelector('.plot-landmark')),
+      notifications,
+    });
+    // After what stands beside it is in the page, which takes its width from here.
+    if (readChatPreferences().open) holdSidePanel({ sidebar: /** @type {HTMLElement} */ (document.getElementById('sidebar')) });
+    // The opening of the dataset the start opens, from now on: the layers
+    // that resolve and read it join it, and it ends once the first view is
+    // drawn. A start that opens nothing shows the beginning at once, with the
+    // person's last datasets in it, so that it does not move under them; a
+    // storage that is slow to answer does not hold it.
+    const beginStartupOpening = title => {
+      if (startupOpening === QUIET_OPENING) startupOpening = beginOpening({ title, step: 'Starting Cellucid' });
+    };
+    const namedStart = dataLinkParam
+      ?? (remoteUrlParam !== null ? `the datasets at ${remoteUrlParam}` : null)
+      ?? (inViewerHost ? "the viewer host's dataset" : null)
+      ?? (sourceParam === 'remote' || isAnndataMode ? 'the dataset of this server' : null)
+      // A sample is named by its catalog once that answers (`nameStartupOpening`), never by its id.
+      ?? (requestedDataset !== null && sourceParam !== null ? requestedDataset : null)
+      ?? (sessionLinkParam !== null ? `the session at ${getProviderRegistry().publicFormOf(sessionLinkParam)}` : null)
+      ?? (requestedDataset !== null ? 'the sample dataset' : null);
+    if (namedStart !== null) beginStartupOpening(namedStart);
+    else if (refusedLink === null) {
+      void Promise.race([lastDataset, new Promise(resolve => { setTimeout(resolve, BEGINNING_WAITS_MS, null); })]).then(entry => {
+        if (entry !== null && !start.pressed) beginStartupOpening(entry.name);
+        // A catalog of its own mostly names a default, which opens soon.
+        else refreshEmptyViewer({ atOnce: !startupIntent.namesWhatToOpen });
+      });
     }
     // A browser that keeps nothing for this site (site data blocked, some
-    // private windows) runs Cellucid for this visit only: said once, after
-    // the welcome, so nothing kept is promised (`utils/web-storage.js`). A
-    // full store is not this: what could not be kept says so itself (the
-    // history's "no room left").
+    // private windows) runs Cellucid for this visit only: said once, so
+    // nothing kept is promised (`utils/web-storage.js`). A full store is not
+    // this: what could not be kept says so itself (the history's "no room
+    // left").
     if (webStorage('localStorage') === null) {
-      void afterWelcome().then(() => notifications.info(STORAGE_NOT_KEPT, {
+      notifications.info(STORAGE_NOT_KEPT, {
         category: 'data',
         duration: 0,
         title: 'Nothing is kept'
-      }));
+      });
     }
-    // Whatever is opened first, now or from the welcome, is read by the reader
-    // worker: its code arrives while this thread builds the viewer.
+    // Whatever is opened first is read by the reader worker: its code arrives while this thread builds the viewer.
     const readerCode = prewarmAnnDataReaderWorker();
     // The startup work before the first network wait (module evaluation, the
     // WebGL programs, the interface) would be one long task. It yields to
@@ -493,7 +543,7 @@ void analytics.load();
     // the only way out of the full-screen menu, so it works from now on rather
     // than from the end of the first dataset load.
     sidebarLayout = initSidebarLayout({
-      documentOwner: document, viewer, actions: getActions(), datasetOnItsWay: !startupIntent.shouldShowWelcome || start.pressed,
+      documentOwner: document, viewer, actions: getActions(), datasetOnItsWay: startupIntent.namesWhatToOpen || start.pressed,
     });
     // Settings and layout are actions from here: what a person changes is
     // recorded, and an agent, a notebook or a replay changes it the same way.
@@ -509,6 +559,7 @@ void analytics.load();
     );
 
     const state = createDataState({ viewer, labelLayer });
+    dataState = state;
     // A matrix read after its map: its pass said, its genes read on arrival.
     actionOwners.push(installMatrixShareNotices(state));
     // Parts of the dataset its reads find missing, and there again.
@@ -530,10 +581,12 @@ void analytics.load();
 
     // Expose state globally for dev tools
     window._cellucidState = state;
-    // The action registry and the memory model's report: what a test or a console reaches on a page that runs its
-    // bundle (a deployed site), where importing a module by its path gives a second instance of it that knows
-    // nothing of this page.
+    // The action registry, whether the views are whole, the reads under way and the memory model's report: what a test
+    // or a console reaches on a page that runs its bundle (a deployed site), where importing a module by its path gives
+    // a second instance of it that knows nothing of this page.
     window._cellucidActions = getActions();
+    window._cellucidViewsSteady = viewsSteady;
+    window._cellucidReads = getReadActivityLog();
     window._cellucidMemory = memoryReport;
     // Told at each change of what the memory model counts, and what it counts drawn by part then: a measurement of a
     // run reads the parts at each change, so a part held for less than any interval of a timer is counted too, and
@@ -543,9 +596,7 @@ void analytics.load();
 
     // Long reads of an AnnData file say how much is left while they run.
     actionOwners.push(showReadProgress({ notifications }));
-    // Every opening is shown from its first moment: over the empty viewer
-    // while no dataset is shown, as a notification with Cancel otherwise.
-    actionOwners.push(showOpeningProgress({ hasDataset: () => state.pointCount > 0, beginning: start.beginning, notifications }));
+    actionOwners.push(stopShowingOpenings);
     // A Google Drive or OneDrive file waiting on a sign-in says so, with its button.
     /** The history's Save file dialog (State › Session). */
     const openSaveFile = () => document.getElementById('history-share-btn')?.click();
@@ -573,23 +624,6 @@ void analytics.load();
       opener: () => document.getElementById('data-address-info-btn'),
     });
     actionOwners.push(showSourceSignIn({ notifications, onSignedOut: accounts => void askAfterSignOut(accounts) }));
-    // The opening of the dataset the start opens, from now on where the
-    // address names one: the layers that resolve and read it join it, and it
-    // ends once the first view is drawn. A start that opens nothing shows the
-    // beginning at once.
-    const beginStartupOpening = title => {
-      if (startupOpening === QUIET_OPENING) startupOpening = beginOpening({ title, step: 'Starting Cellucid' });
-    };
-    const namedStart = dataLinkParam
-      ?? (remoteUrlParam !== null ? `the datasets at ${remoteUrlParam}` : null)
-      ?? (inViewerHost ? "the viewer host's dataset" : null)
-      ?? (sourceParam === 'remote' || isAnndataMode ? 'the dataset of this server' : null)
-      // A sample is named by its catalog once that answers (`nameStartupOpening`), never by its id.
-      ?? (requestedDataset !== null && sourceParam !== null ? requestedDataset : null)
-      ?? (sessionLinkParam !== null ? `the session at ${getProviderRegistry().publicFormOf(sessionLinkParam)}` : null)
-      ?? (requestedDataset !== null ? 'the sample dataset' : null);
-    if (namedStart !== null) beginStartupOpening(namedStart);
-    else refreshEmptyViewer();
     // A session's link (?session=): its start is read while the interface is made, so the opening names what the
     // session is of before any of its data are asked for. It is opened once the interface stands, below.
     const sessionBytes = createListenerSet('the linked session\'s bytes');
@@ -616,8 +650,6 @@ void analytics.load();
       startupDataFailed = true;
       startup.fail(error);
       console.error('[Main] The data the address names did not open:', error);
-      // What the address asked for comes first; onboarding would cover it.
-      start.close();
       analytics.trackStartupFailure({ phase: startup.phase, error });
       const withoutLink = launchParameters.some(name => urlParams.has(name));
       // The reason itself is said; a refusal trying again cannot change
@@ -700,6 +732,7 @@ void analytics.load();
     async function confirmDatasetReplacement(transaction, change) {
       try {
         await unkeptWorkGuard?.confirmReplacement(change);
+        await datasetHistories?.whenResultsNamed();
       } catch (error) {
         if (isCancellation(error)) transaction.cancel();
         throw error;
@@ -820,7 +853,7 @@ void analytics.load();
     // The start lists the samples from their catalog alone: no file of a
     // sample is read before the person opens it.
     const sampleSource = dataSourceManager.getSource('local-demo');
-    if (sampleSource !== null) start.setSamples({ list: () => sampleSource.listDatasets(), again: () => sampleSource.refresh() });
+    start.setSamples(sampleSource === null ? null : { list: () => sampleSource.listDatasets(), again: () => sampleSource.refresh() });
 
     // Check if a viewer host (Python, Jupyter or R) opened this page
     let viewerHostSource = null;
@@ -1009,11 +1042,11 @@ void analytics.load();
               LAUNCH_LINK_PARAMETERS
             );
           } else {
-            void afterWelcome().then(() => notifications.info(
+            notifications.info(
               `${window.location.host} did not answer, so this is the copy of Cellucid this browser keeps. ` +
               'Files on this computer open as usual, and a dataset from a link as far as this browser holds it.',
               { category: 'connectivity', duration: 12_000, title: 'Opened without a connection' }
-            ));
+            );
           }
         } else if (
           healthResponse.status === 404 &&
@@ -1439,7 +1472,13 @@ void analytics.load();
     unkeptWorkGuard = createUnkeptWorkGuard({
       unkept: () => datasetHistories?.unkept() ?? null,
       unkeptIfLeft: () => datasetHistories?.unkeptIfLeft() ?? null,
-      onKept: listener => datasetHistories.onKept(listener),
+      waiting: () => computedData.waiting().map(resultName),
+      unnamed: () => datasetHistories?.resultsUnnamed() ?? false,
+      onKept: listener => {
+        const stops = [datasetHistories.onKept(listener), computedData.subscribe(listener), computedData.onLastingChange(listener)];
+        return () => stops.forEach(stop => stop());
+      },
+      pressEnded: () => pressEnded(document.body),
       ask: ({ title, message, signal }) => new Promise(resolve => {
         onAbort(signal, showConfirmDialog({
           title,
@@ -1456,7 +1495,7 @@ void analytics.load();
     // Whether a program that shows this page unseen may end it while nothing is asked of it.
     actionOwners.push(answerRest({
       atWork: () => getActions().atWork() || notifications.jobsUnderWay().length > 0,
-      keptHere: () => datasetHistories?.keptHere() ?? true,
+      keptHere: () => (datasetHistories?.keptHere() ?? true) && computedData.waiting().length === 0,
       againMs: () => computedData.againMs(),
     }));
     // The history written down or read out (methods, pseudocode, saved states, Share, Save in this browser).
@@ -1466,7 +1505,6 @@ void analytics.load();
       serializer: sessionSerializer,
       datasetFacts: datasetFactsOf({ state, dataSourceManager }),
       citation: cellucidCitationReader(),
-      download: (blob, filename) => downloadBlob(blob, filename),
       source: () => captureDatasetSourceRecord(dataSourceManager),
     }));
     // "Save AnnData with this state…": a new .zarr.zip of the dataset with the state shown applied, or the same
@@ -1489,7 +1527,6 @@ void analytics.load();
       // Where a person saves, and what a save into the folder does, asked in the State panel's dialog.
       ask: saveAnnDataQuestions,
       createSpool,
-      download: (blob, filename) => downloadBlob(blob, filename),
       notifications,
       // Whether the values of each computed result the state mounts are in this browser.
       computed: computedData,
@@ -1724,8 +1761,9 @@ void analytics.load();
     let analysisLoad = null;
     const loadAnalysis = () => analysisLoad ??= Promise.all([
       loadAppCode(() => import('./analysis/comparison-module.js')),
-      loadAppCode(() => import('./compute/ui/install.js'))
-    ]).then(([{ createComparisonModule }, { installComputeRows }]) => {
+      loadAppCode(() => import('./compute/ui/install.js')),
+      loadAppCode(() => import('./analysis/actions.js'))
+    ]).then(([{ createComparisonModule }, { installComputeRows }, { installAnalysisActions }]) => {
       if (applicationRetired || pageAnalysisSection === null) return null;
       comparisonModule = createComparisonModule({
         state,
@@ -1898,12 +1936,9 @@ void analytics.load();
     let startupOutcome = 'none';
     /** Whether the person chose nothing themselves since the controls exist. */
     const nothingChosen = () => !start.pressed && datasetReloadCoordinator.actionSequence === controlsLiveAt;
-    /** The person's last dataset, opened by the start itself (`library/last-dataset.js`). */
-    let lastDataset = null;
-    if (opensByItself && !urlParams.has('sampleCatalog')) {
-      const entries = await myLastDatasets;
-      if (nothingChosen()) lastDataset = await lastDatasetToOpen(entries);
-    } else if (opensByItself && sampleSource !== null) {
+    /** The dataset the start goes on with, where it opens no other (`library/last-dataset.js`). */
+    const goesOnWith = opensByItself ? await lastDataset : null;
+    if (opensByItself && urlParams.has('sampleCatalog') && sampleSource !== null) {
       // A catalog the address names opens with its default. One that names
       // none, or cannot be reached, leaves the empty viewer's beginning, which
       // lists its datasets or says why it cannot.
@@ -1972,12 +2007,14 @@ void analytics.load();
         }
       }
     }
-    if (lastDataset !== null && nothingChosen()) {
+    if (goesOnWith !== null && nothingChosen() && !startupOpening.cancelled) {
       await forgotten;
-      start.resumes(lastDataset);
-      // As a press on its row opens it, with the work on it.
-      if (await ui.startParts.openRecent(lastDataset, { goesOn: true })) startupOutcome = 'ready';
-      else start.didNotOpen(lastDataset);
+      // As a press on its row opens it, with the work on it. It has joined the start's opening by the next task, which
+      // is its own from then on: how it ends is said by what opens it, and a newer choice takes its place.
+      const opening = ui.startParts.openRecent(goesOnWith, { goesOn: true });
+      void yieldToMacrotask().then(() => startupOpening.dismiss());
+      if (await opening) startupOutcome = 'ready';
+      else start.didNotOpen(goesOnWith);
     }
     // The session the link names: on the data the link names too, once they are shown, else on its own. A dataset the
     // person chooses meanwhile wins. One that cannot be read leaves the data it was to be shown on open.
@@ -2028,7 +2065,7 @@ void analytics.load();
       keepForOffline().catch(error => debug.warn('[Main] This page was not kept to open offline:', error));
     };
     // What no opening waits for comes behind the one that is under way, or
-    // that a press in the start window begins: before, it would share the link
+    // that a press in the empty viewer begins: before, it would share the link
     // with its data, and a browser asks for a worker's script, the reader's,
     // behind every module and picture. First the reader's code; once a first
     // view stands, the analysis panel and what runs and prices Compute's
@@ -2038,7 +2075,11 @@ void analytics.load();
     const comeBehind = async () => {
       await readerCode;
       await firstViewStands(applicationSignal);
-      await Promise.all([loadAnalysis(), loadComputeEngine().catch(() => {})]);
+      const [tools, engine] = await Promise.all([loadAnalysis(), loadComputeEngine().catch(() => null)]);
+      // From here on the page asks for code only as something needs it.
+      document.documentElement.dataset.codeArrived = 'true';
+      // A Back leaves the page as it is from here on (`ui/core/code-load-watch.js`).
+      if (tools !== null && engine !== null) window.dispatchEvent(new Event('cellucid-code-is-in'));
       await openingAtRest(applicationSignal);
       if (typeof window.requestIdleCallback === 'function') {
         const idle = window.requestIdleCallback(collect, { timeout: 10_000 });

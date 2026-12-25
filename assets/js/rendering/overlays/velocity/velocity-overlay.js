@@ -1147,26 +1147,34 @@ export class VelocityOverlay extends OverlayBase {
    * @returns {boolean}
    */
   needsOwedFrames() {
-    if (!this.needsContinuousFrames()) return false;
     for (const viewId of this._presentedViewIds) {
-      const particles = this._particleByView.get(viewId);
-      if (particles !== undefined && !(particles.activeParticleCount > 0)) return true;
-      if (
-        particles !== undefined &&
-        particles.still === true &&
-        !this._holdsStillPicture(viewId, particles)
-      ) {
-        return true;
-      }
-      const spawn = this._spawnByView.get(viewId);
-      if (spawn === undefined || !(spawn.targetCount > 0)) continue;
-      if (spawn.building || spawn.dirty) return true;
-      if (!spawn.ready || !(spawn.tableSize > 0)) continue;
-      if (particles === undefined
-        || particles.activeParticleCount !== spawn.targetCount
-        || particles.readyGeneration !== spawn.generation) return true;
+      if (this.owesFramesTo(viewId)) return true;
     }
     return false;
+  }
+
+  /**
+   * Whether one view is owed such frames (`needsOwedFrames`): its flow is not
+   * yet the one its field, its cells and the settings make. A view not on
+   * screen is owed none.
+   * @param {string} viewId
+   * @returns {boolean}
+   */
+  owesFramesTo(viewId) {
+    if (!super.needsContinuousFrames() || this._contextLost || this._disposePending) return false;
+    if (!this._presentedViewIds.has(viewId)) return false;
+    const particles = this._particleByView.get(viewId);
+    if (particles !== undefined) {
+      if (!(particles.activeParticleCount > 0)) return true;
+      if (particles.still === true && !this._holdsStillPicture(viewId, particles)) return true;
+    }
+    const spawn = this._spawnByView.get(viewId);
+    if (spawn === undefined || !(spawn.targetCount > 0)) return false;
+    if (spawn.building || spawn.dirty) return true;
+    return spawn.ready && spawn.tableSize > 0
+      && (particles === undefined
+        || particles.activeParticleCount !== spawn.targetCount
+        || particles.readyGeneration !== spawn.generation);
   }
 
   handleContextLost() {

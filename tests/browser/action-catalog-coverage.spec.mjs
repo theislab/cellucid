@@ -11,7 +11,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 
@@ -21,7 +21,7 @@ test('once a dataset is open, every action is provided, every domain owned and e
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, 120);
   await waitForHistory(page);
   await waitForPageAtRest(page);

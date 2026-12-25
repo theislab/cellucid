@@ -20,7 +20,7 @@ import { PLACES } from '../../assets/js/words/place-names.js';
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, whenRecorded } from './helpers/dataset-ready.mjs';
 import { openSessionSection } from './helpers/panels.mjs';
 import { lookAt } from './helpers/walk.mjs';
@@ -72,7 +72,7 @@ async function open(page, id, bytes) {
     await fulfillFile(route, bytes);
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${id}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
 }
 

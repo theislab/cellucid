@@ -282,7 +282,7 @@ test('Drive, public: item and head go out together with the key, with no header 
   assert.equal(opened.file.resource.head.bytes.length, HEAD_BYTES);
   // The display link carries no key; the reads get it from the page.
   assert.ok(!opened.file.resource.url.includes('key='));
-  assert.deepEqual(Object.keys(opened.file.resource.access).sort(), ['changed', 'limited', 'provider', 'ref', 'signedIn', 'stale', 'unreadable', 'versioned']);
+  assert.deepEqual(Object.keys(opened.file.resource.access).sort(), ['changed', 'copy', 'limited', 'provider', 'ref', 'signedIn', 'stale', 'unreadable', 'versioned']);
   // A read Google holds back from the key is said for what it is.
   assert.match(opened.file.resource.access.unreadable, /without a Google sign-in for now/);
   const target = await resolveSourceAccess(opened.file.resource.access.ref);

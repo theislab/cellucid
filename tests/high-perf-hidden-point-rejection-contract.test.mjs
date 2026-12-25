@@ -4,6 +4,8 @@ import test from 'node:test';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 /**
  * Hidden points must be rejected before rasterization.
  *
@@ -87,11 +89,11 @@ async function readGlslModules(directory) {
     const source = await readFile(entryPath, 'utf8');
     if (!source.includes('#version 300 es')) continue;
     modules.push({
-      relativePath: path.relative(REPOSITORY_ROOT, entryPath),
+      relativePath: relativePath(REPOSITORY_ROOT, entryPath),
       source,
     });
   }
-  return modules.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  return modules.sort((a, b) => a.relativePath.localeCompare(b.relativePath, 'en'));
 }
 
 /** The innermost `{` enclosing `index`, or -1 at top level. */

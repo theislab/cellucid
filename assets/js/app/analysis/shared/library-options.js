@@ -12,13 +12,17 @@ import { ActionRefused } from '../../actions/dispatcher.js';
 import { geneSetNamed } from '../../../data/library/gene-sets.js';
 import { isLibraryValue, libraryValueName } from '../../../data/library/library-value.js';
 import { completeLibraryValue, describeLibraryFile, getLibraryFile } from '../../../data/library/store.js';
-import { LibraryRefused } from '../../../data/library/library-refused.js';
+import { LIBRARY_REFUSALS, LibraryRefused } from '../../../data/library/library-refused.js';
 import { organismOfGenes } from '../../../data/library/gene-tables.js';
+import { NO_ANSWER } from '../../../utils/storage-wait.js';
 import { fileBeside, readBeside } from './beside-file.js';
 import { geneIdentities } from './gene-sets.js';
 
-/** The line of a status where the library, or a file of it, is out of reach (`isOutOfReach`). */
+/** The line of a status where the library, or a file of it, is out of reach. */
 export const OUT_OF_REACH_LINE = 'The library cannot be reached';
+
+/** That line for what is out of reach by `error`: a person's own file is in this browser alone. @param {any} error */
+export const outOfReachLine = error => (error?.code === LIBRARY_REFUSALS.silent ? NO_ANSWER : OUT_OF_REACH_LINE);
 
 /**
  * An action's refusal for the library's (`LibraryRefused`), by the same code
@@ -151,7 +155,7 @@ export async function completeLibraryOptions(options, given, { type, organism = 
     for (const { entry, value } of named) {
       const beside = value === null ? fileBeside(adapter, entry.accepts) : null;
       if (value !== null) completed[entry.key] = await completeOption(entry, value, { onNotes, signal, address, environment });
-      else completed[entry.key] = beside === null ? (entry.explicitNone === undefined ? null : false) : await readBeside(beside, { kind: entry.accepts, signal });
+      else completed[entry.key] = beside === null ? (entry.explicitNone === undefined ? null : false) : await readBeside(beside, { kind: entry.accepts, signal, environment });
     }
   } catch (error) {
     throw libraryRefusal(error, type);

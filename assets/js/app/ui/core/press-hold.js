@@ -183,7 +183,8 @@ export function pressEnded(scope) {
  * Hold the redraws of `scope` while a press that began in it is under way.
  *
  * @param {Element} scope - What the redraws rebuild (or an ancestor of all of it).
- * @param {AbortSignal} signal - Ends the hold: a held redraw is dropped.
+ * @param {AbortSignal} [signal] - Ends the hold: a held redraw is dropped. A scope that lives as long as its elements
+ *   needs none.
  * @returns {(redraw: () => void) => void} Runs `redraw` now, or once the
  *   press under way has ended (the last redraw asked for during it; a redraw
  *   run meanwhile takes its place).
@@ -200,12 +201,14 @@ export function createPressHold(scope, signal) {
       redraw?.();
     },
   };
-  onAbort(signal, () => {
-    pending = null;
-    tracker?.waiting.delete(entry);
-  });
+  if (signal !== undefined) {
+    onAbort(signal, () => {
+      pending = null;
+      tracker?.waiting.delete(entry);
+    });
+  }
   return (redraw) => {
-    if (tracker !== null && !signal.aborted && held(tracker, scope)) {
+    if (tracker !== null && signal?.aborted !== true && held(tracker, scope)) {
       pending = redraw;
       tracker.waiting.add(entry);
       return;

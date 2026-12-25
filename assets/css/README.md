@@ -31,7 +31,7 @@
 
 ## Site Design Principles
 
-Every screen of www.cellucid.com is one product: the app, its dialogs, the
+Every screen of app.cellucid.com is one product: the app, its dialogs, the
 standalone pages (`404.html`, the reading pages `privacy.html`, `terms.html`
 and `accessibility.html`, the sign-in windows `assets/auth/callback.html` and
 `assets/auth/google.html`) and
@@ -41,8 +41,9 @@ the screens shown when the app cannot run (startup failure, code-load failure,
 1. **Tokens only.** Color, type, spacing, borders, shadows and motion come
    from `tokens/` and `themes/`; nothing is styled inline or with a raw value.
 2. **Light and dark.** A page follows the theme the visitor chose in the app
-   (`theme-init.js`) on the viewer's backdrop, and reads in both.
-3. **Composition.** The brand card (`components/_welcome.css`): the wordmark,
+   (`theme-init.js`; with System, the computer's, as it changes) on the viewer's
+   backdrop, and reads in both.
+3. **Composition.** The brand card (`components/_brand-card.css`): the wordmark,
    one calm heading, one short sentence, then clear actions (the first one
    filled), quiet links at the foot. A reading page widens the card; it does
    not add a second look.
@@ -70,7 +71,7 @@ app's own copy of that surface (the startup failure screen) uses too.
 ## Sidebar Control Standard
 
 The sidebar, its floating (undocked) panels, the phone full-screen sheet, the
-analysis windows, the dialogs (the start's window, license, confirm, figure export,
+analysis windows, the dialogs (license, confirm, figure export,
 community annotation, and the app dialogs: Cite, Share, Stored, My datasets), notifications, the selection bar, the view title chips,
 the camera-path transport bar and the info popovers are one product. Every control pattern below has exactly
 one implementation: one rule set in `components/_controls.css` or
@@ -119,7 +120,7 @@ a control sits), never a second look for a control.
 | Collapsible sub-section | `div.disclosure` > `button.disclosure-header[aria-expanded][aria-controls]` + `div.disclosure-content[hidden]`; in a `.disclosure-list` | `createDisclosure`; `bindDisclosure` for template or static markup (`[data-static-disclosure]`) |
 | Collapsible section of a panel (Session › Subsampling, Data mapping) | `div.control-block.disclosure.disclosure-inline.session-disclosure` > `.disclosure-header-row` (`h3.section-title.session-disclosure-heading` > `button.disclosure-header` with `.disclosure-title`, a one-line `.disclosure-desc` summary shown while collapsed, `.disclosure-chevron`; then the `.info-btn`) + `div.disclosure-content[hidden]`; open state kept per viewer in `localStorage` | `initSessionSections` (`ui/modules/session-sections.js`) |
 | Details (the facts behind a short summary: the Dataset box, Cells to open; the summary beside an expanded analysis, without the disclosure) | `div.disclosure.disclosure-inline.details-disclosure` titled "Details" > `dl.fact-list` of label and value rows (a value's longer text is its `title`) | `createFactList`, or `renderFactList` into one that stands (rows `{label, value, title?, href?, lines?}`) |
-| Dialog (every modal: Cite, Share, Stored, My datasets, the license, a confirmation, the figure export's warnings, the history's dialogs, agent approvals) | native `dialog.app-dialog` opened with `showModal()` > `.app-dialog-header` (the title in an `h2`, its (i), the ×) + `.app-dialog-body` (+ `.app-dialog-actions`: compact buttons at the end, the one that commits last); a dialog that brings its own card (the start's window, the community annotation dialogs) is `dialog.dialog-layer` over the whole screen holding it; its height leaves `--dialog-foot-room` free under it, the place of the notifications' line | `createDialogHead` for a dialog built in JS, and `wireAppDialog` (both `components/app-dialog.js`) — the only modal implementation: no overlay `div`, no `aria-modal`, no Tab trap of its own |
+| Dialog (every modal: Cite, Share, Stored, My datasets, the license, a confirmation, the figure export's warnings, the history's dialogs, agent approvals) | native `dialog.app-dialog` opened with `showModal()` > `.app-dialog-header` (the title in an `h2`, its (i), the ×) + `.app-dialog-body` (+ `.app-dialog-actions`: compact buttons at the end, the one that commits last); a dialog that brings its own card (the community annotation dialogs) is `dialog.dialog-layer` over the whole screen holding it; its height leaves `--dialog-foot-room` free under it, the place of the notifications' line | `createDialogHead` for a dialog built in JS, and `wireAppDialog` (both `components/app-dialog.js`) — the only modal implementation: no overlay `div`, no `aria-modal`, no Tab trap of its own |
 
 ### Rules
 
@@ -345,8 +346,10 @@ Dynamic values should flow through CSS variables and data attributes so CSS stay
   `tests/runtime-custom-properties-contract.test.mjs`, which compares the
   names the scripts set with the names registered.
 - Theme changes are driven by `assets/js/utils/theme-manager.js`:
-  - persists `cellucid_theme` (`light` or `dark`)
-  - sets `document.documentElement.dataset.theme`
+  - keeps the choice (`light`, `dark` or `system`) apart from the theme in force
+    (`light` or `dark`; with `system`, the computer's, followed while the page is open)
+  - persists the person's choice as `cellucid_theme`
+  - sets `document.documentElement.dataset.theme`, the theme in force
   - emits `cellucid:theme-change` with `{ detail: { theme } }`
 
 ### Plotly Theming
@@ -365,7 +368,8 @@ current theme owner:
 1. Create `assets/css/themes/_my-theme.css` defining the full `--color-*` semantic token set under `[data-theme="my-theme"]`.
 2. Add it to `assets/css/themes/_index.css`.
 3. Update `types/design-tokens.d.ts` (`ThemeName`) to include the new theme.
-4. Update `assets/js/utils/theme-manager.js` (`VALID_THEMES`) and `index.html` (Theme `<select>`).
+4. Update `assets/js/utils/theme-manager.js` and `assets/js/app/ui/core/theme-init.js`
+   (the themes and the choices each accepts) and `index.html` (Theme `<select>`).
 5. Run both validation commands listed below.
 
 ## Validation

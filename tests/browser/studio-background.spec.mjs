@@ -13,8 +13,9 @@
  */
 
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
@@ -53,7 +54,7 @@ async function openFixture(page) {
     `/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
 }
@@ -69,6 +70,7 @@ async function setControl(page, id, value) {
     }
     element.dispatchEvent(new Event('change', { bubbles: true }));
   }, [id, value]);
+  await whenActionsDone(page);
 }
 
 async function nextFrames(page, count = 2) {
@@ -186,10 +188,14 @@ async function presentedPlanarity(page, viewId) {
 
 async function expectStudioFrame(page, { panes, label }) {
   await resetProbe(page);
-  // Force a frame: re-selecting the active navigation mode publishes none.
-  // The viewer re-arms its frame callback at the start of every frame, so two
-  // frames from here contain the one this mutation invalidated.
-  await page.evaluate(() => window._cellucidViewer.setPointSize(3));
+  // Force a frame: the setting's own can have been drawn before the count
+  // began, and a size the points have already publishes none. The viewer
+  // re-arms its frame callback at the start of every frame, so two frames from
+  // here contain the one the second size invalidated.
+  await page.evaluate(() => {
+    window._cellucidViewer.setPointSize(4);
+    window._cellucidViewer.setPointSize(3);
+  });
   await nextFrames(page, 2);
   const probe = await readProbe(page);
   expect(probe.nonFinite, `${label}: non-finite studio uniforms`).toEqual([]);

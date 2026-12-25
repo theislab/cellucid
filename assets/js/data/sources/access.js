@@ -6,7 +6,7 @@
  * a pre-authenticated URL that expires (OneDrive) registers the file's
  * access here: `target({refresh})` answers the URL and headers the next
  * request goes to, `{url, headers?, expiresAt?}`. The file's resource then
- * names only `{provider, ref, stale, changed, unreadable, limited, versioned, signedIn}`
+ * names only `{provider, ref, stale, changed, unreadable, limited, versioned, signedIn, copy}`
  * (`stale`: statuses beyond 401 that mean the target went stale; `changed`:
  * statuses that mean the version the target names is gone, a file replaced
  * since it was opened; `unreadable`: what an answer the page is not let read
@@ -14,7 +14,8 @@
  * this provider -- whose quota it is --, or null; `versioned`: whether the
  * provider can tell that the version the file was opened as still holds,
  * `confirmVersion`; `signedIn`: whether it is read with the person's
- * sign-in, `../link-copy.js`), which crosses to the
+ * sign-in, `../link-copy.js`; `copy`: whether it is opened from this
+ * browser's copy, there too), which crosses to the
  * AnnData reader worker like any plain record. The worker asks for a target
  * when it needs one (`{event: 'source-access'}`, answered by the reader
  * client from `resolveSourceAccess`), holds it in memory only, and shares it
@@ -66,21 +67,23 @@ const revokeListeners = createListenerSet('a source access revoked');
 /**
  * Register one file's access; the descriptor goes into its resource.
  *
- * @param {{provider: string, target: (request: {refresh: boolean, claims: Array<Function>}) => Promise<{url: string,
+ * @param {{provider: string, target: (request: {refresh: boolean, claims: Array<Function>, patient: boolean}) => Promise<{url: string,
  *   headers?: Object<string, string>, expiresAt?: number}>, stale?: number[], changed?: number[],
  *   unreadable?: {text: string, confirm: () => Promise<boolean>}|null, limited?: string|null,
- *   version?: {confirm: () => Promise<boolean>}|null, signedIn?: boolean, released?: (() => void)|null}} options
+ *   version?: {confirm: () => Promise<boolean>}|null, signedIn?: boolean, copy?: boolean, released?: (() => void)|null}} options
  *   `unreadable.text`: what an answer the page is not let read means at this
  *   provider; `unreadable.confirm()`: whether the provider's own evidence says
  *   the file is unreadable now; `limited`: a sentence saying what a rate
  *   limit means here; `version.confirm()`: whether the version the file was
- *   opened as still holds, rejecting where nothing says; `signedIn`: it is read with the person's sign-in;
+ *   opened as still holds, rejecting where nothing says; `signedIn`: it is read with the person's sign-in; `copy`: the
+ *   file is opened from this browser's copy (`data/link-copy.js`), and `target` fails until its host confirmed the version,
+ *   and waits for that where the asker is `patient`;
  *   `released`: told once the access was let go; `target`'s `claims`: the asking reader's claims of a
  *   wait on the person its sign-in asks (`utils/person-wait.js` `awaitPerson`)
  * @returns {Readonly<{provider: string, ref: string, stale: number[], changed: number[], unreadable: string|null,
- *   limited: string|null, versioned: boolean, signedIn: boolean}>}
+ *   limited: string|null, versioned: boolean, signedIn: boolean, copy: boolean}>}
  */
-export function registerSourceAccess({ provider, target, stale = [], changed = [], unreadable = null, limited = null, version = null, signedIn = false, released = null }) {
+export function registerSourceAccess({ provider, target, stale = [], changed = [], unreadable = null, limited = null, version = null, signedIn = false, copy = false, released = null }) {
   if (typeof provider !== 'string' || provider === '') {
     throw new ContractError('source-access-provider', 'A source access names its provider.');
   }
@@ -115,6 +118,7 @@ export function registerSourceAccess({ provider, target, stale = [], changed = [
     limited,
     versioned: version !== null,
     signedIn,
+    copy,
   });
 }
 
@@ -122,16 +126,18 @@ export function registerSourceAccess({ provider, target, stale = [], changed = [
  * The target one registered access answers now. `claims`: the claims of
  * the waits on the person of the reader asking (`utils/person-wait.js`
  * `createPersonWaitClaims`), so a sign-in its target asks for is the wait
- * of the action reading through that reader.
+ * of the action reading through that reader. `patient`: the asker waits for
+ * something else beside it, so a target that may not be had yet is answered
+ * once it may, not refused (`../link-copy.js`).
  *
  * @param {string} ref
- * @param {{refresh?: boolean, claims?: Array<Function>}} [options]
+ * @param {{refresh?: boolean, claims?: Array<Function>, patient?: boolean}} [options]
  * @returns {Promise<{url: string, headers?: Object<string, string>, expiresAt?: number}>}
  */
-export async function resolveSourceAccess(ref, { refresh = false, claims = [] } = {}) {
+export async function resolveSourceAccess(ref, { refresh = false, claims = [], patient = false } = {}) {
   const registration = registrations.get(ref);
   if (registration === undefined) throw accessReleased();
-  return registration.target({ refresh: refresh === true, claims });
+  return registration.target({ refresh: refresh === true, claims, patient: patient === true });
 }
 
 function accessReleased() {

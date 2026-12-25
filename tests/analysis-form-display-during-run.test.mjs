@@ -4,7 +4,9 @@
  * options. A display redraw is render only (`_redrawForDisplay`), never an
  * analysis request (`ui/analysis-types/base/form-based-analysis.js`). A
  * result made anew, by a run or a redraw, is drawn with the plot options set
- * on the one before it. A run whose panel has no place for its plot (a
+ * on the one before it. What lands while a button of the panel is pressed is
+ * drawn once the press has ended, or the press would do nothing
+ * (`ui/core/press-hold.js`). A run whose panel has no place for its plot (a
  * closed row, a folded window) is done all the same, and its plot is drawn
  * when it has one.
  */
@@ -14,6 +16,7 @@ import test from 'node:test';
 import { FormBasedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js';
 import '../assets/js/app/analysis/plots/types/composition-bars.js';
 import { defineOptions } from '../assets/js/app/analysis/options/option-schema.js';
+import { pressUnderWay } from '../assets/js/app/ui/core/press-hold.js';
 import { runForm } from './helpers/run-form.mjs';
 
 // No result container is mounted: staleness has nothing to dim.
@@ -111,6 +114,54 @@ test('a display redraw after a run starts no analysis request', async () => {
   assert.equal(ui._activeAnalysisRequestId, intent);
   assert.deepEqual(ui.shown, [1, 5]);
   assert.equal(ui.jobs.length, 1, 'no second job');
+});
+
+test('a result, one not settled yet and a redraw that land while a button of the panel is pressed are drawn once the press has ended', async () => {
+  const view = Object.assign(new EventTarget(), { setTimeout });
+  const button = { closest: () => null };
+  const panel = { contains: node => node === button, ownerDocument: { defaultView: view } };
+  const send = type => view.dispatchEvent(Object.defineProperties(new Event(type), {
+    target: { value: button }, button: { value: 0 }, isPrimary: { value: true }, pointerId: { value: 1 },
+  }));
+  // Presses are followed from the first who asks: on the page, long before a run.
+  pressUnderWay(panel);
+  class SettlingUI extends ProbeUI {
+    async _runAnalysisImpl(options, requestId) {
+      await this._showProvisional({ data: { size: 0 }, scale: 0 }, requestId);
+      this.shown.push('settling');
+      return super._runAnalysisImpl(options);
+    }
+  }
+  const ui = new SettlingUI();
+  ui._container = panel;
+  ui.gate.resolve();
+  /** What is shown at the end of a press during which `land` lands its draw, and once it is drawn. */
+  const pressed = async land => {
+    send('pointerdown');
+    const landing = land();
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    const during = [...ui.shown];
+    send('click');
+    await landing;
+    return [during, [...ui.shown]];
+  };
+  assert.deepEqual(await pressed(() => runForm(ui)), [[], [0, 'settling', 1]]);
+  const shown = [...ui.shown];
+  assert.deepEqual(await pressed(() => {
+    ui._options = { ...ui._options, scale: 5 };
+    ui._handleOptionsChanged('scale');
+    return Promise.all([...ui._interactiveTasks]);
+  }), [shown, [...shown, 5]]);
+  // Pressed between the first of a run's two draws and the second.
+  ui.gate = deferred();
+  const run = runForm(ui);
+  for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+  const settling = [...shown, 5, 0, 'settling'];
+  assert.deepEqual(ui.shown, settling);
+  assert.deepEqual(await pressed(() => {
+    ui.gate.resolve();
+    return run;
+  }), [settling, [...settling, 5]]);
 });
 
 test('a plot keeps the look it was given through a run and a redraw, and what the form decides is the new result\'s', async () => {

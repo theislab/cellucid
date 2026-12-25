@@ -41,12 +41,13 @@ import { expect, test } from './helpers/test.mjs';
 
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady, waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 import { pngOf } from '../helpers/png-image.mjs';
 
 const DATASET = 'tissue-section';
@@ -111,7 +112,7 @@ async function askedWhileTurning(page, y, { type, params, reset = false }) {
 async function svgShown(page, svg) {
   const beside = await page.context().newPage();
   await beside.setContent(`<body style="margin: 0">${svg}</body>`);
-  const shown = await beside.locator('svg').first().screenshot();
+  const shown = await beside.locator('svg').first().screenshot(WITHOUT_NOTICES);
   await beside.close();
   return shown;
 }
@@ -148,7 +149,7 @@ function middlesOf(png, colors, { open = 0, scale = 1, within = 32 } = {}) {
  */
 async function middlesInPlot(page, colors, within) {
   await waitForPageAtRest(page);
-  const png = await page.locator('#glcanvas').screenshot();
+  const png = await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES);
   const box = await page.locator('#glcanvas').boundingBox();
   const sidebar = await page.locator('#sidebar').boundingBox();
   const scale = decodePng(png).width / box.width;
@@ -205,7 +206,7 @@ async function openSection(page, { places, uns = {}, obs = {}, genes = [], X = n
     uns: { spatial: { section: { scalefactors: { spot_diameter_fullres: SPOT, fiducial_diameter_fullres: 105 / MICROMETERS_A_UNIT, ...uns.scalefactors }, ...uns.images } } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, places.length);
   await dispatch(page, 'color.by', { field: FIELD });
   for (const [category, color] of Object.entries(COLORS)) await dispatch(page, 'color.category', { field: FIELD, category, color });
@@ -231,7 +232,10 @@ test('a section stands as its image does, its scale bar as long as the cells it 
       await page.mouse.move(800, 400);
       // One turn zooms by a tenth or so: another length fits after a few, before the cells leave the plot.
       for (let turns = 0; turns < 4 && await bar.innerText() === before; turns++) {
+        const camera = () => page.evaluate(() => JSON.stringify(window._cellucidViewer.getCameraState()));
+        const stood = await camera();
         await page.mouse.wheel(0, -600);
+        await expect.poll(camera).not.toBe(stood);
         await waitForPageAtRest(page);
       }
       await expect(bar).not.toHaveText(before);
@@ -292,10 +296,6 @@ for (const [how, { places, scalefactors }] of Object.entries(LAID)) test(`a sect
   expectOnMarks(upright, marks, 1, 'as the image stands');
   expect(upright.down.y).toBeGreaterThan(upright.origin.y);
 
-  // Turned over, a cell stands where the notices are: they are closed first.
-  const notices = page.locator('.notification');
-  for (const button of (await notices.getByRole('button', { name: 'Dismiss' }).all()).reverse()) await button.click();
-  await expect(notices).toHaveCount(0);
   const y = page.locator('#tissue-y');
   await y.selectOption('up');
   await expect.poll(async () => (await inPlot())[0].down.y - (await inPlot())[0].origin.y).toBeLessThan(0);
@@ -355,6 +355,7 @@ for (const [how, { places, scalefactors }] of Object.entries(LAID)) test(`a sect
   await dispatch(page, 'setting.set', { setting: 'background-select', value: 'grid' });
 
   await slider.fill('0');
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getTissueSettings().image)).toBe(0);
   const [alone, gone] = await inPlot();
   for (const name of Object.keys(COLORS)) {
     expect(alone[name].pixels).toBeGreaterThan(20);
@@ -371,7 +372,7 @@ test('sections kept on top of each other are laid side by side from the Tissue b
     obsm: { spatial: { data: Float32Array.from(SECTIONS.places.flat()), columns: 2 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, SECTIONS.places.length);
   await openCollapsedPanels(page);
 
@@ -436,7 +437,7 @@ test('the folder Space Ranger writes opens with its spots on the picture of the 
   await writeFile(path.join(clusters, 'clusters.csv'), ['Barcode,Cluster', ...barcodes.map((barcode, index) => `${barcode},${index + 1}`), ''].join('\n'));
 
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await chooseFiles(page.locator('#user-data-folder-input'), outs);
   await expect(page.locator('#dataset-name')).toHaveText('space-ranger-outs');
   await waitForDatasetReady(page, 40);
@@ -458,7 +459,7 @@ test('a Visium HD slide asks at which resolution it opens, each with its picture
     await cp(await unpackedCorpus('tenx', 'tenx', name, unpackedFolders), path.join(outs, inside), { recursive: true });
   }
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   const choices = page.locator('.opening-overlay').getByRole('button');
   const open = async choice => {
     await chooseFiles(page.locator('#user-data-folder-input'), outs);
@@ -488,7 +489,7 @@ test('the folder a Xenium instrument writes opens with its cells as far apart as
   await rm(path.join(region, 'analysis'), { recursive: true });
 
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await chooseFiles(page.locator('#user-data-folder-input'), region);
   await expect(page.locator('#dataset-name')).toHaveText('xenium-later-outs');
   await waitForDatasetReady(page, 32);
@@ -502,8 +503,10 @@ test('the folder a Xenium instrument writes opens with its cells as far apart as
   expect(Math.abs((cells.down.y - cells.origin.y) / 600 * micrometers - length), 'down the slide').toBeLessThanOrEqual(1);
 
   await page.locator('#dataset-left-out-info-btn').click();
+  await expect(page.locator('#dataset-left-out-notes')).toBeVisible();
   await expect(page.locator('#dataset-left-out-notes > li')).toHaveText([/morphology_focus\/ch0000_dapi\.ome\.tif/]);
   await page.keyboard.press('Escape');
+  await expect(page.locator('#dataset-left-out-notes')).toBeHidden();
 
   // A folder with the table as Parquet alone, packed with Zstandard, has its cells' columns and places too.
   await chooseFiles(page.locator('#user-data-folder-input'), await unpackedCorpus('tenx', 'tenx', 'xenium-parquet-outs', unpackedFolders));
@@ -517,7 +520,7 @@ test('the folder a Xenium instrument writes opens with its cells as far apart as
 test('a SpatialData store asks which of its tables opens, lays the finest image under the cells, and names what it does not show', async ({ page }) => {
   const stored = name => unpackedCorpus('spatialdata', 'spatialdata-0.9.1', name, unpackedFolders);
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   const slider = page.getByRole('slider', { name: 'Image', exact: true });
 

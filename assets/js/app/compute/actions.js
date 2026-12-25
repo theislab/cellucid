@@ -55,7 +55,7 @@ import { columnNow, columnsNow } from './own-groups.js';
 import { datasetKeyOf, isDatasetField } from '../utils/field-identity.js';
 import { loadAppCode } from '../app-code.js';
 import { indexOf } from './computed-value.js';
-import { DIAGNOSTIC_BUILDERS, diagnosticFileName, diagnosticOf, diagnosticsOf, frameBy, rankedGenes, tableBy } from './diagnostics.js';
+import { DIAGNOSTIC_MARKS, diagnosticFileName, diagnosticsOf } from './diagnostic-marks.js';
 import { TARGET_SUM, inputOfRole, outputsOf, referenceName, referenceOf, resolvedParams, withheldParams } from './methods/define-method.js';
 import { filesNamed, heldForTheVisit, recipeRows } from './describe.js';
 import { createCarryOver } from './carry-over.js';
@@ -86,6 +86,9 @@ import { STRUCTURES } from './structures.js';
  * same load or, where that failed, says why it cannot be had.
  */
 export const loadComputeEngine = () => loadAppCode(() => import('./engine.js'));
+
+/** What draws the diagnostics (`diagnostics.js`): here once the first view stands, or loaded by the first read of one. */
+const loadDiagnostics = () => loadAppCode(() => import('./diagnostics.js'));
 
 /**
  * What `compute.result` says of one element, from what its record keeps about it.
@@ -377,6 +380,7 @@ export function installCompute({
   removers.push(() => programs.remove());
 
   removers.push(actions.provide('compute.make', async ({ result: name }, { signal, heavy, confirm, confirmLink }) => {
+    await computed.looked(signal);
     const row = reads.row(name);
     if (computed.statusOf(row.id)?.made === true) {
       throw new ActionRefused(`${quoteName(row.result)} is already made: its values are in this browser.`, { code: VALUES_REFUSALS.alreadyMade, type: 'compute.make' });
@@ -386,10 +390,13 @@ export function installCompute({
     return { result: row.result, made: true, seconds: (performance.now() - started) / 1000 };
   }));
 
-  removers.push(actions.provide('compute.list', (params, { meta }) => ({
-    results: reads.rows({ withheld: meta?.summariesOnly === true }).map(row => ({ result: row.result, method: row.method, keys: row.keys, cells: row.cells, state: row.state, stale: row.stale, stale_reasons: row.staleReasons, other_cells: row.otherCells?.sentence ?? null })),
-    queue: queue.state().runs.map(each => ({ run: each.place, method: each.method, state: each.state, progress: each.progress, remaining_ms: each.remainingMs })),
-  })));
+  removers.push(actions.provide('compute.list', async (params, { meta, signal }) => {
+    await computed.looked(signal);
+    return {
+      results: reads.rows({ withheld: meta?.summariesOnly === true }).map(row => ({ result: row.result, method: row.method, keys: row.keys, cells: row.cells, state: row.state, stale: row.stale, stale_reasons: row.staleReasons, other_cells: row.otherCells?.sentence ?? null })),
+      queue: queue.state().runs.map(each => ({ run: each.place, method: each.method, state: each.state, progress: each.progress, remaining_ms: each.remainingMs })),
+    };
+  }));
 
   /**
    * The mounted element of a result's output `role`, on whichever gene axis
@@ -544,6 +551,7 @@ export function installCompute({
     const method = resultMethodOf(result.method);
     const found = diagnosticsOf(method, result.recipe.params).find(each => each.id === id);
     if (found === undefined) throw new RangeError(`${quoteName(row.result)} draws no diagnostic '${id}'.`);
+    const { diagnosticOf } = await loadDiagnostics();
     return diagnosticOf(named(result), found, { ...diagnosticReads(result, method, signal), choice });
   }
 
@@ -561,6 +569,7 @@ export function installCompute({
    * @returns {Promise<import('../reads/pictures.js').PlotTarget>}
    */
   async function diagnosticTarget({ result: name, diagnostic: id, pick = [] }, { meta = null, type = 'analysis.picture' } = {}) {
+    await computed.looked();
     const row = reads.row(name, { withheld: meta?.summariesOnly === true });
     const result = indexOf(computed.value()).byId.get(row.id);
     const method = resultMethodOf(result.method);
@@ -584,13 +593,14 @@ export function installCompute({
       reasons: row.staleReasons,
       otherVersion: row.otherVersion,
       notes: [...(row.stale ? [`Out of date: ${row.staleReasons.join(' ')}`] : []), ...(row.otherCells === null ? [] : [row.otherCells.sentence])],
-      marks: DIAGNOSTIC_BUILDERS[entry.id].marks,
+      marks: DIAGNOSTIC_MARKS[entry.id].marks,
       // Its groups are told apart by where they stand, not by their legend's colors.
       colors: [],
       numbers: 'compute_result',
       file: diagnosticFileName(row.result, entry.id),
       drawing: async signal => {
         const choice = Object.fromEntries(pick.map(each => [each.key, each.value]));
+        const { diagnosticOf } = await loadDiagnostics();
         const drawn = await diagnosticOf(named(result), entry, { ...diagnosticReads(result, method, signal), choice });
         if (drawn === null) throw notMade();
         for (const { key, value } of pick) {
@@ -652,6 +662,7 @@ export function installCompute({
       const { flag, by, order: directions } = method.ranked(params);
       const marked = flag === null ? null : await readRole(result, method, flag);
       if (flag !== null && marked === null) return null;
+      const { rankedGenes } = await loadDiagnostics();
       const statistics = await Promise.all(by.map(async each => (await readRole(result, method, each))?.column.values ?? null));
       order = rankedGenes(marked?.column.values ?? null, statistics, directions);
       role = flag ?? by[0];
@@ -674,6 +685,7 @@ export function installCompute({
     const fields = [];
     const readsOf = { ...diagnosticReads(result, method, null), choice: by === undefined ? {} : { by }, tableOnly: true };
     if (!readsOf.made) return { tables: out, fields };
+    const { diagnosticOf } = await loadDiagnostics();
     for (const each of diagnosticsOf(method, result.recipe.params)) {
       const drawn = await diagnosticOf(named(result), each, readsOf);
       if (drawn === null || drawn.table === null) continue;
@@ -709,6 +721,7 @@ export function installCompute({
       throw new ActionRefused(`${quoteName(resultName(result))} wrote no column and no table of the cells to answer by ${quoteName(grouping.shown)}; its numbers and tables are its own.`, { code: 'table-by-unwritten', type: 'compute.result' });
     }
     if (computed.statusOf(result.id)?.made !== true) return [];
+    const { frameBy, tableBy } = await loadDiagnostics();
     const groups = await groupsAt(result, grouping.field, signal);
     const out = [];
     for (const output of columns) {
@@ -729,6 +742,7 @@ export function installCompute({
   }
 
   removers.push(actions.provide('compute.result', async ({ result: name, top = 20, component, by }, { meta, signal }) => {
+    await computed.looked(signal);
     const all = details(name, { withheld: meta?.summariesOnly === true });
     const result = indexOf(computed.value()).byId.get(all.id);
     const method = resultMethodOf(result.method);

@@ -10,7 +10,8 @@
  *
  * Value:
  *
- *     {theme: string,                        // the app theme (#theme-select)
+ *     {theme: string,                        // the theme chosen (#theme-select): light, dark
+ *                                            // or system, never the theme that means here
  *      sections: {[detailsId]: boolean},     // every accordion section, open or not
  *      panels: [{id, rect: {left, top, width, height}}, …],
  *                                            // floating sections (not analysis windows),
@@ -37,10 +38,10 @@
  * is not: the phone sheet open or closed, the sidebar's
  * scroll and focus, which panel is in front. The sidebar's `open` is the
  * choice its owner keeps (`ui/modules/sidebar-controls.js`), which on the
- * phone layout the sheet does not change. A restore shows
- * it through its control, whose owner also keeps it in this browser
- * (`utils/theme-manager.js`) as the theme new pages open with, exactly as a
- * choice made by hand.
+ * phone layout the sheet does not change. A restore shows the theme on this
+ * page through its control, `system` as the computer it is opened on is set;
+ * the theme new pages open with stays the one the person picked in this
+ * browser (`utils/theme-manager.js` `showTheme`).
  *
  * Which floating panel is in front is not part of the value: raising a
  * panel is not a step, and a restore leaves the order as it is.
@@ -162,7 +163,7 @@ function floatingSections(dockable) {
 function captureFloatingPanels(dockable) {
   return floatingSections(dockable)
     .map(({ id, frame }) => ({ id, rect: readPanelRect(frame, `Floating accordion "${id}" geometry`) }))
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => a.id.localeCompare(b.id, 'en'));
 }
 
 /**

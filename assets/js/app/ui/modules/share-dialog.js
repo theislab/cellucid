@@ -40,7 +40,7 @@ import { isLoopbackHostname } from '../../../utils/loopback.js';
 import { escapeHtml } from '../../utils/dom-utils.js';
 import { copyText } from '../../utils/clipboard.js';
 
-export const PUBLIC_APP_URL = 'https://www.cellucid.com/';
+export const PUBLIC_APP_URL = 'https://app.cellucid.com/';
 export const BADGE_IMAGE_URL = `${PUBLIC_APP_URL}assets/img/open-in-cellucid.svg`;
 const SHAREABLE_SOURCE_TYPES = new Set(['local-demo', 'remote', 'link']);
 
@@ -127,7 +127,13 @@ export function initShareDialog({ ownerDocument = document, dataSourceManager, i
   const accessNote = byId('share-access-note');
   const sessionField = byId('share-session');
   const sessionStatus = byId('share-session-status');
-  const owner = wireAppDialog(dialog, { ofDataset: true });
+  const owner = wireAppDialog(dialog, {
+    ofDataset: true,
+    onClose: () => {
+      reading?.abort(cancelled('user', 'The dialog was closed.'));
+      reading = null;
+    },
+  });
   const controller = new AbortController();
   let shareUrl = null;
   /** The session the link in the dialog names. @type {SharedSession|null} */
@@ -245,10 +251,6 @@ export function initShareDialog({ ownerDocument = document, dataSourceManager, i
     owner.open(button);
   }, { signal: controller.signal });
   sessionField.addEventListener('change', () => void takeSession(), { signal: controller.signal });
-  dialog.addEventListener('close', () => {
-    reading?.abort(cancelled('user', 'The dialog was closed.'));
-    reading = null;
-  }, { signal: controller.signal });
 
   for (const copy of dialog.querySelectorAll('[data-copy-from]')) {
     copy.addEventListener('click', () => {

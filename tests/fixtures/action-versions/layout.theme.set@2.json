@@ -1,0 +1,21 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "theme": {
+        "enum": [
+          "light",
+          "dark",
+          "system"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "theme"
+    ],
+    "type": "object"
+  },
+  "type": "layout.theme.set",
+  "version": 2
+}

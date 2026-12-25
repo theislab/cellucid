@@ -15,7 +15,7 @@ import {
   AGENT_DATASET_URL, CELL_TYPE, COLOR_BY_SCORE, agentRequests, installScriptedModel, observeProductErrors, openAgentDataset, openChat, queueReplies,
   resultJson, say, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
-import { continueOffer, continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueOffer, continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import { savedStatesOnceSaid, whenHistoryKept } from './helpers/state-history.mjs';
 
 test.describe('agent chat: history actions that show another history', () => {
@@ -137,7 +137,7 @@ test.describe('agent chat: history actions that show another history', () => {
     }, CELL_TYPE);
     await whenHistoryKept(page);
     await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await continueWhereLeftOff(page);
     // The chat was open and the scripted model chosen: this browser remembers both; the conversation is back.
     await expect(page.locator('#agent-chat-panel')).toBeVisible();
@@ -169,9 +169,9 @@ test.describe('agent chat: history actions that show another history', () => {
     await openChat(page);
     await queueReplies(page, [{ calls: [COLOR_BY_SCORE] }, { text: 'Colored by score.' }]);
     await say(page, 'Color by score');
-    await page.evaluate(() => window._cellucidHistories.flush());
+    await whenHistoryKept(page);
     await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(continueOffer(page)).toBeVisible({ timeout: 60_000 });
     await queueReplies(page, [{ text: 'You are welcome.' }]);
     await say(page, 'Hello before I continue');

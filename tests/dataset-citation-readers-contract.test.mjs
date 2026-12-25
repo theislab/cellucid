@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { citationText } from '../assets/js/data/anndata-cellucid-metadata.js';
 import { datasetFactsOf } from '../assets/js/app/ui/modules/state/dataset-facts.js';
 import { buildProvenanceJson } from '../assets/js/app/ui/modules/figure-export/utils/figure-provenance.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const JS_ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 const TEXT = 'Bastidas-Ponce A, et al. Development. 2019;146(12):dev173849.';
@@ -71,7 +72,7 @@ test('no reader looks for the citation in the dataset\'s source', async () => {
   const offenders = [];
   for await (const file of jsFiles(JS_ROOT)) {
     const text = await readFile(file, 'utf8');
-    if (/\bsource\??\.citation\b/.test(text)) offenders.push(path.relative(JS_ROOT, file));
+    if (/\bsource\??\.citation\b/.test(text)) offenders.push(relativePath(JS_ROOT, file));
   }
   assert.deepEqual(offenders, [], 'the metadata keeps the citation at `citation` ({text, url}); read it with citationText()');
 });

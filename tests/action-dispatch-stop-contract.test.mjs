@@ -20,6 +20,9 @@
  * - A change that keeps what it did when stopped (`keepsWhenStopped`: a
  *   camera path stays where the film stopped) answers and keeps its
  *   step; its implementation hears the signal and ends where it is.
+ * - An action stopped hands over no file, though its implementation goes on
+ *   to its end: neither the browser's download nor the host's file comes
+ *   after the Stop.
  *
  * No timers: each handler is held open by a promise the test releases.
  */
@@ -27,7 +30,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { deferred, makePage, NUMBER } from './history-fake-page.mjs';
-import { defineAction } from '../assets/js/app/actions/catalog.js';
+import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
+import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { settle } from './helpers/virtual-time.mjs';
 
@@ -275,6 +279,50 @@ test('an action whose code the page loads later waits for it, before what its ca
   remove();
   await assert.rejects(dispatcher.dispatch('slow.loop', {}, AGENT), { code: 'action-not-provided' }, 'its code came without it');
   end();
+});
+
+test('an action stopped hands over no file, though it writes it to its end; one not stopped gives it to the host that asked, or to the browser', async () => {
+  const WRITE = defineAction({
+    type: 'slow.file', title: 'Slow file', summary: 'Writes a file, slowly.', group: 'T', params: NONE,
+    reads: [], effect: 'read', describe: () => 'a file', code: () => 'file()',
+  });
+  const given = [];
+  const dispatcher = createActionDispatcher({ catalog: createActionCatalog([WRITE]), download: (blob, name) => given.push(['browser', name, blob.size]) });
+  let hold = deferred();
+  let reached = deferred();
+  const ends = [];
+  dispatcher.provide('slow.file', async (_params, { saveFile }) => {
+    reached.resolve();
+    await hold.promise;
+    const end = deferred();
+    ends.push(end.promise);
+    try {
+      saveFile(new Blob(['cells']), 'cells.csv');
+      end.resolve('gave the file');
+    } catch (error) {
+      end.resolve(isCancellation(error) ? error.message : error);
+      throw error;
+    }
+    return { file: 'cells.csv' };
+  });
+  const host = { origin: 'host', host: 'python', saveFile: (blob, name) => given.push(['host', name, blob.size]) };
+  const callers = [{ origin: 'user' }, AGENT, host];
+  for (const meta of callers) {
+    hold = deferred();
+    reached = deferred();
+    const stopper = new AbortController();
+    const writing = dispatcher.dispatch('slow.file', {}, { ...meta, signal: stopper.signal });
+    await reached.promise;
+    stopper.abort(cancelled('user', 'The export was canceled.'));
+    await assert.rejects(writing, isCancellation);
+    hold.resolve();
+    await settle();
+  }
+  assert.deepEqual(await Promise.all(ends), callers.map(() => 'The export was canceled.'));
+  assert.deepEqual(given, []);
+
+  for (const meta of callers) await dispatcher.dispatch('slow.file', {}, meta);
+  assert.deepEqual(given, [['browser', 'cells.csv', 5], ['browser', 'cells.csv', 5], ['host', 'cells.csv', 5]]);
 });
 
 test('keepsWhenStopped is a boolean of an action that records a step', () => {

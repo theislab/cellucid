@@ -51,7 +51,7 @@ import { askOnPress } from '../../utils/storage-wait.js';
 import { assertDatasetSourceRecord, captureDatasetSourceRecord } from '../session/dataset-source-record.js';
 import { requireSubsampleSpec } from '../../data/subsample.js';
 import { writeMade } from '../../data/kept/room.js';
-import { forgetLocalFiles } from './local-file-handles.js';
+import { forgetLocalFiles, readLocalFiles } from './local-file-handles.js';
 import { readSavedStates, removeSavedStates } from '../history/autosave.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 
@@ -604,33 +604,36 @@ export function onMyDatasetsChange(listener, library = myDatasets()) {
  * Forget the records `ids` (null: every one; a dataset that opens from
  * several places has one for each, `ways`) and, for a file or folder,
  * the browser's handle of it; the saved states of a dataset with no place
- * left too, only with `savedStates`: those are listed first, and where they
- * cannot be it rejects with why and forgets nothing, for the states would
- * stay with nothing said of them; one a tab writes goes once that tab lets it
- * go (`savedStatesHeld`: how many). Resolves to what was forgotten and
- * removed (`datasets`: those with no place left).
+ * left too, only with `savedStates`; one a tab writes goes once that tab lets
+ * it go (`savedStatesHeld`: how many). All it takes from is read first, each
+ * waited for as a press waits (`askOnPress`): where one cannot be read it
+ * rejects with why and forgets nothing, for what is in it would stay with
+ * nothing said of it. Resolves to what was forgotten and removed
+ * (`datasets`: those with no place left).
  *
  * @param {Iterable<string>|null} ids
  * @param {{savedStates?: boolean, library?: ReturnType<typeof createLibrary>,
- *   forgetHandles?: (keys: string[]|null) => Promise<number>,
+ *   readHandles?: () => Promise<unknown>, forgetHandles?: (keys: string[]|null) => Promise<number>,
  *   listSaved?: () => Promise<Array<{id: string, dataset: {id: string|null, ids: string[]}}>>,
  *   removeSaved?: (ids: string[]) => Promise<{removed: number, held: number}>}} [options]
  * @returns {Promise<{datasets: number, handles: number, savedStates: number, savedStatesHeld: number}>}
  */
 export async function forgetMyDatasets(ids, {
-  savedStates = false, library = myDatasets(), forgetHandles = forgetLocalFiles,
+  savedStates = false, library = myDatasets(), readHandles = readLocalFiles, forgetHandles = forgetLocalFiles,
   listSaved = () => readSavedStates(undefined, { pressed: true }), removeSaved = ids => removeSavedStates(ids, undefined, { whenFree: true }),
 } = {}) {
   const saved = savedStates ? await listSaved() : [];
   const wanted = ids === null ? null : new Set(ids);
-  const entries = asDatasets(await library.list());
+  const entries = await readMyDatasets(library);
   const isChosen = record => wanted === null || wanted.has(record.id);
   const chosen = entries.flatMap(entry => entry.ways).filter(isChosen);
   const gone = entries.filter(entry => entry.ways.every(isChosen));
-  const datasets = await library.forget(chosen.map(record => record.id)) === 0 ? 0 : gone.length;
   // Every handle with the whole list; else those of the files forgotten.
-  const handleKeys = chosen.filter(record => record.source.kind === 'file').map(record => record.source.dataset);
-  const handles = wanted === null ? await forgetHandles(null) : handleKeys.length > 0 ? await forgetHandles(handleKeys) : 0;
+  const handleKeys = wanted === null ? null : chosen.filter(record => record.source.kind === 'file').map(record => record.source.dataset);
+  const ofHandles = handleKeys === null || handleKeys.length > 0;
+  if (ofHandles) await readHandles();
+  const datasets = await library.forget(chosen.map(record => record.id)) === 0 ? 0 : gone.length;
+  const handles = ofHandles ? await forgetHandles(handleKeys) : 0;
   const states = saved.filter(state => gone.includes(datasetOfState(state, entries)));
   const { removed, held } = states.length > 0 ? await removeSaved(states.map(state => state.id)) : { removed: 0, held: 0 };
   return { datasets, handles, savedStates: removed, savedStatesHeld: held };

@@ -4358,7 +4358,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         ...(scope.cellsShown === undefined ? {} : { cellsShown: scope.cellsShown }),
         reuse,
         // For a price: the result is kept in this browser though the state does not show it, so its turn computes nothing.
-        kept: pricing && !reuse && (await adapter.computedRecord(id, code)) !== null,
+        kept: pricing && !reuse && (await adapter.computedRecord(id, code)) != null,
         readBytes, checkBytes, keptReads, downloads, sizingMs, sizingLoadMs,
       };
     };
@@ -4476,7 +4476,8 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
     if (known === null) throw refuse(`${upperFirst(method.title)} cannot be computed again: what its ${input.slot}['${input.key}'] was computed from is no longer known.`, 'rerun-input-unknown');
     if (!readsKept(kind, { cells: scope.digest }, known)) return null;
     const code = codeOfResult(id);
-    const kept = await adapter.computedRecord(id, code);
+    const kept = await adapter.computedRecord(id, code, { pressed: true });
+    if (kept === undefined) throw refuse(`${upperFirst(method.title)} cannot be computed again now: it reads ${input.slot}['${input.key}'] of a kept result, and this browser's storage gives no answer yet. Try again in a moment.`, 'rerun-result-unread');
     if (kept === null) {
       throw refuse(`${upperFirst(method.title)} cannot be computed again: it read ${input.slot}['${input.key}'] of a result that is no longer here. Compute that result again, then run it again.`, 'rerun-result-gone');
     }

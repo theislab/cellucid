@@ -19,11 +19,13 @@ import test from 'node:test';
 
 import { afterWholeFileOpened, downloadReason, keptCopyOf, wholeFileOf } from '../assets/js/data/whole-download.js';
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
+import { DOWNLOADED } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { TRANSCODED_DIRECTORY } from '../assets/js/data/anndata/transcode/space.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { referenceTransferKey } from '../assets/js/data/anndata-reader-client.js';
+import { downloadRemoteFile } from '../assets/js/data/sources/remote-file.js';
 import { getTransferLog } from '../assets/js/data/transfer-log.js';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 
@@ -98,6 +100,48 @@ test('a file its host serves only whole is downloaded into storage once, said up
   const again = await wholeFileOf(resource('atlas.h5ad'), { format: 'h5ad', opening });
   assert.equal(served.requests, 1, 'nothing downloaded again');
   assert.deepEqual(new Uint8Array(await again.downloaded.arrayBuffer()), RDS);
+});
+
+test('a host busy at first is asked again: the Transfers entry says why and how often, and the file is there', async t => {
+  withStorage(t);
+  const served = wholeOnlyHost(t, RDS);
+  const page = entryUnder(t, resource('busy.h5ad').url);
+  const serve = globalThis.fetch;
+  let asked = 0;
+  let said = null;
+  globalThis.fetch = async (...request) => {
+    asked += 1;
+    if (asked === 1) return new Response('busy', { status: 503 });
+    said = page().retrying;
+    return serve(...request);
+  };
+  const file = await wholeFileOf(resource('busy.h5ad'), { format: 'h5ad', opening: { step: () => {}, notice: () => {} } });
+  assert.match(said, /Asked 1 time so far\.$/);
+  assert.equal(served.requests, 1);
+  assert.deepEqual(new Uint8Array(await file.downloaded.arrayBuffer()), RDS);
+});
+
+test('storage that refuses the file before a byte of it is taken lets its host go', async t => {
+  const { storage } = withStorage(t).environment.navigator;
+  const refusing = folder => ({
+    ...folder,
+    getDirectoryHandle: async (...asked) => refusing(await folder.getDirectoryHandle(...asked)),
+    getFileHandle: async (name, options) => {
+      if (name === DOWNLOADED) throw new DOMException('The storage is gone.', 'InvalidStateError');
+      return folder.getFileHandle(name, options);
+    },
+  });
+  const { getDirectory } = storage;
+  storage.getDirectory = async () => refusing(await getDirectory());
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let letGo = false;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(RDS.slice()); },
+    cancel() { letGo = true; },
+  }), { status: 200, headers: { 'Content-Length': String(RDS.length) } });
+  await assert.rejects(downloadRemoteFile(resource('refused.h5ad')), { name: 'InvalidStateError' });
+  assert.equal(letGo, true);
 });
 
 test('a file none of whose parts can be read is said to have either cause: compressed for transfer, or sent whole for a part', () => {

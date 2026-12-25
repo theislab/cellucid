@@ -11,7 +11,7 @@
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import {
@@ -30,7 +30,7 @@ test('a scene that cannot change is not drawn: it goes quiet, stays quiet under 
 }) => {
   test.setTimeout(300_000);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
@@ -499,7 +499,7 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
 }) => {
   test.setTimeout(300_000);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // The opening's own late work (the gene list read, which publishes the
   // active view again) draws; what is counted below starts after it.
@@ -569,9 +569,11 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
     expect(focusDraws.draws, `draws caused by: ${focusDraws.causes}`).toBe(0);
 
     // A held navigation key released by losing focus does change the frame.
+    // The zoom key: it leaves the cells where the steps below look for them,
+    // however long a slow page holds it.
     const releaseDraws = await countDrawsDuringInput(page, async () => {
       await page.evaluate(() => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Equal', key: '=', bubbles: true }));
       });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
       await page.evaluate(() => window.dispatchEvent(new Event('blur')));
@@ -692,7 +694,7 @@ test('a backdrop whose opacity target drops still settles, and reduced motion sk
     const page = await context.newPage();
     try {
       await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
       // Grid (light) fades the grid to 0.85, Grid (dark) to 0.75. The fade moves
       // toward its target in either direction: moving only upwards, the opacity

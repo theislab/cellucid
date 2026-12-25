@@ -13,10 +13,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN, encodedAppUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -56,7 +58,7 @@ function collectBrowserErrors(page) {
 
 async function openApp(page) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 }
 
@@ -109,6 +111,22 @@ function viewIds(page) {
 function viewLayout(page, viewId) {
   return page.evaluate(id => window._cellucidState.getViewLayoutKey(id), viewId);
 }
+
+/** Keep every read of an `obs` field's values from the reader's worker until `letColorsBeRead`. */
+const holdColorReads = page => page.evaluate(() => {
+  const post = Worker.prototype.postMessage;
+  const waiting = [];
+  Worker.prototype.postMessage = function postMessage(message, ...rest) {
+    if (message?.method !== 'getObsField') return post.call(this, message, ...rest);
+    waiting.push(() => post.call(this, message, ...rest));
+    return undefined;
+  };
+  window.letColorsBeRead = () => {
+    Worker.prototype.postMessage = post;
+    for (const send of waiting.splice(0)) send();
+  };
+});
+const letColorsBeRead = page => page.evaluate(() => window.letColorsBeRead());
 
 const guessNotification = page => page
   .locator('#notification-center .notification')
@@ -363,7 +381,7 @@ test('a catalog dataset opens on the embedding its file names, and switches to a
       + '&dataset=synthetic-cell-types-2d&acceptance=data-mapping-catalog-ci',
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Synthetic cell-type islands — 2D');
   // uns['cellucid']['defaults']['embedding2d'] names X_islands: a default,
@@ -418,11 +436,21 @@ test.describe('on a phone', () => {
   test('the guess leaves the plot uncovered, and Show opens the checklist in the menu', async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await openApp(page);
+    // The sample's own cards would take the places counted below.
+    await waitForPageAtRest(page);
+    await clearNotices(page);
+    await holdColorReads(page);
     // A phone starts with the plot: the panel waits as its peek bar.
     await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
     await chooseFiles(page.locator('#user-data-file-input'), GUESS_H5AD);
     await expect(page.locator('#dataset-name')).toHaveText('data-mapping-guess');
+    // A phone holds two cards. Read for longer than a moment, the opening and its first coloring take both, and the
+    // guess, which stays until it is answered, comes back once they have gone.
+    await expect(page.locator('#notification-center .notification-overflow-toggle')).toHaveText('Show 1 earlier message');
+    await expect(guessNotification(page)).toHaveCount(0);
+    await letColorsBeRead(page);
     await expect(guessNotification(page)).toBeVisible();
+    await expect(page.locator('#notification-center .notification-overflow-toggle')).toHaveCount(0);
 
     // The menu stays closed; only the disclosure is marked open.
     await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
@@ -438,6 +466,7 @@ test.describe('on a phone', () => {
     const pca = checklistRow(page, 'PCA 1,2');
     await pca.locator('.data-mapping-enable').check();
     await pca.locator('.data-mapping-edit').click();
+    await expect(pca.locator('.data-mapping-axes')).toBeVisible();
     const name = await pca.locator('.data-mapping-name').boundingBox();
     const axes = await pca.locator('.data-mapping-axes').boundingBox();
     expect(axes.y).toBeGreaterThan(name.y + name.height - 1);

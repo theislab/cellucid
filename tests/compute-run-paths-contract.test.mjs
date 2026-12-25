@@ -490,7 +490,14 @@ test('a worker that ends, a read that is superseded, a store that refuses, a dat
     pool.workers[0].onerror({ message: 'the worker ended' });
     return fill(...args);
   };
-  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'run-failed' && error.cause instanceof Error && !isCancellation(error.cause));
+  const said = t.mock.method(console, 'error', () => {});
+  let failed;
+  await assert.rejects(page.act('compute.neighbors', {}), error => {
+    failed = error;
+    return error instanceof ActionRefused && error.code === 'run-failed' && error.cause instanceof Error && !isCancellation(error.cause);
+  });
+  assert.deepEqual(said.mock.calls.map(({ arguments: [, error] }) => error), [failed.cause], 'the console has the error itself, once');
+  said.mock.restore();
   await clean();
 
   // The cells are read again while the run's input is read: the reader's generation moved (its requests end

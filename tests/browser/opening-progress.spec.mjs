@@ -4,7 +4,7 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
+import { clearNotices, notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Every opening is shown from its first moment (data/opening-progress.js,
 // app/opening-progress-view.js): over the empty viewer while no dataset is
@@ -47,9 +47,8 @@ test('a link opening at startup is shown over the empty viewer, and Cancel start
   await expect(overlay.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
   await expect(page.locator('.opening-overlay[data-state="empty"] .start-open-file')).toBeVisible();
   await expect(overlay.locator('.opening-title')).toBeHidden();
-  await expect(
-    page.locator('#notification-center .notification-info').filter({ hasText: `Opening ${FIXTURE} was canceled.` }),
-  ).toHaveCount(1);
+  await expect.poll(async () => (await notificationsShown(page))
+    .filter(notice => notice.type === 'info' && notice.message.includes(`Opening ${FIXTURE} was canceled.`)).length).toBe(1);
   release();
   // Cellucid starts without the dataset, its controls live.
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
@@ -79,10 +78,11 @@ test('a file opened while a dataset is shown is a notification with Cancel, clos
   const running = seen.filter(entry => entry.type === 'progress' && entry.text.includes('Opening current-ui-smoke.zarr.zip'));
   expect(running.every(entry => entry.cancel)).toBe(true);
   expect(seen.some(entry => entry.type === 'error')).toBe(false);
-  await expect(page.locator('#notification-center .notification-success').filter({ hasText: /Opened .+: 120 cells/ })).toHaveCount(1);
+  const opened = page.locator('#notification-center .notification-success').filter({ hasText: /Opened .+: 120 cells/ });
+  await expect(opened).toHaveCount(1);
   // Once open, its card is titled by what opened, and says no more that it is opening.
-  await expect(page.locator('#notification-center .notification-success .job-card-title')).toHaveText('current-ui-smoke.zarr.zip');
-  await expect(page.locator('#notification-center .notification-success .job-card-line')).toHaveText(/^Opened in /);
+  await expect(opened.locator('.job-card-title')).toHaveText('current-ui-smoke.zarr.zip');
+  await expect(opened.locator('.job-card-line')).toHaveText(/^Opened in /);
   // The overlay is for the empty viewer only.
   await expect(page.locator('.opening-overlay')).toBeHidden();
   await expect(page.locator('#dataset-cells')).toHaveText('120');
@@ -98,11 +98,7 @@ test('a file opened while a dataset is shown is a notification with Cancel, clos
 
   await test.step('a refused file\'s card goes when the next opening begins, so it never reads as the dataset shown failing', async () => {
     // The card of the opening above is closed, so the one counted below is the next opening's.
-    await page.evaluate(async () => {
-      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-      getNotificationCenter().dismissAll();
-    });
-    await expect(page.locator('#notification-center .notification')).toHaveCount(0);
+    await clearNotices(page);
     const errors = page.locator('#notification-center .notification-error');
     await chooseFiles(page.locator('#user-data-file-input'), {
       name: 'damaged.loom', mimeType: 'application/octet-stream', buffer: Buffer.from('not an HDF5 file at all'),

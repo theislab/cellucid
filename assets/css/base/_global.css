@@ -51,19 +51,21 @@ html, body {
   accent-color: var(--color-interactive-primary);
 }
 
-/* Viewer background modes (controlled by JS via data attribute). */
-:root[data-viewer-background="grid"] body { background: var(--viewer-bg-grid); }
-:root[data-viewer-background="grid-dark"] body { background: var(--viewer-bg-grid-dark); }
-:root[data-viewer-background="studio"] body { background: var(--viewer-bg-studio); }
-:root[data-viewer-background="studio-dark"] body { background: var(--viewer-bg-studio-dark); }
-:root[data-viewer-background="atelier"] body { background: var(--viewer-bg-atelier); }
-:root[data-viewer-background="abyss"] body { background: var(--viewer-bg-abyss); }
-:root[data-viewer-background="aurora"] body { background: var(--viewer-bg-aurora); }
-:root[data-viewer-background="nebula"] body { background: var(--viewer-bg-nebula); }
-:root[data-viewer-background="abyss-dark"] body { background: var(--viewer-bg-abyss-dark); }
-:root[data-viewer-background="aurora-dark"] body { background: var(--viewer-bg-aurora-dark); }
-:root[data-viewer-background="black"] body { background: var(--black); }
-:root[data-viewer-background="white"] body { background: var(--white); }
+/* Viewer background modes (controlled by JS via data attribute): the plain color of each, which the page has around the
+   canvas and the empty viewer's ways to open data stand on (components/_opening.css). */
+:root[data-viewer-background] body { background: var(--canvas-ground); }
+:root[data-viewer-background="grid"] body { --canvas-ground: var(--viewer-bg-grid); }
+:root[data-viewer-background="grid-dark"] body { --canvas-ground: var(--viewer-bg-grid-dark); }
+:root[data-viewer-background="studio"] body { --canvas-ground: var(--viewer-bg-studio); }
+:root[data-viewer-background="studio-dark"] body { --canvas-ground: var(--viewer-bg-studio-dark); }
+:root[data-viewer-background="atelier"] body { --canvas-ground: var(--viewer-bg-atelier); }
+:root[data-viewer-background="abyss"] body { --canvas-ground: var(--viewer-bg-abyss); }
+:root[data-viewer-background="aurora"] body { --canvas-ground: var(--viewer-bg-aurora); }
+:root[data-viewer-background="nebula"] body { --canvas-ground: var(--viewer-bg-nebula); }
+:root[data-viewer-background="abyss-dark"] body { --canvas-ground: var(--viewer-bg-abyss-dark); }
+:root[data-viewer-background="aurora-dark"] body { --canvas-ground: var(--viewer-bg-aurora-dark); }
+:root[data-viewer-background="black"] body { --canvas-ground: var(--black); }
+:root[data-viewer-background="white"] body { --canvas-ground: var(--white); }
 
 body.dock-dragging,
 body.dock-dragging * {

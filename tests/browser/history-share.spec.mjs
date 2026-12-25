@@ -11,6 +11,8 @@
  *   applied again here;
  * - a history file loads beside the person's histories, leaving each of them
  *   exactly as it was, and one Undo removes what it added to Recently deleted;
+ * - Save file pressed while a session is still being put back writes that
+ *   session whole, beside the person's histories or in place of them;
  * - the starting view of one's own catalog is saved from the dialog, with the
  *   entry to paste into its `datasets.json`, and the catalog given both opens
  *   the dataset on it.
@@ -18,14 +20,17 @@
  * The receiver's workflow banner is the State panel's and is walked by
  * `history-replay-other-dataset.spec.mjs`.
  */
+import { readFile } from 'node:fs/promises';
+
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { playAnthropic } from './helpers/agent-chat.mjs';
 import { observeProductErrors } from './helpers/history-hunt.mjs';
 
 import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { sessionManifest, shownDomainValue } from './helpers/session-files.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
 import { lookAt } from './helpers/walk.mjs';
 
@@ -38,7 +43,7 @@ const REPLAYED = 'Session steps replayed.';
 
 async function open(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
 }
@@ -71,7 +76,6 @@ async function share(page, params) {
     return (await getActions().dispatch('history.share', given)).outcome;
   }, params);
   const download = await downloadPromise;
-  const { readFile } = await import('node:fs/promises');
   return { answer, bytes: await readFile(await download.path()) };
 }
 
@@ -205,6 +209,59 @@ test('files shared and loaded: a history beside the person\'s histories, the ste
   expect(errors).toEqual([]);
 });
 
+test('Save file pressed while a session is being put back writes that session whole', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await open(page);
+  await takeSteps(page, [
+    ['color.by', { field: SCORE }],
+    ['filter.category.visibility', { field: CELL_TYPE, categories: ['gamma'], visible: false }],
+  ]);
+  const { bytes } = await share(page, {});
+  /** What a file shows of the two steps: the coloring and the filter. */
+  const shownIn = async file => [await shownDomainValue(file, 'active-field'), await shownDomainValue(file, 'filters')];
+  const whole = await shownIn(bytes);
+  const { saved } = await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    return (await getActions().dispatch('history.save', { name: 'Kept here' })).outcome;
+  });
+
+  for (const [where, putBack, held] of [
+    ['a file, beside the person\'s history', () => load(page, 'shared.cellucid-session', bytes), ['History 1 (shared)', 'History 1']],
+    ['a saved state of this browser, in place of it', () => page.evaluate(id => {
+      void import('/assets/js/app/actions/index.js').then(({ getActions }) => getActions().dispatch('history.saved.open', { saved: id }));
+    }, saved), ['History 1']],
+  ]) {
+    await test.step(where, async () => {
+      await open(page);
+      // The session is colored by a field this page has not read: its reading waits here, and with it the rest of the session.
+      await page.evaluate(() => {
+        const state = window._cellucidState;
+        const read = state.ensureFieldLoaded;
+        window.puttingBack = new Promise(started => {
+          const letGo = new Promise(resolve => { window.letGo = resolve; });
+          state.ensureFieldLoaded = async (...given) => {
+            started();
+            await letGo;
+            return read.apply(state, given);
+          };
+        });
+      });
+      await putBack();
+      await page.evaluate(() => window.puttingBack);
+      await page.locator('#history-share-btn').click();
+      const downloadPromise = page.waitForEvent('download');
+      await page.locator('#history-share-save').click();
+      await expect(page.locator('#history-share-save')).toBeDisabled();
+      await page.evaluate(() => window.letGo());
+      const file = await readFile(await (await downloadPromise).path());
+      expect((await sessionManifest(file)).histories.map(history => history.name)).toEqual(held);
+      expect(await shownIn(file)).toEqual(whole);
+      await expect(page.locator('#history-share-dialog')).toBeHidden();
+    });
+  }
+  expect(errors).toEqual([]);
+});
+
 test('a starting view for one\'s own catalog: saved from the dialog with its entry, and the catalog given both opens the dataset on it', async ({ page }, testInfo) => {
   const errors = observeProductErrors(page);
   await open(page);
@@ -266,7 +323,6 @@ test('a starting view for one\'s own catalog: saved from the dialog with its ent
   await expect(page.locator('#history-share-entry-row')).toBeHidden();
 
   // The catalog given the file and the entry: whoever opens the dataset there sees the view, with nothing said.
-  const { readFile } = await import('node:fs/promises');
   const bytes = await readFile(await download.path());
   await page.route('**/fixtures/catalog/datasets.json*', route => route.fulfill({
     json: { schema: 2, default: 'current-ui', datasets: [{ id: 'current-ui', path: 'current-ui.h5ad', ...entry }] },

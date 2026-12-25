@@ -3,7 +3,7 @@
  *
  * Cellucid is a web app to explore and analyze single-cell data in the
  * browser. It is not consumed as a JavaScript library today: the
- * application is hosted at https://www.cellucid.com and driven from Python
+ * application is hosted at https://app.cellucid.com and driven from Python
  * (`pip install cellucid`) or R (`remotes::install_github("theislab/cellucid-r")`,
  * or `install.packages("cellucid")` once CRAN lists the version).
  *
@@ -15,7 +15,7 @@
  */
 
 /** Hosted application. */
-export const app = "https://www.cellucid.com";
+export const app = "https://app.cellucid.com";
 
 /** Full documentation: installation, data preparation, UI reference. */
 export const docs = "https://docs.cellucid.com/en/latest/";

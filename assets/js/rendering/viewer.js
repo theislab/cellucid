@@ -306,6 +306,8 @@ const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'clearKnnEdges',
   'measureFullDetailFrameCost',
   'onPresentedViewStateChanged',
+  // Its end asks for the frame that shows the cloud (`setNoiseSettledHandler`); the cells drawn until then are the same.
+  'prepareSmokeNoise',
   'setCellMarker',
   // The ink's settings and colorings draw again only while the look is on.
   'setInkColoring',
@@ -2136,7 +2138,17 @@ export function createViewer({
     getFocusedViewId: () => String(focusedViewId || LIVE_VIEW_ID),
   });
   const scaleBars = createScaleBars({ layer: scaleBarLayer, mvpMatrix, getLayoutKeys: () => viewLayoutKeys });
-  const tissueImages = createTissueImages({ gl, invalidateFrame, isContextLost: () => webglContextLost });
+  const tissueImages = createTissueImages({
+    gl,
+    invalidateFrame,
+    isContextLost: () => webglContextLost,
+    // No camera change, so the frame's baseline stays.
+    onToneChanged: () => {
+      for (const [viewId, layoutKey] of viewLayoutKeys) {
+        if (tissueImages.of(layoutKey) !== null && viewExists(viewId)) publishPresentedViewStateChange('overlay', viewId, false);
+      }
+    },
+  });
   /** What one pane's tissue images are drawn with, rewritten for each. */
   const tissueImagePane = { mvpMatrix, width: 0, height: 0 };
   const tempVec3d = vec3.create();  // Scratch for pan forward vector
@@ -5679,6 +5691,14 @@ export function createViewer({
     }
   }
 
+  /** The backdrop still fading to what was chosen, by name, or null. */
+  function backdropFadeCause() {
+    if (gridOpacity !== (showGrid ? targetGridOpacity : 0)) return 'grid-fade';
+    if (studioOpacity !== (showStudio ? 1 : 0)) return 'studio-fade';
+    if (studioSurfaceInTransition) return 'studio-surface';
+    return backdropLooks.frameCause();
+  }
+
   /**
    * Whether a time-driven effect other than the camera's own motion changes
    * a pane's base this frame (fades, smoke, a backdrop that moves): neither a
@@ -5686,11 +5706,8 @@ export function createViewer({
    */
   function baseLayerAnimationActive() {
     return (
-      gridOpacity !== (showGrid ? targetGridOpacity : 0)
-      || studioOpacity !== (showStudio ? 1 : 0)
-      || studioSurfaceInTransition
+      backdropFadeCause() !== null
       || (renderMode === 'smoke' && smokeRenderer.needsContinuousFrames())
-      || backdropLooks.frameCause() !== null
       || backdropLooks.motionCause() !== null
     );
   }
@@ -5746,11 +5763,8 @@ export function createViewer({
     }
     if (vec3.length(freeflyVelocity) > 0) return 'freefly-coast';
     if (radius !== targetRadius) return 'zoom-easing';
-    if (gridOpacity !== (showGrid ? targetGridOpacity : 0)) return 'grid-fade';
-    if (studioOpacity !== (showStudio ? 1 : 0)) return 'studio-fade';
-    if (studioSurfaceInTransition) return 'studio-surface';
-    const backdropLookCause = backdropLooks.frameCause();
-    if (backdropLookCause !== null) return backdropLookCause;
+    const fadeCause = backdropFadeCause();
+    if (fadeCause !== null) return fadeCause;
     // An overlay owed frames that converge (a particle table being built, or
     // published and owed its particles).
     if (overlayManager?.needsOwedFrames() === true) return 'overlay';
@@ -8927,6 +8941,7 @@ export function createViewer({
     getFrameScheduleState() {
       const size = canvasResizeObserver.getSize();
       const now = performance.now();
+      const animationCause = sceneAnimationCause();
       return Object.freeze({
         // The loop's own stop condition: true once nothing has started a
         // settle window and the last one has run out, so the next frame draws
@@ -8957,7 +8972,10 @@ export function createViewer({
         // Whether the loop is paused (`pause()`, a lost context): it draws nothing until resumed.
         paused: renderPaused,
         invalidated: frameInvalidated,
-        animationCause: sceneAnimationCause(),
+        animationCause,
+        // Whether that effect never ends and converges on nothing (AMBIENT_FRAME_CAUSES): a scene whose frames it
+        // alone asks for never settles, and changes in nothing else.
+        animationNeverEnds: animationCause !== null && AMBIENT_FRAME_CAUSES.has(animationCause),
         canvasResized:
           size.width !== lastDrawnCanvasWidth || size.height !== lastDrawnCanvasHeight,
         lastCause: lastFrameCause,
@@ -9357,7 +9375,7 @@ export function createViewer({
      * The tissue images a view shows, as a still of them is drawn
      * (`drawTissueStill`), with the largest side of one and their typical
      * color under the view's cells (`tissue-tone.js`; null before one is
-     * read); null while it shows none.
+     * read, which `isBackdropBehind` waits for); null while it shows none.
      *
      * @param {string} viewId
      * @returns {Readonly<{shown: import('./tissue-images.js').ShownImages, maxSide: number, tone: readonly [number, number, number]|null}>|null}
@@ -9789,6 +9807,11 @@ export function createViewer({
     },
     hasSmokeNoiseTextures() { return smokeRenderer.hasNoiseTextures(); },
     getSmokeNoisePreparation() { return smokeRenderer.getNoisePreparation(); },
+    /**
+     * Make the noise the smoke on screen waits for now (`SmokeRenderer.prepareNoise`).
+     * @returns {Promise<void>|null} Resolves once it is made, failed or was given up; null when the views wait for none
+     */
+    prepareSmokeNoise() { return renderMode === 'smoke' ? smokeRenderer.prepareNoise() : null; },
     /**
      * The smoke cloud the view shows, as a still of it is drawn
      * (`drawSmokeStill`): the camera the next frame marches it from
@@ -11161,7 +11184,7 @@ export function createViewer({
       );
     },
 
-    /** Whether the scene is being drawn antialiased right now. */
+    /** Whether the scene is drawn antialiased: what is in force, drawn yet or not (`setAntialiasing`). */
     getAntialiasing() { return sceneMsaaTarget.isEnabled(); },
 
     /**
@@ -11243,6 +11266,45 @@ export function createViewer({
      */
     isVectorFieldDrawnIn(viewId) {
       return vectorFieldDrawnByView().has(assertKnownViewId(viewId));
+    },
+
+    /**
+     * What the view on screen is to show already and its frames have still to
+     * bring, by name, or null: a backdrop that fades in, a look being baked
+     * (`backdrop-look-renderer.js` `isBaking`), a vector field whose
+     * particles are not yet those of its cells and settings
+     * (`VelocityOverlay.owesFramesTo`). A picture of the screen waits for
+     * it. Neither the camera's motion nor what moves for ever is one of them.
+     * Null while the loop draws nothing.
+     *
+     * @param {string} viewId
+     * @returns {string|null}
+     */
+    getArrivingIn(viewId) {
+      const exactViewId = assertKnownViewId(viewId);
+      if (renderPaused) return null;
+      if (vectorFieldOverlay?.owesFramesTo(exactViewId)) return 'overlay';
+      return backdropFadeCause() ?? (backdropLooks.isBaking() || backdropLooks.isBakingFor(exactViewId) ? 'backdrop-look' : null);
+    },
+
+    /**
+     * Whether what lies behind a view's cells is still being made of them,
+     * begun here if no frame has begun it: a background look's tints and
+     * shadow (`getExportState`), and the color of a tissue's images under the
+     * cells, which the gray of those with no value is made from (`groundOf`).
+     * A figure waits for it, as it draws all three. It needs no frame drawn.
+     * False while the loop is stopped.
+     *
+     * @param {string} viewId
+     */
+    isBackdropBehind(viewId) {
+      const exactViewId = assertKnownViewId(viewId);
+      if (renderPaused) return false;
+      if (renderMode !== 'smoke' && tissueImages.isToneBehind(viewLayoutKeys.get(exactViewId) ?? null)) return true;
+      if (!backdropLooks.isActive()) return false;
+      const state = getStudioPaneState(exactViewId);
+      backdropLooks.follow(exactViewId, state, studioSurfacePlanarity(state.dimension, getViewNavigationMode(exactViewId)));
+      return backdropLooks.isBakingFor(exactViewId);
     },
 
     hasVectorFieldForLayout(fieldId, layoutKey) {

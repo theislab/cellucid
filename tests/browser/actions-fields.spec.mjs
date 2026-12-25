@@ -13,9 +13,10 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { applyUndoRedo, waitForHistory } from './helpers/state-history.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { newFieldFrom } from './helpers/new-field.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 import { rankOf } from '../../assets/js/data/subsample.js';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=actions-fields-ci`;
@@ -33,7 +34,7 @@ function observeProductErrors(page) {
 
 async function openFixture(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   // Every action dispatched from now on, as the dispatcher reports it.
@@ -131,7 +132,7 @@ async function renameField(page, button, menu, name) {
   await expect(page.locator(`${menu} option:checked`)).toHaveText(new RegExp(`^${name}( \\*)?$`));
 }
 
-test('every control of the area dispatches the action it stands for, naming what it changes', async ({ page }) => {
+test('every control of the categories shown dispatches the action it stands for, naming what it changes', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openFixture(page);
 
@@ -216,6 +217,8 @@ test('every control of the area dispatches the action it stands for, naming what
   await (await legendTool(page, 'Gamma cells', '.legend-rename-btn')).click();
   await rename('Gamma cells').fill('beta 10');
   await rename('Gamma cells').press('Enter');
+  // The legend is drawn again as a rename lands, which closes the box of another being typed.
+  await expect(legendRow(page, 'beta 10')).toHaveCount(1);
   await (await legendTool(page, 'alpha', '.legend-rename-btn')).click();
   await rename('alpha').fill('beta 9');
   await rename('alpha').press('Enter');
@@ -242,44 +245,6 @@ test('every control of the area dispatches the action it stands for, naming what
     { type: 'filter.category.all', params: { field: renamedCellType, visible: true }, origin: 'user' },
     { type: 'field.rename', params: { field: renamedCellType, name: 'cell_type' }, origin: 'user' },
   ]);
-
-  // Group categories: one row a category, a group typed for each; Group is one action, one step.
-  await newFieldFrom(page, 'categorical', 'Group categories');
-  const groupDialog = page.locator('#group-categories-dialog');
-  await expect(groupDialog).toBeVisible();
-  await expect(groupDialog.locator('.group-categories-row')).toHaveCount(3);
-  await expect(page.locator('#group-categories-status')).toHaveText('Type a group for the categories it holds.');
-  await expect(page.locator('#group-categories-apply')).toBeDisabled();
-  await groupDialog.getByRole('combobox', { name: 'The group alpha joins' }).fill('Early');
-  await groupDialog.getByRole('combobox', { name: 'The group beta joins' }).fill('Early');
-  await expect(page.locator('#group-categories-status')).toHaveText('1 group from 2 categories; 1 other keeps its name.');
-  await expect(page.locator('#group-categories-name')).toHaveValue('cell_type (grouped)');
-  // A group called as a kept category is refused in the dialog, which stays open.
-  await groupDialog.getByRole('combobox', { name: 'The group beta joins' }).fill('Gamma cells');
-  await page.locator('#group-categories-apply').click();
-  await expect(page.locator('#group-categories-status')).toHaveText(/^"Gamma cells" is kept as it is \(no group lists it\), and a group is called "Gamma cells"/);
-  await expect(groupDialog).toBeVisible();
-  await groupDialog.getByRole('combobox', { name: 'The group beta joins' }).fill('Early');
-  await page.locator('#group-categories-rest-on').check();
-  await expect(page.locator('#group-categories-status')).toHaveText('1 group from 2 categories; 1 other into Other.');
-  await takeDispatched(page);
-  await page.locator('#group-categories-apply').click();
-  await expect(groupDialog).toBeHidden();
-  expect((await takeDispatched(page)).filter(entry => entry.type === 'field.group')).toEqual([{
-    type: 'field.group',
-    params: { field: CELL_TYPE, groups: [{ label: 'Early', categories: ['alpha', 'beta'] }], rest: 'Other', name: 'cell_type (grouped)' },
-    origin: 'user',
-  }]);
-  await expect.poll(async () => (await shown(page)).active).toEqual({ source: 'obs', key: 'cell_type (grouped)' });
-  // The menu names the field shown.
-  await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type (grouped)');
-  await expect(page.locator('.legend-item')).toHaveCount(2);
-  await expect(legendRow(page, 'Early')).toHaveCount(1);
-  await expect(legendRow(page, 'Other')).toHaveCount(1);
-  // Back to cell_type for the rest of the walk.
-  await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
-  await expect(page.locator('.legend-item')).toHaveCount(3);
-  await takeDispatched(page);
 
   // A color picked: the drag is one action of the last color.
   await legendRow(page, 'alpha').locator('.legend-color-input').fill('#00ff00');
@@ -311,6 +276,51 @@ test('every control of the area dispatches the action it stands for, naming what
     const { hexOfRgb01 } = await import('/assets/js/utils/hex-color.js');
     return hexOfRgb01(defaultCategoryColor(window._cellucidState.getActiveField(), 0));
   })), ...opening.slice(1)]);
+
+  expect(productErrors).toEqual([]);
+});
+
+test('every control that filters a range, makes a field or colors by a gene dispatches the action it stands for, naming what it changes', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+
+  // Group categories: one row a category, a group typed for each; Group is one action, one step.
+  await newFieldFrom(page, 'categorical', 'Group categories');
+  const groupDialog = page.locator('#group-categories-dialog');
+  await expect(groupDialog).toBeVisible();
+  await expect(groupDialog.locator('.group-categories-row')).toHaveCount(3);
+  await expect(page.locator('#group-categories-status')).toHaveText('Type a group for the categories it holds.');
+  await expect(page.locator('#group-categories-apply')).toBeDisabled();
+  await groupDialog.getByRole('combobox', { name: 'The group alpha joins' }).fill('Early');
+  await groupDialog.getByRole('combobox', { name: 'The group beta joins' }).fill('Early');
+  await expect(page.locator('#group-categories-status')).toHaveText('1 group from 2 categories; 1 other keeps its name.');
+  await expect(page.locator('#group-categories-name')).toHaveValue('cell_type (grouped)');
+  // A group called as a kept category is refused in the dialog, which stays open.
+  await groupDialog.getByRole('combobox', { name: 'The group beta joins' }).fill('gamma');
+  await page.locator('#group-categories-apply').click();
+  await expect(page.locator('#group-categories-status')).toHaveText(/^"gamma" is kept as it is \(no group lists it\), and a group is called "gamma"/);
+  await expect(groupDialog).toBeVisible();
+  await groupDialog.getByRole('combobox', { name: 'The group beta joins' }).fill('Early');
+  await page.locator('#group-categories-rest-on').check();
+  await expect(page.locator('#group-categories-status')).toHaveText('1 group from 2 categories; 1 other into Other.');
+  await takeDispatched(page);
+  await page.locator('#group-categories-apply').click();
+  await expect(groupDialog).toBeHidden();
+  expect((await takeDispatched(page)).filter(entry => entry.type === 'field.group')).toEqual([{
+    type: 'field.group',
+    params: { field: CELL_TYPE, groups: [{ label: 'Early', categories: ['alpha', 'beta'] }], rest: 'Other', name: 'cell_type (grouped)' },
+    origin: 'user',
+  }]);
+  await expect.poll(async () => (await shown(page)).active).toEqual({ source: 'obs', key: 'cell_type (grouped)' });
+  // The menu names the field shown.
+  await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type (grouped)');
+  await expect(page.locator('.legend-item')).toHaveCount(2);
+  await expect(legendRow(page, 'Early')).toHaveCount(1);
+  await expect(legendRow(page, 'Other')).toHaveCount(1);
+  // Back to cell_type for the rest of the walk.
+  await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await expect(page.locator('.legend-item')).toHaveCount(3);
+  await takeDispatched(page);
 
   // A continuous field: the range typed, the log switch, Reset.
   await page.locator('#continuous-field').selectOption({ label: 'score' });
@@ -363,16 +373,19 @@ test('every control of the area dispatches the action it stands for, naming what
   await cutValues.fill('0,75 0.25');
   await expect(cutValues).not.toHaveAttribute('aria-invalid');
   await expect(cutStatus).toHaveText('3 ranges.');
-  const held = [score => score <= 0.25, score => score > 0.25 && score <= 0.75, score => score > 0.75].map(within => scores.filter(within).length);
-  await expect(rangeCells).toHaveText(held.map(String));
+  const heldAt = (low, high) => [score => score <= low, score => score > low && score <= high, score => score > high]
+    .map(within => String(scores.filter(within).length));
+  const held = heldAt(0.25, 0.75);
+  await expect(rangeCells).toHaveText(held);
   // The label boxes stand in one line, though the counts before them differ in length.
   await cutValues.fill('0.05 0.75');
-  await expect(rangeCells).toHaveCount(3);
-  expect(new Set((await rangeCells.allTextContents()).map(count => count.length)).size).toBeGreaterThan(1);
+  const uneven = heldAt(0.05, 0.75);
+  expect(new Set(uneven.map(count => count.length)).size).toBeGreaterThan(1);
+  await expect(rangeCells).toHaveText(uneven);
   const boxes = await cutDialog.locator('#cut-field-rows input').evaluateAll(inputs => inputs.map(input => Math.round(input.getBoundingClientRect().left)));
   expect(new Set(boxes).size).toBe(1);
   await cutValues.fill('0,75 0.25');
-  await expect(rangeCells).toHaveText(held.map(String));
+  await expect(rangeCells).toHaveText(held);
   await cutDialog.getByRole('textbox', { name: 'The label of ≤ 0.25' }).fill('low');
   // A name a field has is refused in the dialog, which stays open.
   const cutName = cutDialog.getByRole('textbox', { name: 'New field' });
@@ -591,12 +604,19 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect(grouped.categories).toEqual(['All of it']);
   expect(grouped.codes).toEqual(before.codes);
   expect(grouped.source).toEqual(before);
-  await dispatch(page, 'field.delete', { field: { source: 'obs', key: 'grouped v2' } });
-  await dispatch(page, 'field.purge', { field: { source: 'obs', key: 'grouped v2' } });
   await dispatch(page, 'field.delete', { field: { source: 'obs', key: 'cell_type_v2' } });
+  // The list of deleted fields stands while others come and go: pressed while one is deleted it opens, and Restore,
+  // pressed while another is deleted for good, restores its own.
+  const deleted = page.locator('#deleted-fields-accordion-item');
+  await expect(deleted.locator('.disclosure-desc')).toHaveText('1 restorable item');
+  await pressAcross(page, deleted.locator('.disclosure-header'), () => dispatch(page, 'field.delete', { field: { source: 'obs', key: 'grouped v2' } }));
+  await expect(deleted.locator('.disclosure-header')).toHaveAttribute('aria-expanded', 'true');
+  await expect(deleted.locator('.disclosure-desc')).toHaveText('2 restorable items');
+  await expect(deleted.locator('.deleted-field-name')).toHaveText(['cell_type_v2', 'grouped v2']);
   expect((await shown(page)).fields).toEqual(['score', 'cell_type']);
-  await dispatch(page, 'field.restore', { field: { source: 'obs', key: 'cell_type_v2' } });
-  expect((await shown(page)).fields).toEqual(['score', 'cell_type', 'cell_type_v2']);
+  await pressAcross(page, deleted.getByRole('button', { name: 'Restore cell_type_v2', exact: true }), () => dispatch(page, 'field.purge', { field: { source: 'obs', key: 'grouped v2' } }));
+  await expect.poll(async () => (await shown(page)).fields).toEqual(['score', 'cell_type', 'cell_type_v2']);
+  await expect(deleted).toHaveCount(0);
   await dispatch(page, 'field.delete', { field: { source: 'obs', key: 'cell_type_v2' } });
   await dispatch(page, 'field.purge', { field: { source: 'obs', key: 'cell_type_v2' } });
   expect((await dispatch(page, 'field.restore', { field: { source: 'obs', key: 'cell_type_v2' } })).code)
@@ -679,6 +699,129 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect(productErrors).toEqual([]);
 });
 
+test('a dialog closed while its action runs and opened again keeps what is in it as that action ends; a refusal is told where it is seen', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+  await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
+  // The columns the actions read arrive when the test lets them; what a dialog reads for its preview arrives as ever.
+  await page.evaluate(() => {
+    const state = window._cellucidState;
+    const read = state.ensureFieldLoaded;
+    window.__letRead = () => {};
+    window.__holdReads = () => {
+      const held = new Promise(resolve => { window.__letRead = resolve; });
+      state.ensureFieldLoaded = async (index, options) => {
+        if (options?.silent !== true) await held;
+        return read.call(state, index, options);
+      };
+    };
+    window.__readAtOnce = () => { delete state.ensureFieldLoaded; };
+  });
+  const typed = (dialog, name, value) => dialog.getByRole('textbox', { name }).fill(value);
+  const showsCellType = async () => {
+    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await whenActionsDone(page);
+  };
+  /** Start `fill`'s action, leave the dialog, open it again with `refill`, and let the action end. */
+  const leaveAndReopen = async ({ dialog, open, fill, apply, refill }) => {
+    await open();
+    await expect(dialog).toBeVisible();
+    await fill();
+    await expect(apply).toBeEnabled();
+    await page.evaluate(() => window.__holdReads());
+    await apply.click();
+    await expect(apply).toBeDisabled();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await open();
+    await refill();
+    await expect(apply).toBeEnabled();
+    await page.evaluate(() => { window.__letRead(); window.__readAtOnce(); });
+    await whenActionsDone(page);
+    await expect(dialog).toBeVisible();
+    await expect(apply).toBeEnabled();
+  };
+  const leave = async dialog => {
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  };
+  const fields = async () => (await shown(page)).fields;
+
+  const group = page.locator('#group-categories-dialog');
+  const groupOf = value => group.getByRole('combobox', { name: 'The group alpha joins' }).fill(value);
+  await leaveAndReopen({
+    dialog: group,
+    open: () => newFieldFrom(page, 'categorical', 'Group categories'),
+    fill: async () => { await groupOf('Early'); await typed(group, 'New field', 'first groups'); },
+    apply: page.locator('#group-categories-apply'),
+    refill: async () => { await groupOf('Late'); await typed(group, 'New field', 'second groups'); },
+  });
+  await expect(group.getByRole('combobox', { name: 'The group alpha joins' })).toHaveValue('Late');
+  await expect(group.getByRole('textbox', { name: 'New field' })).toHaveValue('second groups');
+  expect(await fields()).toContain('first groups');
+  expect(await fields()).not.toContain('second groups');
+  await leave(group);
+
+  await showsCellType();
+  const combine = page.locator('#combine-fields-dialog');
+  const combineWith = () => combine.getByRole('combobox', { name: 'Combine with' }).selectOption({ label: 'first groups' });
+  await leaveAndReopen({
+    dialog: combine,
+    open: () => newFieldFrom(page, 'categorical', 'Combine with another field'),
+    fill: async () => { await combineWith(); await typed(combine, 'New field', 'first pair'); },
+    apply: page.locator('#combine-fields-apply'),
+    refill: async () => { await combineWith(); await typed(combine, 'New field', 'second pair'); },
+  });
+  await expect(combine.getByRole('textbox', { name: 'New field' })).toHaveValue('second pair');
+  expect(await fields()).toContain('first pair');
+  await leave(combine);
+
+  await showsCellType();
+  const order = page.locator('#order-categories-dialog');
+  const listed = order.locator('.order-categories-row .group-categories-category');
+  await leaveAndReopen({
+    dialog: order,
+    open: () => page.locator('#legend').getByLabel('Order', { exact: true }).selectOption('choose'),
+    fill: async () => { await page.locator('#order-categories-as-text').click(); await page.locator('#order-categories-text').fill('gamma'); },
+    apply: page.locator('#order-categories-apply'),
+    refill: () => expect(listed).toHaveText(['alpha', 'beta', 'gamma']),
+  });
+  await leave(order);
+  await expect(page.locator('#legend .legend-label-main')).toHaveText(['gamma', 'alpha', 'beta']);
+
+  await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await whenActionsDone(page);
+  const cut = page.locator('#cut-field-dialog');
+  const cutAt = value => cut.getByRole('textbox', { name: 'The values to cut at' }).fill(value);
+  await leaveAndReopen({
+    dialog: cut,
+    open: () => newFieldFrom(page, 'continuous', 'Cut into ranges'),
+    fill: async () => { await cutAt('0.25'); await typed(cut, 'New field', 'first cut'); },
+    apply: page.locator('#cut-field-apply'),
+    refill: async () => { await cutAt('0.75'); await typed(cut, 'New field', 'second cut'); },
+  });
+  await expect(cut.getByRole('textbox', { name: 'The values to cut at' })).toHaveValue('0.75');
+  expect(await fields()).toContain('first cut');
+  await leave(cut);
+
+  // Refused once its dialog was left: said in a notification, not in the opening that came since.
+  await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await whenActionsDone(page);
+  await leaveAndReopen({
+    dialog: cut,
+    open: () => newFieldFrom(page, 'continuous', 'Cut into ranges'),
+    fill: async () => { await cutAt('0.5'); await typed(cut, 'New field', 'cell_type'); },
+    apply: page.locator('#cut-field-apply'),
+    refill: async () => { await cutAt('0.75'); await typed(cut, 'New field', 'second cut'); },
+  });
+  await expect(page.locator('#notification-center')).toContainText('cell_type');
+  await expect(page.locator('#cut-field-status')).not.toContainText('cell_type');
+  await leave(cut);
+  expect(productErrors).toEqual([]);
+});
+
 test('the categories are put in order from the legend: by a rule, by hand with the pointer or the keys, or as text; a shown plot follows', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openFixture(page);
@@ -723,7 +866,7 @@ test('the categories are put in order from the legend: by a rule, by hand with t
   await expect.poll(groups).toEqual(['gamma', 'beta', 'alpha']);
   // Each row is its own category still: the same color, the same cells.
   await legendRow(page, 'gamma').locator('.legend-checkbox').uncheck();
-  expect((await shown(page)).visible).toEqual([1, 1, 0]);
+  await expect.poll(async () => (await shown(page)).visible).toEqual([1, 1, 0]);
 
   // As text: a name the field does not have is said, those left out follow as they stood.
   await menu.selectOption('choose');

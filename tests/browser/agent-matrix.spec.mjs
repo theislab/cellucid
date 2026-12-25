@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { closeContextWithApplicationRetirement, closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { H5AD_PATH, START, expectSettledOn, startUrl } from './helpers/dataset-loading.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { serveAnnDataServer } from './helpers/anndata-server.mjs';
@@ -77,7 +77,7 @@ async function makeColoringLight(page) {
 
 async function openStart(page) {
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
   await waitForHistory(page);
 }
@@ -90,7 +90,7 @@ async function keysKept(page) {
 
 // ------------------------------------------------------------ 1. BYOK alone
 
-test('BYOK alone: the direct-browser header, and a key kept for the tab: there across a reload, not in a new tab', async ({ page, context }) => {
+test('BYOK alone: the direct-browser header, and a key kept for the tab, there across a reload', async ({ page, context }) => {
   const errors = observeProductErrors(page);
   const api = await playAnthropic(context);
   await openStart(page);
@@ -112,15 +112,24 @@ test('BYOK alone: the direct-browser header, and a key kept for the tab: there a
 
   // A reload of the tab: the key kept for the tab is still there; the chat goes on.
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForHistory(page);
   if (await page.locator('#agent-chat-panel').isHidden()) await page.locator('#agent-chat-toggle').click();
   await expect(page.locator('#agent-chat-status')).toHaveText('Claude (played)');
   api.replies.push({ text: 'Still here.' });
   await say(page, 'Are you there?');
   await expect(page.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('Still here.');
+  expect(errors).toEqual([]);
+});
 
-  // A new tab: a key kept for a tab is not there.
+test('BYOK alone: a key kept for the tab is not there in a new tab', async ({ page, context }) => {
+  const errors = observeProductErrors(page);
+  await playAnthropic(context);
+  await openStart(page);
+  await page.locator('#agent-chat-toggle').click();
+  await useAnthropicKey(page, KEY);
+  expect(await keysKept(page)).toEqual(['cellucid:agent-key:anthropic']);
+
   const second = await context.newPage();
   const errorsSecond = observeProductErrors(second);
   await openStart(second);

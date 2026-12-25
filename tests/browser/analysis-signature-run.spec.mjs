@@ -14,11 +14,12 @@
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
 
 const DATASET = 'analysis-signature';
@@ -85,7 +86,7 @@ function observeProductErrors(page) {
 async function openSignature(page) {
   await serve(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator('#analysis-header-signature');
@@ -201,6 +202,33 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
     expect(errors).toEqual([]);
   });
 
+  await test.step('pages made, named and colored elsewhere leave the form where it stands: a gene half typed, its box, a press and a color being picked hold', async () => {
+    const act = (type, params) => page.evaluate(([name, given]) => window._cellucidActions.dispatch(name, given).then(() => null), [type, params]);
+    const chip = panel.locator(`.chip[data-page-id="${pageId}"]`);
+    const input = panel.getByRole('combobox', { name: 'Add genes to Set 1' });
+    await input.fill('G');
+    await act('highlight.page.create', { name: 'Another' });
+    await expect(panel.getByRole('button', { name: 'Another, no cells, cannot be selected' })).toBeVisible();
+    await expect(input).toHaveValue('G');
+    await expect(input).toBeFocused();
+    await input.fill('');
+
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
+    await pressAcross(page, chip, () => act('highlight.page.rename', { page: 'A and B', name: 'Both' }));
+    await expect(chip).toHaveAttribute('aria-label', 'Both, 220 cells');
+    await expect(chip).toHaveAttribute('aria-pressed', 'false');
+    // A color is picked in many small changes: each recolors the page, and the next is made in the same box.
+    const picked = panel.getByLabel('Highlight color for Both');
+    const color = await picked.elementHandle();
+    for (const value of ['#112233', '#445566']) await color.evaluate((element, next) => { element.value = next; element.dispatchEvent(new Event('input', { bubbles: true })); }, value);
+    expect(await color.evaluate(element => element.isConnected)).toBe(true);
+    await expect.poll(() => page.evaluate(id => window._comparisonModule.dataLayer.getPageColor(id), pageId)).toBe('#445566');
+    await expect(picked).toHaveValue('#445566');
+    await chip.click();
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(errors).toEqual([]);
+  });
+
   await test.step('two sets with the module score, then UCell', async () => {
     await page.evaluate(id => window._comparisonModule.openAnalysis('signature', {
       selectedPages: [id],
@@ -266,7 +294,7 @@ test.describe('on a phone', () => {
     const errors = observeProductErrors(page);
     await serve(page);
     await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
     // Closed: on a phone the panel waits as its peek bar, elsewhere behind its toggle.
     if (await page.locator('#sidebar').evaluate(sidebar => sidebar.classList.contains('hidden'))) {

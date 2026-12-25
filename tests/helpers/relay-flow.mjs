@@ -10,7 +10,7 @@ export const RELAY = 'https://relay.test';
 /** The MCP endpoint and the OAuth resource: the relay's origin (MCP is answered at `/`). */
 export const RESOURCE = RELAY;
 export const CLAUDE_REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
-export const APP_ORIGIN = 'https://www.cellucid.com';
+export const APP_ORIGIN = 'https://app.cellucid.com';
 
 function base64Url(bytes) {
   return Buffer.from(bytes).toString('base64url');

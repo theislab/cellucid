@@ -13,6 +13,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
+import { waitForDatasetReady, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
@@ -66,7 +67,7 @@ async function shown(page) {
 
 test('Apply pressed while a chosen field is still read shows that field, on the cells applied', async ({ page }) => {
   await open(page);
-  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount)).toBe(300);
+  await waitForDatasetReady(page, 300);
   await openCollapsedPanels(page);
   // The chosen field's read takes as long as a slow link would make it.
   const index = await page.evaluate(() => {
@@ -100,7 +101,7 @@ test('Apply keeps the camera, the colored field and its filter, and shows what o
   const context = await browser.newContext();
   const page = await context.newPage();
   await open(page);
-  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount)).toBe(300);
+  await waitForDatasetReady(page, 300);
   const key = await colorAndFilter(page);
   await page.evaluate(() => {
     const viewer = window._cellucidViewer;
@@ -125,6 +126,7 @@ test('Apply keeps the camera, the colored field and its filter, and shows what o
   await page.locator('#subsample-apply').click();
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(120);
   await expect.poll(() => page.evaluate(() => window._cellucidState.obsData.fields[window._cellucidState.activeFieldIndex]?.key ?? null)).toBe(key);
+  await whenActionsDone(page);
   await page.evaluate(async () => {
     const viewer = window._cellucidViewer;
     while (!viewer.getFrameScheduleState().settled) {
@@ -142,7 +144,7 @@ test('Apply keeps the camera, the colored field and its filter, and shows what o
   const directContext = await browser.newContext();
   const direct = await directContext.newPage();
   await open(direct, '&cells=40%25&sample=uniform&seed=7');
-  await expect.poll(() => direct.evaluate(() => window._cellucidState?.pointCount)).toBe(120);
+  await waitForDatasetReady(direct, 120);
   await colorAndFilter(direct);
   const opened = await shown(direct);
   await closeContextWithApplicationRetirement(directContext);

@@ -1,7 +1,8 @@
 import { expect, test } from './helpers/test.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
 const DATASET_URL =
@@ -17,8 +18,9 @@ test('a camera drag in one pane redraws only that pane, also when it pauses, and
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await waitForPageAtRest(page);
 
   for (let kept = 0; kept < 3; kept++) {
     const before = await page.evaluate(() => window._cellucidViewer.getSnapshotViews().length);
@@ -69,6 +71,7 @@ test('a camera drag in one pane redraws only that pane, also when it pauses, and
     ).toBe(true);
     await frames(6);
   };
+  await waitForPageAtRest(page);
   await settle();
 
   // The first pane's rectangle in client coordinates.

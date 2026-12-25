@@ -123,7 +123,7 @@
  * `GET /_cellucid/protocol` says the number of the host's protocol, names the
  * channel, and lists every command the host may send and every event type it
  * accepts (`viewerProtocolDocument`). The viewer is loaded from
- * www.cellucid.com without pinning a build, so it is often of another release
+ * app.cellucid.com without pinning a build, so it is often of another release
  * than the host package. Two numbers that differ (`VIEWER_PROTOCOL_SCHEMA`)
  * end it there, before any other frame, with the side to update named. Under
  * one number a side may still know more commands or events: a viewer sends
@@ -158,6 +158,8 @@ import { upperFirst } from '../utils/text-case.js';
  * exactly on the other side, so any of these closes the channel of a person
  * whose package and page are of different releases. A new command or event
  * needs no new number, because the lists of `viewerProtocolDocument` tell it.
+ * Raise it too when an action goes or takes less than it did: the released
+ * packages offer it (`scripts/check-released-package.mjs`).
  * cellucid-python's `scripts/sweep_versions.py` compares the declarations
  * with the last release's and fails when one changed under the same number.
  */
@@ -179,10 +181,10 @@ export const VIEWER_PAGE_PARAMETERS = Object.freeze(['viewer', 'viewerId', 'view
  * What opened a viewer, as its `GET /_cellucid/info` names it (`runtime`),
  * and the one place the viewer's words for it come from:
  *
- * - `name`: what the person reads in a sentence ("the notebook", "the
- *   `cellucid serve` command"), lowercase, starting with "the"
+ * - `name`: what the person reads in a sentence ("the notebook", 'the
+ *   "cellucid serve" command'), lowercase, starting with "the"
  *   (`viewerHostSentenceName` capitalizes it at the start of a sentence);
- * - `label`: its short name ("Jupyter", "cellucid serve"), shown in the
+ * - `label`: its short name ("Jupyter", "Cellucid server"), shown in the
  *   Dataset box and the dataset list ("R data");
  * - `language`: the language its steps in the history are labeled with
  *   (`python`, `r`);
@@ -211,15 +213,15 @@ export const VIEWER_HOST_RUNTIMES = Object.freeze({
     reopen: 'Open it again from Python.',
   }),
   'cellucid-serve': Object.freeze({
-    name: 'the cellucid serve command', label: 'cellucid serve', language: 'python', restart: null, newestAtStart: false,
-    reopen: 'Run cellucid serve again.',
+    name: 'the "cellucid serve" command', label: 'Cellucid server', language: 'python', restart: null, newestAtStart: false,
+    reopen: 'Run "cellucid serve" again.',
   }),
   'cellucid-replay': Object.freeze({
-    name: 'the cellucid replay', label: 'cellucid replay', language: 'python', restart: null, newestAtStart: false,
+    name: 'the Cellucid replay', label: 'Cellucid replay', language: 'python', restart: null, newestAtStart: false,
     reopen: 'Run the replay again.',
   }),
   'cellucid-mcp': Object.freeze({
-    name: 'the AI app\'s Cellucid', label: 'cellucid mcp', language: 'python', restart: null, newestAtStart: true,
+    name: 'the AI app\'s Cellucid', label: 'Cellucid MCP', language: 'python', restart: null, newestAtStart: true,
     reopen: 'Ask the AI app to open the dataset again.',
   }),
   r: Object.freeze({

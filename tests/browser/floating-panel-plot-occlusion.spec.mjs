@@ -1,8 +1,9 @@
 import { writeFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { expectFloatingSettled } from './helpers/panels.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 /* A floating panel must never take the plot away from somewhere it does not
    cover.
@@ -27,7 +28,9 @@ const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
   + '&dataset=current-ui&acceptance=floating-panel-plot-occlusion-ci';
 
-test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+// One device pixel a CSS pixel: the plot goes missing over the same region at any density, and a frame drawn in software takes
+// as long as it has pixels, four times as many at two.
+test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
 function frameOf(page, panelId) {
   return page.locator(`.accordion-panel:has(> #${panelId})`);
@@ -35,7 +38,7 @@ function frameOf(page, panelId) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
@@ -59,7 +62,7 @@ async function undock(page, panelId, edge = 's') {
   await expectFloatingSettled(frame);
   // The panel only has a scroller of its own, and so only ever lost the plot,
   // when its content overflows the window. A panel opens as tall as its
-  // content, so it is made shorter from one edge, 16 px a key, until it
+  // content, so it is made shorter from one edge, 64 px a key, until it
   // overflows and lies within its half of the plot (where its mirror image
   // is): the bottom edge for a panel in the top half, the top edge for one
   // in the lower half.
@@ -73,8 +76,8 @@ async function undock(page, panelId, edge = 's') {
   }, edge === 's');
   const handle = frame.locator(`> .accordion-resize-handle[data-edge="${edge}"]`);
   await handle.focus();
-  for (let press = 0; press < 80 && !(await ready()); press++) {
-    await page.keyboard.press(edge === 's' ? 'ArrowUp' : 'ArrowDown');
+  for (let press = 0; press < 20 && !(await ready()); press++) {
+    await page.keyboard.press(edge === 's' ? 'Shift+ArrowUp' : 'Shift+ArrowDown');
   }
   expect(await ready()).toBe(true);
   expect(await content.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
@@ -137,7 +140,7 @@ async function regionBeside(frame) {
 async function screenMismatch(page, region) {
   expect(region.width).toBeGreaterThan(100);
   expect(region.height).toBeGreaterThan(40);
-  const shot = await page.screenshot();
+  const shot = await page.screenshot(WITHOUT_NOTICES);
   return page.evaluate(async ({ png, region }) => {
     const image = new Image();
     image.src = `data:image/png;base64,${png}`;
@@ -149,8 +152,8 @@ async function screenMismatch(page, region) {
     const height = Math.round(region.height * scale);
 
     // Only the compared region is drawn and read back: a full-size surface
-    // per source is two viewport-sized fills and reads at deviceScaleFactor 2,
-    // far more main-thread work than the pixels compared need. `draw` maps a
+    // per source is two viewport-sized fills and reads, far more main-thread
+    // work than the pixels compared need. `draw` maps a
     // region of the screenshot's device pixels onto the
     // surface's origin.
     const pixels = draw => {
@@ -219,9 +222,8 @@ async function expectPlotShownBeside(page, panelId) {
   // The plot settles (a sidebar slide, the frame after a layout change), and
   // the screenshot and the read-back must catch the same frame. The poll keeps
   // the suite's expect timeout: one comparison is a full-viewport screenshot
-  // at deviceScaleFactor 2 and a read-back of the plot, and on a hosted macOS
-  // Firefox runner a single comparison takes tens of seconds, so no shorter fixed
-  // poll is used.
+  // and a read-back of the plot, seconds each where the frames are drawn in
+  // software, so no shorter fixed poll is used.
   let last = null;
   try {
     await expect.poll(async () => {
@@ -244,8 +246,8 @@ async function expectPlotShownBeside(page, panelId) {
 
 // One test per sidebar state, each undocking the panel first, so the closed
 // case still slides the sidebar away from under a floating panel. Together
-// they would be two full-viewport comparisons at deviceScaleFactor 2 in one test,
-// more than one test's time on a runner that renders in software.
+// they would be two openings' worth of full-viewport frames in one test, more
+// than a test needs on a runner that renders in software.
 for (const sidebar of ['open', 'closed']) {
   test(`the plot shows below an undocked panel, with the sidebar ${sidebar}`, async ({
     page,

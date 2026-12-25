@@ -197,9 +197,10 @@ export async function readLibraryCatalog({ signal = null, address: folder = libr
   } catch (error) {
     if (isCancellation(error) || error instanceof LibraryRefused) throw error;
     const kept = await keptLibraryList(folder, environment);
-    if (kept !== null) return Object.freeze({ address: folder, entries: readCatalogEntries(JSON.parse(kept)), offline: true });
+    if (kept != null) return Object.freeze({ address: folder, entries: readCatalogEntries(JSON.parse(kept)), offline: true });
     throw new LibraryRefused(LIBRARY_REFUSALS.unavailable,
-      `The library's list could not be downloaded${isExplainedFailure(error) ? ` (${/** @type {Error} */ (error).message.replace(/\.$/, '')})` : ''}: connect once, or open your own file.`, { cause: error });
+      `The library's list could not be downloaded${isExplainedFailure(error) ? ` (${/** @type {Error} */ (error).message.replace(/\.$/, '')})` : ''}` +
+      (kept === undefined ? ", and this browser's storage gives no answer yet: a list kept here can be read once it does." : ': connect once, or open your own file.'), { cause: error });
   }
 }
 

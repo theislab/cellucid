@@ -1,1 +1,0 @@
-import{a as e}from"./chunk.BLB2Q6XA.js";function n(r){if(r.byteOffset%4!==0||r.length%4!==0)throw new TypeError("Neutral gray fill requires a word-aligned RGBA8 array.");let t=new Uint32Array(Uint8Array.of(211,211,211,255).buffer)[0];return new Uint32Array(r.buffer,r.byteOffset,r.length>>>2).fill(t),r}e(n,"fillNeutralGray");export{n as a};

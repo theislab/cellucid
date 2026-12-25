@@ -16,6 +16,7 @@
 
 import { ROOT_STEP_ID, stepInWords } from '../../../history/model.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 import { createShape, shapedText, writeShapedText } from '../../components/shape.js';
 
@@ -197,7 +198,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       const branch = view.branch(view.activeBranch);
       const name = button.querySelector('.history-branch-name');
       const several = histories.filter(each => each.removed === null || each.removed === undefined).length > 1;
-      name.textContent = several ? `${view.name} · ${branch?.name ?? ''}` : branch?.name ?? '';
+      writeText(name, several ? `${view.name} · ${branch?.name ?? ''}` : branch?.name ?? '');
       button.setAttribute('aria-label', `Branch ${branch?.name ?? ''}${several ? ` of ${view.name}` : ''}: choose a branch`);
       draw();
     },

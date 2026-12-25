@@ -27,7 +27,7 @@ export const R_ENV = { ...process.env, PATH: WORKSPACE_R === null ? process.env.
 export const RSCRIPT = [viewerInterpreter('CELLUCID_RSCRIPT'), WORKSPACE_R === null ? null : path.join(WORKSPACE_R, 'Rscript')]
   .filter(Boolean).find(candidate => existsSync(candidate) && runChild(candidate, ['-e', 'quit(status = if (requireNamespace("cellucid", quietly = TRUE)) 0 else 1)'], { env: R_ENV }).status === 0);
 /** Why cellucid-r cannot run here, or false. */
-export const SKIP_R = RSCRIPT === undefined ? 'no Rscript with cellucid installed on this machine' : false;
+export const SKIP_R = RSCRIPT === undefined ? 'no Rscript with the Cellucid package installed on this machine' : false;
 // The CI job that runs the viewer against the real packages sets `CELLUCID_REQUIRE_VIEWERS=1`: there an Rscript that
 // cannot run cellucid-r is a failure.
 if (SKIP_R !== false && process.env.CELLUCID_REQUIRE_VIEWERS === '1') {

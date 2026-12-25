@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { takeSteps, turnedCamera, waitForHistory } from './helpers/state-history.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
@@ -34,7 +34,7 @@ function observeProductErrors(page) {
 
 async function open(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openPhoneSheet(page);
   await waitForHistory(page);
   await page.locator('#state-section').evaluate(section => { section.open = true; });
@@ -105,110 +105,6 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
   await expect.poll(async () => (await facts(page)).paused).toBe(false);
   await expect(page.locator('#history-graph .hg-label', { hasText: /^While paused: / })).toHaveCount(1);
 
-  await test.step('the History ⋯ menu shows whole above the page, wherever its section ends, and goes back in place when it closes', async () => {
-    const button = page.locator('#history-menu-btn');
-    await expect(button).toBeEnabled();
-    // The section's last row at the bottom of the sidebar: a menu inside it would overflow the section.
-    await page.locator('#state-section').evaluate(section => section.scrollIntoView({ block: 'end' }));
-    await button.click();
-    const menu = page.locator('#history-menu');
-    await expect(menu).toBeVisible();
-    const items = menu.getByRole('menuitem');
-    const count = await items.count();
-    expect(count).toBeGreaterThan(3);
-    const expectEveryItemShownWhole = async () => {
-      for (let index = 0; index < count; index++) {
-        const item = items.nth(index);
-        if (!await item.isVisible()) continue;
-        // What a press at the item's center reaches is the item: nothing clips or covers it.
-        const reached = await item.evaluate(element => {
-          const box = element.getBoundingClientRect();
-          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-          return element.contains(hit) && box.bottom <= window.innerHeight && box.top >= 0;
-        });
-        expect(reached, `${await item.textContent()} is shown whole`).toBe(true);
-      }
-    };
-    await expectEveryItemShownWhole();
-    await page.keyboard.press('Escape');
-    await expect(menu).toBeHidden();
-    await expect(button).toBeFocused();
-    expect(await menu.evaluate(element => element.parentElement?.classList.contains('history-menu')), 'back in place').toBe(true);
-    // Opened from the keyboard: a scroll event that did not move the button (as
-    // the one of focusing it, told a frame later) leaves it open; a scroll that
-    // moves the button closes it. The button in the middle of the sidebar, the
-    // mouse away from it: the person is at the button alone.
-    await button.evaluate(element => element.scrollIntoView({ block: 'center' }));
-    const sidebar = await page.locator('#sidebar').boundingBox();
-    const viewport = page.viewportSize();
-    await page.mouse.move(sidebar.x > viewport.width / 2 ? 20 : viewport.width - 20, viewport.height / 2);
-    await page.keyboard.press('Enter');
-    await expect(menu).toBeVisible();
-    // The sidebar's scroller: the nearest box holding the button that scrolls.
-    const scroller = await button.evaluateHandle(element => {
-      for (let node = element.parentElement; node !== null; node = node.parentElement) {
-        const style = getComputedStyle(node);
-        if (/(auto|scroll)/.test(style.overflowY) && node.scrollTop > 0) return node;
-      }
-      return null;
-    });
-    expect(await scroller.evaluate(node => node !== null), 'the sidebar is scrolled').toBe(true);
-    await scroller.evaluate(node => node.dispatchEvent(new Event('scroll')));
-    await expect(menu).toBeVisible();
-    // The page above the button moves it with no scroll, and only then is the
-    // scroll of focusing the button told (here in one task, before the
-    // sidebar takes the move back; where nothing keeps the button in place, at
-    // the next rendering update): nothing was scrolled since the menu opened,
-    // and it stays open.
-    await scroller.evaluate((node, section) => {
-      const before = node.scrollTop;
-      const filling = document.createElement('div');
-      filling.className = 'spec-filling';
-      filling.style.height = '40px';
-      section.prepend(filling);
-      if (node.scrollTop !== before) throw new Error('the page under the button scrolled');
-      node.dispatchEvent(new Event('scroll'));
-    }, await page.locator('#session-section').elementHandle());
-    await expect(menu).toBeVisible();
-    // The panel above the button fills in while its menu is open: the sidebar
-    // keeps the button, and so its menu, where they are
-    // (`ui/core/sidebar-anchor.js`; the focus is in the menu, above the page).
-    const buttonTop = () => button.evaluate(element => element.getBoundingClientRect().top);
-    const top = await buttonTop();
-    await page.evaluate(() => {
-      const filling = document.createElement('div');
-      filling.className = 'spec-filling';
-      filling.style.height = '40px';
-      document.getElementById('history-block').before(filling);
-    });
-    expect(await buttonTop()).toBe(top);
-    await expect(menu).toBeVisible();
-    // A filling of a fractional height (a panel's line at a fractional line
-    // height): a scroll offset is a whole pixel, so the sidebar scrolls to the
-    // nearest one and carries the half pixel left into the next move. The
-    // menu follows its button through that scroll, which is the sidebar's
-    // own (placed again for the button's new place, measured in
-    // `tests/sidebar-anchor.test.mjs`), and stays open, every item shown
-    // whole; a second such filling puts the button back exactly where it was.
-    for (const [filled, expected] of [[1, top - 0.5], [2, top]]) {
-      await page.evaluate(async () => {
-        const filling = document.createElement('div');
-        filling.className = 'spec-filling';
-        filling.style.height = '40.5px';
-        document.getElementById('history-block').before(filling);
-        // The sidebar's scroll is told at the next rendering update.
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      });
-      expect(await buttonTop(), `the button after ${filled} fractional filling(s)`).toBe(expected);
-      await expect(menu).toBeVisible();
-      await expectEveryItemShownWhole();
-    }
-    await scroller.evaluate(node => { node.scrollTop -= 40; });
-    await expect(menu).toBeHidden();
-    await page.evaluate(() => {
-      for (const filling of document.querySelectorAll('.spec-filling')) filling.remove();
-    });
-  });
   await test.step('Save script (.py): the cells hidden on the branch shown are a condition of the file saved', async () => {
     await page.locator('#history-menu-btn').click();
     const saving = page.waitForEvent('download');
@@ -218,6 +114,117 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
     expect(saved.suggestedFilename()).toMatch(/[ _]Branch[ _]1[ _]script\.py$/);
     const text = await readFile(await saved.path(), 'utf8');
     expect(text).toMatch(/^adata = whole\[~whole\.obs\["cell_type"\]\.isin\(\["alpha", "gamma"\]\)\]\.copy\(\)/m);
+  });
+  expect(errors).toEqual([]);
+});
+
+test('the History ⋯ menu shows whole above the page, wherever its section ends, and goes back in place when it closes', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await open(page);
+  await takeSteps(page, [['color.by', { field: SCORE }], hide(['alpha']), hide(['beta']), hide(['gamma'])]);
+  await expect(page.locator('#history-status')).toHaveText('4 steps');
+  await waitForPageAtRest(page);
+  const button = page.locator('#history-menu-btn');
+  await expect(button).toBeEnabled();
+  // The section's last row at the bottom of the sidebar: a menu inside it would overflow the section.
+  await page.locator('#state-section').evaluate(section => section.scrollIntoView({ block: 'end' }));
+  await button.click();
+  const menu = page.locator('#history-menu');
+  await expect(menu).toBeVisible();
+  const items = menu.getByRole('menuitem');
+  const count = await items.count();
+  expect(count).toBeGreaterThan(3);
+  const expectEveryItemShownWhole = async () => {
+    for (let index = 0; index < count; index++) {
+      const item = items.nth(index);
+      if (!await item.isVisible()) continue;
+      // What a press at the item's center reaches is the item: nothing clips or covers it.
+      const reached = await item.evaluate(element => {
+        const box = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return element.contains(hit) && box.bottom <= window.innerHeight && box.top >= 0;
+      });
+      expect(reached, `${await item.textContent()} is shown whole`).toBe(true);
+    }
+  };
+  await expectEveryItemShownWhole();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(button).toBeFocused();
+  expect(await menu.evaluate(element => element.parentElement?.classList.contains('history-menu')), 'back in place').toBe(true);
+  // Opened from the keyboard: a scroll event that did not move the button (as
+  // the one of focusing it, told a frame later) leaves it open; a scroll that
+  // moves the button closes it. The button in the middle of the sidebar, the
+  // mouse away from it: the person is at the button alone.
+  await button.evaluate(element => element.scrollIntoView({ block: 'center' }));
+  const sidebar = await page.locator('#sidebar').boundingBox();
+  const viewport = page.viewportSize();
+  await page.mouse.move(sidebar.x > viewport.width / 2 ? 20 : viewport.width - 20, viewport.height / 2);
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  // The sidebar's scroller: the nearest box holding the button that scrolls.
+  const scroller = await button.evaluateHandle(element => {
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (/(auto|scroll)/.test(style.overflowY) && node.scrollTop > 0) return node;
+    }
+    return null;
+  });
+  expect(await scroller.evaluate(node => node !== null), 'the sidebar is scrolled').toBe(true);
+  await scroller.evaluate(node => node.dispatchEvent(new Event('scroll')));
+  await expect(menu).toBeVisible();
+  // The page above the button moves it with no scroll, and only then is the
+  // scroll of focusing the button told (here in one task, before the
+  // sidebar takes the move back; where nothing keeps the button in place, at
+  // the next rendering update): nothing was scrolled since the menu opened,
+  // and it stays open.
+  await scroller.evaluate((node, section) => {
+    const before = node.scrollTop;
+    const filling = document.createElement('div');
+    filling.className = 'spec-filling';
+    filling.style.height = '40px';
+    section.prepend(filling);
+    if (node.scrollTop !== before) throw new Error('the page under the button scrolled');
+    node.dispatchEvent(new Event('scroll'));
+  }, await page.locator('#session-section').elementHandle());
+  await expect(menu).toBeVisible();
+  // The panel above the button fills in while its menu is open: the sidebar
+  // keeps the button, and so its menu, where they are
+  // (`ui/core/sidebar-anchor.js`; the focus is in the menu, above the page).
+  const buttonTop = () => button.evaluate(element => element.getBoundingClientRect().top);
+  const top = await buttonTop();
+  await page.evaluate(() => {
+    const filling = document.createElement('div');
+    filling.className = 'spec-filling';
+    filling.style.height = '40px';
+    document.getElementById('history-block').before(filling);
+  });
+  expect(await buttonTop()).toBe(top);
+  await expect(menu).toBeVisible();
+  // A filling of a fractional height (a panel's line at a fractional line
+  // height): a scroll offset is a whole pixel, so the sidebar scrolls to the
+  // nearest one and carries the half pixel left into the next move. The
+  // menu follows its button through that scroll, which is the sidebar's
+  // own (placed again for the button's new place, measured in
+  // `tests/sidebar-anchor.test.mjs`), and stays open, every item shown
+  // whole; a second such filling puts the button back exactly where it was.
+  for (const [filled, expected] of [[1, top - 0.5], [2, top]]) {
+    await page.evaluate(async () => {
+      const filling = document.createElement('div');
+      filling.className = 'spec-filling';
+      filling.style.height = '40.5px';
+      document.getElementById('history-block').before(filling);
+      // The sidebar's scroll is told at the next rendering update.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(await buttonTop(), `the button after ${filled} fractional filling(s)`).toBe(expected);
+    await expect(menu).toBeVisible();
+    await expectEveryItemShownWhole();
+  }
+  await scroller.evaluate(node => { node.scrollTop -= 40; });
+  await expect(menu).toBeHidden();
+  await page.evaluate(() => {
+    for (const filling of document.querySelectorAll('.spec-filling')) filling.remove();
   });
   expect(errors).toEqual([]);
 });

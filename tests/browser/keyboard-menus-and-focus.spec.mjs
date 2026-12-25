@@ -26,15 +26,19 @@
  *   none too (Safari on macOS), and shows no ring: the keyboard goes on from it.
  * - `?` with the sidebar hidden shows the sidebar and moves focus to the panel,
  *   instead of opening the shortcuts inside the hidden, inert sidebar.
+ * - On a page that runs none of Cellucid's code, WebKit gives the focus by the
+ *   same rules on Linux (`helpers/focus-as-on-a-mac.mjs`) as on a Mac, where the
+ *   engine does it itself.
  */
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { tabKey } from './helpers/dialog-keys.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { answerByKey, tabKey } from './helpers/dialog-keys.mjs';
 import { pressWithoutFocus } from './helpers/press-without-focus.mjs';
 import { goOffline } from './helpers/offline.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -52,12 +56,47 @@ function observeProductErrors(page) {
 async function openApp(page) {
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForPageAtRest(page);
   return errors;
 }
 
 const activeId = page => page.evaluate(() => document.activeElement?.id ?? '');
+
+test('WebKit alone: Tab passes over a button, a checkbox and a link, Option+Tab does not, and a press gives them no focus, nor a ring to what a script focuses next', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit', 'the other engines focus what is pressed, and Tab goes to every control');
+  await page.route('**/bare-controls.html', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><title>bare controls</title><input id="first"><button id="button">Button</button>'
+      + '<input id="box" type="checkbox"><a id="link" href="#there">Link</a>'
+      + '<details><summary id="head">Head <button id="inside">Inside</button></summary></details><div id="stop" tabindex="0">Stop</div><input id="last">',
+  }));
+  await page.goto('/bare-controls.html');
+  const pressed = async key => {
+    await page.keyboard.press(key);
+    return activeId(page);
+  };
+  await page.locator('#first').focus();
+  expect([await pressed('Tab'), await pressed('Tab'), await pressed('Tab'), await pressed('Shift+Tab'), await pressed('Shift+Tab'), await pressed('Shift+Tab')])
+    .toEqual(['head', 'stop', 'last', 'stop', 'head', 'first']);
+  expect([await pressed(tabKey(browserName)), await pressed(tabKey(browserName)), await pressed(tabKey(browserName))]).toEqual(['button', 'box', 'link']);
+  // A button in a summary leaves the focus to the summary.
+  for (const [id, holder] of [['button', ''], ['box', ''], ['link', ''], ['inside', 'head'], ['head', 'head'], ['stop', 'stop']]) {
+    await page.locator('#first').focus();
+    await page.locator(`#${id}`).click();
+    expect(await activeId(page), `pressed: ${id}`).toBe(holder);
+  }
+  const ringAfterAScript = () => page.locator('#box').evaluate(box => {
+    box.focus();
+    return box.matches(':focus-visible');
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.locator('#button').click();
+  expect(await ringAfterAScript(), 'after a press').toBe(false);
+  await page.locator('#stop').focus();
+  await page.keyboard.press('ArrowDown');
+  expect(await ringAfterAScript(), 'after a key').toBe(true);
+});
 
 test('keyboard menus and focus: Tab out of an open menu, a menu built for the moment, the legend swatch ring, a key after a tip went with its panel, ? over a hidden sidebar, and the legend by the arrows', async ({ page, browserName }) => {
   const errors = await openApp(page);
@@ -151,7 +190,7 @@ test('keyboard menus and focus: Tab out of an open menu, a menu built for the mo
     await page.keyboard.down('Enter');
     await page.keyboard.up('Enter');
     await expect(cancel).toBeFocused();
-    await page.locator('.confirm-dialog-confirm').press('Enter');
+    await answerByKey(page.locator('.confirm-dialog-confirm'));
     await expect(trash).toBeDisabled();
     // The dataset's one categorical field: its list is off too, and the section goes on.
     await expect(page.locator('#coloring-filtering-section > summary')).toBeFocused();
@@ -201,13 +240,13 @@ test('keyboard menus and focus: Tab out of an open menu, a menu built for the mo
   });
 
   await test.step('a card that goes passes the keyboard on: to the next card, and from the last one back to where it was', async () => {
+    // The cards of the steps before would be the next ones.
+    await clearNotices(page);
     const before = page.locator('#shortcuts-section > summary');
     await before.focus();
     await page.evaluate(async () => {
       const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
       const center = getNotificationCenter();
-      // The cards of the steps before would be the next ones.
-      center.dismissAll();
       center.info('The first card.', { duration: 0, action: { label: 'Show the first', run: () => {} } });
       const job = center.loading('Card of a job', { onCancel: () => { center.complete(job, 'Stopped.'); } });
       center.reveal(job);
@@ -242,12 +281,14 @@ test('keyboard menus and focus: Tab out of an open menu, a menu built for the mo
     await expect(card('What it brought.')).toBeVisible();
     await expect(page.locator('.notification')).toHaveCount(1);
     await expect(page.locator('#glcanvas')).toBeFocused();
-    await page.evaluate(async () => (await import('/assets/js/app/notification-center.js')).getNotificationCenter().dismissAll());
+    await clearNotices(page);
   });
 
   await test.step('a legend color swatch shows the focus ring its invisible input cannot', async () => {
     await page.evaluate(() => { document.getElementById('coloring-filtering-section').open = true; });
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    // The legend is drawn again as the field is chosen, also where it stood: a control focused before would go with it.
+    await whenActionsDone(page);
     const checkbox = page.locator('.legend-item').first().locator('input[type="checkbox"]');
     const input = page.locator('.legend-item').first().locator('.legend-color-input');
     await checkbox.focus();
@@ -322,7 +363,7 @@ test('keyboard menus and focus: Tab out of an open menu, a menu built for the mo
     // A category deleted: the list, drawn again, keeps the keyboard at that place.
     await rows.nth(1).locator('.legend-delete-btn').focus();
     await page.keyboard.press('Enter');
-    await page.locator('.confirm-dialog-confirm').press('Enter');
+    await answerByKey(page.locator('.confirm-dialog-confirm'));
     await expect(page.locator('.legend-label-main', { hasText: `${before} again` })).toHaveCount(0);
     await expect(rows.nth(1).locator('.legend-delete-btn')).toBeFocused();
   });
@@ -380,6 +421,8 @@ test('keyboard menus and focus: Tab out of an open menu, a menu built for the mo
 
     // A slider let go beside its track goes on by the arrows.
     const slider = page.locator('#lighting-strength');
+    // The sections just opened hold what they show: nothing moves the slider between the look at its place and the press.
+    await waitForPageAtRest(page);
     await slider.scrollIntoViewIfNeeded();
     const { x, y, width, height } = await slider.boundingBox();
     await page.mouse.move(x + width / 2, y + height / 2);
@@ -397,6 +440,8 @@ test('keyboard menus and focus: Tab out of an open menu, a menu built for the mo
     await expect(cellInfo).not.toBeChecked();
     await holdsFocus(cellInfo);
     const undo = page.locator('#history-undo-btn');
+    // The checkbox's step is the last one only once it is recorded.
+    await whenActionsDone(page);
     await undo.click();
     await expect(cellInfo).toBeChecked();
     await expect(undo).toBeEnabled();

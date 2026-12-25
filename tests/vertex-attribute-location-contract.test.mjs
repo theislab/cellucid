@@ -23,6 +23,8 @@ import test from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const JS_ROOT = path.join(REPOSITORY_ROOT, 'assets', 'js');
 
@@ -37,7 +39,7 @@ async function glslModules(directory) {
     if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
     const source = await readFile(entryPath, 'utf8');
     if (!source.includes('#version 300 es')) continue;
-    modules.push({ relativePath: path.relative(REPOSITORY_ROOT, entryPath), source });
+    modules.push({ relativePath: relativePath(REPOSITORY_ROOT, entryPath), source });
   }
   return modules;
 }

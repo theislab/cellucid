@@ -99,12 +99,18 @@ function groupStatusOf(params, categories) {
  */
 export function initGroupCategoriesDialog({ ownerDocument = document, state, actions = getActions() }) {
   const dom = Object.fromEntries(Object.entries(IDS).map(([key, id]) => [key, requireById(ownerDocument, id)]));
-  const owner = wireAppDialog(dom.dialog, { ofDataset: true });
+  const owner = wireAppDialog(dom.dialog, { ofDataset: true, onClose: letGo });
   const controller = new AbortController();
   const { signal } = controller;
   /** The field the dialog groups: its key and categories as the legend shows them. */
   let shown = null;
   let busy = false;
+
+  /** The dialog is closed: the field it held and its rows go. */
+  function letGo() {
+    shown = null;
+    dom.rows.replaceChildren();
+  }
 
   function rowsNow() {
     return [...dom.rows.querySelectorAll('input[data-category]')].map(input => ({ category: input.dataset.category, group: input.value }));
@@ -178,19 +184,19 @@ export function initGroupCategoriesDialog({ ownerDocument = document, state, act
   async function apply() {
     const params = paramsNow();
     if (params === null || busy) return;
+    const opening = owner.opening();
     busy = true;
     render();
     try {
       await actions.dispatch('field.group', params);
-      owner.close();
+      opening.close();
     } catch (error) {
-      if (error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
+      if (opening.isShown() && error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
       else reportActionFailure(error, { failure: 'The categories could not be grouped', category: 'filter' });
-      busy = false;
-      dom.apply.disabled = false;
-      return;
     }
+    if (!opening.isShown()) return;
     busy = false;
+    dom.apply.disabled = false;
   }
 
   dom.form.addEventListener('input', render, { signal });
@@ -198,10 +204,6 @@ export function initGroupCategoriesDialog({ ownerDocument = document, state, act
   dom.form.addEventListener('submit', event => {
     event.preventDefault();
     void apply();
-  }, { signal });
-  dom.dialog.addEventListener('close', () => {
-    shown = null;
-    dom.rows.replaceChildren();
   }, { signal });
 
   return {

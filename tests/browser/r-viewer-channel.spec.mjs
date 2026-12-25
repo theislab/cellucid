@@ -29,7 +29,7 @@ import { createInterface } from 'node:readline';
 
 import { APP_ORIGIN } from './helpers/origins.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { endInterpreter, viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
 /**
@@ -191,11 +191,7 @@ test('the R viewer serves its object uncompressed and talks binary frames on the
     expect(await next()).toEqual({ stopped: true });
     await expect.poll(() => page.evaluate(() => window.__channel.ends)).toEqual(['stopped']);
   } finally {
-    if (child.exitCode === null) {
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-    }
+    await endInterpreter(child, { said: () => stderr });
     rmSync(control, { recursive: true, force: true });
   }
 });
@@ -222,6 +218,7 @@ test('the app R serves itself runs the page bundle, is cross-origin isolated, an
   const control = mkdtempSync(path.join(os.tmpdir(), 'cellucid-r-app-'));
   const script = path.join(control, 'server.R');
   writeFileSync(script, APP_SERVER);
+  let ended;
   const child = spawn(RSCRIPT, [script, control, APP_ORIGIN, path.join(control, 'web')], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
@@ -248,8 +245,8 @@ test('the app R serves itself runs the page bundle, is cross-origin isolated, an
     expect(scripts.filter(script => script.startsWith('/assets/page/')).length).toBeGreaterThan(0);
     expect(scripts).not.toContain('/assets/js/app/main.js');
   } finally {
-    writeFileSync(path.join(control, 'stop'), '');
-    await (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));
+    ended = await endInterpreter(child, { said: () => stderr, ask: () => writeFileSync(path.join(control, 'stop'), '') });
     rmSync(control, { recursive: true, force: true });
   }
+  expect(ended, 'the server ends once it is stopped').toBe(true);
 });

@@ -92,7 +92,7 @@ export function matrixMarketSets(files) {
     }
     sets.push({ matrix: path, features, names, cells, cellsByFeatures, problem, ...(beside === undefined ? {} : { beside }) });
   }
-  return sets.sort((a, b) => standingOf(a) - standingOf(b) || a.matrix.localeCompare(b.matrix));
+  return sets.sort((a, b) => standingOf(a) - standingOf(b) || a.matrix.localeCompare(b.matrix, 'en'));
 }
 
 /** The datasets of a folder's sets (`datasetsOf`), the most likely first. */

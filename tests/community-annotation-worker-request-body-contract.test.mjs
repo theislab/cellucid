@@ -9,7 +9,7 @@ import worker from '../annotation-worker/worker.js';
 import { getGitHubWorkerOrigin } from '../assets/js/app/community-annotations/github-auth.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { runChild } from './helpers/sync-child.mjs';
-import { cellsRunning, readWorkflow } from './helpers/workflow.mjs';
+import { cellsRunning, readWorkflow, runsOf } from './helpers/workflow.mjs';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
 
 const ENV = Object.freeze({
@@ -342,7 +342,7 @@ test('Worker bundle validation pins Wrangler and runs once a CI run, on Linux', 
 
   // Once a run, on Linux, in the contract job.
   const workflow = readWorkflow('test.yml');
-  const once = Object.fromEntries(Object.keys(workflow.on).map(event => [event, ['Linux']]));
+  const once = Object.fromEntries(runsOf(workflow).map(run => [run, ['Linux']]));
   assert.deepEqual(cellsRunning(workflow, 'node', 'npm run test:worker-bundle'), once);
 
   const guide = readFileSync(

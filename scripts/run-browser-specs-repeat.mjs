@@ -8,7 +8,7 @@
 //                                  [--headed]
 //
 // Each engine runs every chosen spec N times (default 5), one engine after
-// another, with one worker and no retries, as CI runs them. The command fails
+// another, with one worker and no second tries. The command fails
 // if any single run of any test fails, and prints each engine's passed and
 // failed runs and the tests that failed.
 //
@@ -38,6 +38,7 @@ import {
   BROWSER_TEST_PORT_VARIABLE,
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
 } from './browser-test-ports.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 import {
   PLAYWRIGHT_CLI,
   environmentWithoutForcedColor,
@@ -221,7 +222,7 @@ function changedBrowserTestFiles() {
 
 function repositoryPath(argument) {
   const absolute = path.resolve(process.cwd(), argument);
-  const relative = path.relative(REPOSITORY_ROOT, absolute).split(path.sep).join('/');
+  const relative = relativePath(REPOSITORY_ROOT, absolute);
   if (!relative.startsWith(BROWSER_TESTS) || !relative.endsWith('.mjs')) {
     throw Object.assign(new RangeError(`${argument} is not a module under ${BROWSER_TESTS}.`), { code: 'repeat-spec-outside' });
   }

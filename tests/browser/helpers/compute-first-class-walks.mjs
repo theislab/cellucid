@@ -8,8 +8,8 @@
  * cells hidden, a name taken back.
  *
  * `firstClassTests` makes a spec file's tests: a test a computation (the
- * rows of what it writes), and two a fixture for the walks that leave the page. `session`: the history is saved
- * twice (with every value, and as recipes only) and each file is opened in
+ * rows of what it writes), and three a fixture for the walks that leave the page. `session`, two tests: the history is
+ * saved with every value, or as recipes only, and the file is opened in
  * another browser that computed nothing; there each row's reopened walk
  * answers the same of the computed twin as of the stored one. `anndata`: the
  * dataset is saved with the state shown; the copy holds each computed twin as it
@@ -36,9 +36,9 @@ import { SKIP as PYTHON_SKIP, python } from '../../helpers/anndata-copy-python.m
 import { runChild } from '../../helpers/sync-child.mjs';
 import { copyElements, saveAnnDataCopy } from './anndata-copy-file.mjs';
 import { installComputed } from './computed.mjs';
-import { clickLoadSession } from './session-buttons.mjs';
+import { clickLoadSession, whenSessionWhole } from './session-buttons.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './origins.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { chooseFiles } from './file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
@@ -332,7 +332,8 @@ export const WALKS = {
   async diagnostic(page, element, row) {
     await madeHere(page, element);
     const drawn = await page.evaluate(async ({ slot, key, structure }) => {
-      const { diagnosticOf, diagnosticsOf } = await import('/assets/js/app/compute/diagnostics.js');
+      const { diagnosticsOf } = await import('/assets/js/app/compute/diagnostic-marks.js');
+      const { diagnosticOf } = await import('/assets/js/app/compute/diagnostics.js');
       const { METHODS, resultMethodOf } = await import('/assets/js/app/compute/methods/index.js');
       const { keysAt } = await import('/assets/js/app/compute/methods/define-method.js');
       const { specOfRead } = await import('/assets/js/data/kept/computed-format.js');
@@ -1372,7 +1373,7 @@ const savedOf = new WeakMap();
 export async function openPicked(page, file, cells) {
   await openSessionSectionsOnLoad(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), file);
@@ -1413,8 +1414,9 @@ export async function runFixture(page, file, until = null) {
 const linksAReference = file => FIRST_CLASS_FIXTURES[file].runs.some(run => /^https?:\/\//.test(run.params.reference ?? ''));
 
 /**
- * A session file opened on the page (as Load session does), its results listed as `results` names them; `answer`,
- * what the person answers before the page settles (a question its opening asks: a making waits on it).
+ * A session file opened on the page (as Load session does), its results listed as `results` names them, and every part
+ * of it back: a result is listed before its values are looked for and before the view it colors. `answer`, what the
+ * person answers before the page settles (a question its opening asks: a making waits on it).
  */
 export async function openSession(page, bytes, results, how, answer = async () => {}) {
   const chooser = page.waitForEvent('filechooser');
@@ -1422,6 +1424,7 @@ export async function openSession(page, bytes, results, how, answer = async () =
   await (await chooser).setFiles({ name: 'first-class.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
   await expect.poll(async () => (await act(page, 'compute.list')).results.map(result => result.result), how).toEqual(results);
   await answer();
+  await whenSessionWhole(page);
   await settled(page);
 }
 
@@ -1546,7 +1549,7 @@ const FIXTURE_WALKS = Object.freeze(['undo', 'reread', 'session', 'anndata']);
 
 /**
  * The tests of fixtures of the matrix, made by a spec file: one a computation, whose time is the walks of what it
- * writes; and two a fixture for the walks that leave the page. What a test makes is its own (its page opens the
+ * writes; and three a fixture for the walks that leave the page. What a test makes is its own (its page opens the
  * fixture and runs the computations up to its own), so a computation added later adds its test and moves no other.
  *
  * @param {typeof import('./test.mjs').test} test
@@ -1573,16 +1576,16 @@ export function firstClassTests(test, files) {
       });
     }
 
-    test(`a session of ${file} reopens every element it computed, with its values and from its recipe alone`, async ({ page, browser }) => {
-      test.setTimeout(240_000);
-      const contexts = [];
-      try {
-        const asked = rows.filter(row => row.walks.some(walk => walk.id === 'session'));
-        await openFixture(page, file);
-        await runFixture(page, file);
-        const { worn } = await wearColumns(page, rows);
-        const results = (await act(page, 'compute.list')).results.map(result => result.result);
-        for (const [how, params] of [['a session with its values', WITH_VALUES], ['a session of its recipes', RECIPES]]) {
+    for (const [how, params] of [['a session with its values', WITH_VALUES], ['a session of its recipes', RECIPES]]) {
+      test(`${how} reopens every element computed of ${file}`, async ({ page, browser }) => {
+        test.setTimeout(240_000);
+        const contexts = [];
+        try {
+          const asked = rows.filter(row => row.walks.some(walk => walk.id === 'session'));
+          await openFixture(page, file);
+          await runFixture(page, file);
+          const { worn } = await wearColumns(page, rows);
+          const results = (await act(page, 'compute.list')).results.map(result => result.result);
           const bytes = await shared(page, params);
           const other = await anotherPage(browser, contexts);
           await openFixture(other, file);
@@ -1598,11 +1601,11 @@ export function firstClassTests(test, files) {
           await expect.poll(() => wornBy(other, rows), `${how}: the view wears what it wore`).toEqual(worn);
           await settled(other);
           await reopened(other, asked, how);
+        } finally {
+          for (const context of contexts) await closeContextWithApplicationRetirement(context);
         }
-      } finally {
-        for (const context of contexts) await closeContextWithApplicationRetirement(context);
-      }
-    });
+      });
+    }
 
     test(`Save AnnData and the packages write every element computed of ${file}, and what they write opens again`, async ({ page, browser, browserName }, testInfo) => {
       test.setTimeout(300_000);
@@ -1714,18 +1717,26 @@ export async function offered(page) {
 const REREAD_WALK = Object.freeze({ ...REOPENED_WALK, 'obs.labels': 'color', 'obsm.embedding': 'shown', 'obsp.connectivities': 'edges', 'obs.numbers': 'color-continuous', 'uns.record': 'record' });
 
 /**
- * The walks `undo` and `reread` of a fixture's rows, held once for all of them. Every computation taken back leaves
- * every list as it was before, and brought again gives back what there was. Then the cells are read again, a share of
- * them and then every one, while the view wears computed elements (`worn`: what it is colored by, the embedding
- * it shows, the neighbor graph mapped, the PAGA drawn): each list is as it was, the view wears what it wore on the
- * cells open now, and each row's walk answers of the computed twin what it answers of the stored one.
+ * The walks `undo` and `reread` of a fixture's rows, held once for all of them, one after the other. A fixture whose
+ * computations make them long holds each in a test of its own (`undoneAndRedone`, `rereadWearing`).
  *
  * @param {import('@playwright/test').Page} page - The fixture open, nothing computed yet
  * @param {string} file
- * @param {{field: Object, embedding: Object, graph?: Object, overlay?: Object}} worn - Elements
+ * @param {Worn} worn
  */
 export async function undoneAndReread(page, file, worn) {
-  const rows = rowsOf(file).filter(row => row.walks.some(walk => walk.id === 'reread'));
+  await undoneAndRedone(page, file);
+  await rereadWearing(page, file, worn);
+}
+
+/**
+ * The walk `undo`: every computation of the fixture run, then taken back, which leaves every list as it was before,
+ * and brought again, which gives back what there was.
+ *
+ * @param {import('@playwright/test').Page} page - The fixture open, nothing computed yet
+ * @param {string} file
+ */
+export async function undoneAndRedone(page, file) {
   const before = await offered(page);
   const start = await headStep(page);
   await runFixture(page, file);
@@ -1742,7 +1753,26 @@ export async function undoneAndReread(page, file, worn) {
     await settled(page);
   }
   expect(await offered(page), 'every computation brought again').toEqual(whole);
+}
 
+/**
+ * What a view wears of a fixture's elements: what it is colored by, the embedding it shows, the neighbor graph
+ * mapped, the PAGA drawn.
+ *
+ * @typedef {{field: Object, embedding: Object, graph?: Object, overlay?: Object}} Worn
+ */
+
+/**
+ * The walk `reread`: the cells are read again, a share of them and then every one, while the view wears computed
+ * elements. Each list is as it was, the view wears what it wore on the cells open now, and each row's walk answers of
+ * the computed twin what it answers of the stored one.
+ *
+ * @param {import('@playwright/test').Page} page - The fixture open and its computations run (`runFixture`)
+ * @param {string} file
+ * @param {Worn} worn
+ */
+export async function rereadWearing(page, file, worn) {
+  const rows = rowsOf(file).filter(row => row.walks.some(walk => walk.id === 'reread'));
   const [name, ref] = [fieldName(worn.field), { key: worn.embedding.key, columns: worn.embedding.columns ?? [0, 1] }];
   const wear = async () => {
     expect((await enableLayout(page, ref)).refused, 'the layout is enabled').toBeUndefined();

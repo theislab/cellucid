@@ -28,7 +28,7 @@
  * is read anew instead of shown in place when genes are read for only part
  * of its cells (`open-cells-in-place.spec.mjs`), where the same page at rest
  * reads them for every cell; `held-machine.spec.mjs` shows it in every
- * engine with the file's answers held back 370 ms
+ * engine with the link held at 370 ms a round trip
  * (measured: 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
  *
  * The defaults are a fast device whose measures nothing moves:
@@ -98,6 +98,14 @@
  *     in: null, none measured (as the price states it).
  *   - `heldPassNs`: what the reader spends on an entry of a pass it holds:
  *     null, none measured (as the price states it).
+ *   - `storageAnswerMs`: how long the browser's storage may take to answer
+ *     before the page goes on without it: ten minutes, longer than any test,
+ *     so a busy disk is waited for. By the app's own five seconds
+ *     (`utils/indexed-db-open.js`, `'measured'` here) the disk decides what
+ *     the page does: it holds a result in memory, refuses a save, says over
+ *     its controls that the history is not kept. A page whose databases a
+ *     test silences waits as the app does (`origin-storage.mjs`
+ *     `silenceDatabases`).
  *   - `openingMsPerCell`: what showing a cell costs (the machine's
  *     `shownCellMs`): null (nothing measured: an opening is priced by its
  *     reads alone), or milliseconds a cell; the page's own records are not
@@ -113,12 +121,16 @@
  * (`DEPLOYED_BROWSER_TEST_HOST`), or a package's viewer, runs its bundle,
  * whose module instances an init script cannot name, and measures
  * everything: a spec opened there asserts nothing that follows from a plan.
+ * A document of the tests' own at the app's origin (a harness, a blank page
+ * from which a spec reads or changes what is kept) is held as the app's page
+ * is: it runs the same modules.
  *
  * @module tests/browser/helpers/device
  */
 
 import { SOURCES_MARK } from '../../../assets/js/workers/worker-script.js';
 import { addInitScriptOnce } from './init-scripts.mjs';
+import { APP_ORIGIN } from './origins.mjs';
 
 /**
  * @typedef {{frameMs?: number, perThousandCellsMs?: number, culledMs?: number|null}} SimulatedGpu
@@ -136,7 +148,8 @@ import { addInitScriptOnce } from './init-scripts.mjs';
  *   keptReadBytesPerMs?: number|null|'measured', keptWriteBytesPerMs?: number|null|'measured',
  *   indexPassMs?: {index?: number, view?: number, placeWhole?: number, placeOwn?: number}|null|'measured',
  *   gangWorkers?: number|null|'measured', kernelRuns?: Object<string, Array<[number, number, number]>>|null|'measured', kernelPace?: number|null|'measured', workerStartMs?: number|null|'measured',
- *   passEntryNs?: number|null|'measured', passIntakeNs?: number|null|'measured', heldPassNs?: {pack: number, again: number}|null|'measured'}} Device
+ *   passEntryNs?: number|null|'measured', passIntakeNs?: number|null|'measured', heldPassNs?: {pack: number, again: number}|null|'measured',
+ *   storageAnswerMs?: number|'measured'}} Device
  */
 
 export const DEVICE_DEFAULTS = Object.freeze({
@@ -158,6 +171,7 @@ export const DEVICE_DEFAULTS = Object.freeze({
   passEntryNs: null,
   passIntakeNs: null,
   heldPassNs: null,
+  storageAnswerMs: 600_000,
 });
 
 /**
@@ -179,6 +193,7 @@ const MACHINE_MEASURE_OF = Object.freeze({
   passEntryNs: 'passEntryNs',
   passIntakeNs: 'passIntakeNs',
   heldPassNs: 'heldPassNs',
+  storageAnswerMs: 'storageAnswerMs',
   openingMsPerCell: 'shownCellMs',
   hardwareConcurrency: 'cores',
 });
@@ -241,7 +256,7 @@ export async function installDevice(context, device) {
   await addInitScriptOnce(context, '__cellucidDeviceFixed', fixDevice, { arg: exact });
   await addInitScriptOnce(context, '__cellucidMachineHolding', holdMachineInDocument, {
     per: 'document',
-    arg: { machine: machineOf(exact), sourcesMark: SOURCES_MARK },
+    arg: { machine: machineOf(exact), sourcesMark: SOURCES_MARK, sources: APP_ORIGIN },
   });
 }
 
@@ -346,7 +361,7 @@ function fixDevice({ gpu, hardwareConcurrency, deviceMemory }) {
 }
 
 /** The document's init script: before any of its scripts, once a document. */
-function holdMachineInDocument({ machine, sourcesMark }) {
+function holdMachineInDocument({ machine, sourcesMark, sources }) {
   // The machine's measures, held in the page's own module
   // (`assets/js/utils/machine.js`), which hands them to every worker the
   // page starts: once the page's import map is parsed (an import before it
@@ -354,18 +369,35 @@ function holdMachineInDocument({ machine, sourcesMark }) {
   // DOMContentLoaded, CELLUCID_PAGE_BOOT in index.html), and only where the
   // page runs its sources through that map: its mark, read once the document
   // is parsed, names its own origin (`SOURCES_MARK`,
-  // `assets/js/workers/worker-script.js`). A page that runs the page bundle,
-  // and any other document, loads nothing of it.
+  // `assets/js/workers/worker-script.js`). A page that runs the page bundle
+  // loads nothing of it. A document with no import map at the origin of the
+  // sources is one of the tests' own, or a page beside the app: a spec that
+  // imports the app's modules there runs the same instance. Nothing of that
+  // document waits for the hold, so its load does: a module script put into
+  // it is waited for, and what a spec runs once it has loaded runs held.
   const hold = () => {
-    const mark = document.querySelector(`meta[name="${sourcesMark}"]`);
-    if (mark === null || mark.getAttribute('content') !== location.origin) return;
     const map = document.querySelector('script[type="importmap"]');
-    if (map === null || !map.textContent.includes('"./assets/js/utils/machine.js"')) return;
-    window.__cellucidMachineHeld = import(new URL('./assets/js/utils/machine.js', document.baseURI).href)
+    if (map === null) {
+      if (location.origin !== sources) return;
+    } else {
+      const mark = document.querySelector(`meta[name="${sourcesMark}"]`);
+      if (mark === null || mark.getAttribute('content') !== location.origin) return;
+      if (!map.textContent.includes('"./assets/js/utils/machine.js"')) return;
+    }
+    const address = new URL(map === null ? '/assets/js/utils/machine.js' : './assets/js/utils/machine.js', document.baseURI).href;
+    window.__cellucidMachineHeld = import(address)
       .then(module => {
-        module.holdMachine(machine);
+        // What a spec made this document measure for itself (`silenceDatabases`).
+        const measured = window.__cellucidMeasured ?? [];
+        module.holdMachine(Object.fromEntries(Object.entries(machine).filter(([name]) => !measured.includes(name))));
         return module.heldMachine();
       });
+    if (map !== null) return;
+    const waited = document.createElement('script');
+    waited.type = 'module';
+    waited.src = address;
+    waited.onload = waited.onerror = () => waited.remove();
+    document.documentElement.append(waited);
   };
   if (document.readyState === 'loading') {
     document.addEventListener('readystatechange', hold, { once: true });

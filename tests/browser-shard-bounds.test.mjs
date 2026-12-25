@@ -21,7 +21,7 @@ import {
   parseBoundedShardArguments,
   partitionBrowserShardInventory,
   planBrowserBatchPorts,
-  playwrightRunArguments,
+  playwrightBatchArguments,
   resolveBrowserShardLimits,
   shouldIsolateProcessIntensiveFiles,
 } from '../scripts/run-browser-shard-bounded.mjs';
@@ -41,16 +41,18 @@ const inventoryItem = (
 test('bounded browser shard arguments accept both CLI forms exactly once', () => {
   assert.deepEqual(
     parseBoundedShardArguments(['--project=firefox', '--shard', '2/3']),
-    { project: 'firefox', shard: '2/3', headed: false, globalTimeoutMs: null },
+    { project: 'firefox', shard: '2/3', headed: false, plan: false, otherWay: false, globalTimeoutMs: null },
   );
   assert.deepEqual(
     parseBoundedShardArguments([
       '--headed',
+      '--plan',
+      '--served-the-other-way',
       '--project',
       'firefox',
       '--shard=1/2',
     ]),
-    { project: 'firefox', shard: '1/2', headed: true, globalTimeoutMs: null },
+    { project: 'firefox', shard: '1/2', headed: true, plan: true, otherWay: true, globalTimeoutMs: null },
   );
   assert.throws(
     () => parseBoundedShardArguments([
@@ -87,7 +89,7 @@ test('bounded browser shard arguments accept both CLI forms exactly once', () =>
   );
 });
 
-test('a shard\'s time limit reaches each browser process as what is left of it', () => {
+test('a shard\'s time limit is a whole number of milliseconds, said once', () => {
   const selected = ['--project=firefox', '--shard=1/2'];
   assert.equal(parseBoundedShardArguments([...selected, '--global-timeout=3900000']).globalTimeoutMs, 3_900_000);
   // Playwright reads 0 as no limit, so neither it nor anything that is no whole number passes.
@@ -96,8 +98,8 @@ test('a shard\'s time limit reaches each browser process as what is left of it',
   }
   assert.throws(() => parseBoundedShardArguments([...selected, '--global-timeout=1', '--global-timeout=2']), { code: 'script-option-twice' });
   const files = ['tests/browser/a.spec.mjs', 'tests/browser/b.spec.mjs'];
-  assert.deepEqual(playwrightRunArguments({ project: 'firefox', headed: true, files, remainingMs: 1234 }), ['test', '--project=firefox', '--headed', '--global-timeout=1234', ...files]);
-  assert.deepEqual(playwrightRunArguments({ project: 'webkit', headed: false, files, remainingMs: null }), ['test', '--project=webkit', ...files]);
+  assert.deepEqual(playwrightBatchArguments({ project: 'firefox', headed: true, files }), ['--project=firefox', '--headed', ...files]);
+  assert.deepEqual(playwrightBatchArguments({ project: 'webkit', headed: false, files }), ['--project=webkit', ...files]);
 });
 
 test('bounded shard discovery preserves a unique repository-local file inventory', () => {
@@ -742,8 +744,9 @@ test('the real probe calls a held port taken, and free ones free', async () => {
   });
   const release = holder => new Promise(resolve => holder.close(resolve));
   // Four ports in a row that this test could bind, so it knows which are free. They lie below the range a system gives
-  // out by itself (from 32768 on Linux, 49152 on macOS and Windows): there every connection of a busy machine may take
-  // the next one. Another run of this test finds the first of the four held, and goes on to the next four.
+  // out by itself (from 32768 on Linux, 49152 on macOS and on a Windows left as it is): there every connection of a
+  // busy machine may take the next one. Another run of this test finds the first of the four held, and goes on to the
+  // next four.
   let held = [];
   for (let first = 7400; held.length < 4; first += 4) {
     assert.ok(first < 10_000, 'four free ports in a row');

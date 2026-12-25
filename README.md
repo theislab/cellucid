@@ -1,5 +1,5 @@
 <p>
-  <img src="https://raw.githubusercontent.com/theislab/cellucid-python/main/cellucid-logo.svg" alt="Cellucid logo" width="360">
+  <img src="https://raw.githubusercontent.com/theislab/cellucid-python/main/cellucid-logo.svg" alt="Cellucid logo" width="240">
 </p>
 
 # Cellucid
@@ -10,7 +10,7 @@ Cellucid is a free, open-source web app for single-cell data. Open a count
 matrix or an annotated file, find cell types, compare conditions and samples,
 and make figures. Your files are read in the browser and are not uploaded.
 
-**[Explore Cellucid](https://www.cellucid.com)**
+**[Explore Cellucid](https://app.cellucid.com)**
 
 Never used it? [Start here](https://docs.cellucid.com/en/latest/user_guide/web_app/h_analysis/11_screenshots.html): one analysis on a built-in sample, from a
 click to a table.

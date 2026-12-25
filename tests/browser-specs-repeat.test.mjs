@@ -52,9 +52,9 @@ test('a changed helper runs every spec that imports it, through other helpers to
   const importers = browserTestImporters({
     'tests/browser/helpers/test.mjs': "import { device } from './device.mjs';\nexport { expect } from '@playwright/test';",
     'tests/browser/helpers/device.mjs': 'export const device = {};',
-    'tests/browser/helpers/welcome.mjs': "const origins = await import('./origins.mjs');",
+    'tests/browser/helpers/start.mjs': "const origins = await import('./origins.mjs');",
     'tests/browser/a.spec.mjs': "import { test } from './helpers/test.mjs';",
-    'tests/browser/b.spec.mjs': "import './helpers/welcome.mjs';",
+    'tests/browser/b.spec.mjs': "import './helpers/start.mjs';",
   });
   const { specs, unmapped } = specsForChangedFiles(
     [

@@ -21,9 +21,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 
 const FIXTURE = path.join(
@@ -44,9 +45,13 @@ function collectBrowserErrors(page) {
   return errors;
 }
 
+/** Open the fixture, over itself too: the page then has its cells before the file is read. */
 async function openFixture(page) {
+  const generation = () => page.evaluate(() => window._cellucidState.getDatasetGeneration());
+  const before = await generation();
   await chooseFiles(page.locator('#user-data-file-input'), FIXTURE);
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(300);
+  await expect.poll(generation).toBeGreaterThan(before);
+  await waitForDatasetReady(page, 300);
 }
 
 const shownEdges = page => page.evaluate(
@@ -70,7 +75,7 @@ const edgeLine = page => page.evaluate(() => {
 test('a session saved with edges shown restores the edge count and the line it recorded', async ({ page }, testInfo) => {
   const errors = collectBrowserErrors(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await openFixture(page);

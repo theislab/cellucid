@@ -291,7 +291,7 @@ const GOOGLE_CONFIG = Object.freeze({
   clientId: 'client.apps.googleusercontent.com',
   apiKey: 'AIza-key',
   projectNumber: '123456',
-  registeredOrigins: Object.freeze(['https://www.cellucid.com', 'http://127.0.0.1:8765', 'http://localhost:8765']),
+  registeredOrigins: Object.freeze(['https://app.cellucid.com', 'http://127.0.0.1:8765', 'http://localhost:8765']),
 });
 
 const SIGNED_IN = Object.freeze({ access_token: TOKEN, expires_in: 3599, scope: DRIVE_FILE_SCOPE });
@@ -415,9 +415,9 @@ test('Google: not configured, or on an origin Google does not know, says so befo
   assert.equal(empty.whyNoSignIn(), 'Signing in to Google is not configured on this site yet.');
   const at = (origin, top = null) => createGoogleAuth({ config: GOOGLE_CONFIG, steps, win: browser.window({ origin, top }) });
   // The registered origins: a public file and a sign-in both work, in a tab
-  // or framed in a notebook widget (the app from www.cellucid.com, or a copy
+  // or framed in a notebook widget (the app from app.cellucid.com, or a copy
   // on port 8765).
-  for (const google of [at('https://www.cellucid.com'), at('http://localhost:8765'), at('http://127.0.0.1:8765', 'http://localhost:8888')]) {
+  for (const google of [at('https://app.cellucid.com'), at('http://localhost:8765'), at('http://127.0.0.1:8765', 'http://localhost:8888')]) {
     assert.equal(google.whyNoPublicAccess(), null);
     assert.equal(google.whyNoSignIn(), null);
   }
@@ -425,13 +425,13 @@ test('Google: not configured, or on an origin Google does not know, says so befo
   // refused, with what to do, wherever a sign-in is.
   const refusals = new Map([
     [at('http://127.0.0.1:9000'),
-      'Google Drive works on a local cellucid serve only on its default port, 8765 (this page is http://127.0.0.1:9000). ' +
-      'Start it without --port, or open www.cellucid.com.'],
+      'Google Drive works on a local Cellucid server only on its default port, 8765 (this page is http://127.0.0.1:9000). ' +
+      'Start it without --port, or open app.cellucid.com.'],
     [at('http://127.0.0.1:53124', 'http://localhost:8888'),
-      'Google Drive works in a notebook viewer that loads the app from www.cellucid.com (the default web_source_url), ' +
+      'Google Drive works in a notebook viewer that loads the app from app.cellucid.com (the default web_source_url), ' +
       'or from a copy served at port 8765; this one loads it from http://127.0.0.1:53124.'],
-    [at('http://192.168.1.20:8765'), 'Google Drive works on www.cellucid.com, not on http://192.168.1.20:8765.'],
-    [at('https://hub.example.org', 'https://hub.example.org'), 'Google Drive works on www.cellucid.com, not on https://hub.example.org.'],
+    [at('http://192.168.1.20:8765'), 'Google Drive works on app.cellucid.com, not on http://192.168.1.20:8765.'],
+    [at('https://hub.example.org', 'https://hub.example.org'), 'Google Drive works on app.cellucid.com, not on https://hub.example.org.'],
   ]);
   for (const [google, text] of refusals) {
     assert.equal(google.whyNoPublicAccess(), text);
@@ -442,8 +442,8 @@ test('Google: not configured, or on an origin Google does not know, says so befo
 
 test('the page context: where an embedded page sits, and when another site holds it', () => {
   const page = options => placePage({}, options);
-  assert.equal(embeddingOrigin(page({ origin: 'https://www.cellucid.com' })), null);
-  assert.equal(embeddedInOtherSite(page({ origin: 'https://www.cellucid.com' })), false);
+  assert.equal(embeddingOrigin(page({ origin: 'https://app.cellucid.com' })), null);
+  assert.equal(embeddedInOtherSite(page({ origin: 'https://app.cellucid.com' })), false);
   // JupyterLab at localhost embeds a viewer at 127.0.0.1: another site, by
   // ancestorOrigins or, in Firefox, by the referrer.
   for (const named of ['ancestors', 'referrer']) {
@@ -456,9 +456,9 @@ test('the page context: where an embedded page sits, and when another site holds
   assert.equal(embeddedInOtherSite(page({ origin: 'https://hub.example.org', top: 'https://hub.example.org' })), false);
   // Another scheme is another site; two domain names cannot be told apart
   // without the public suffix list, nor a parent the browser does not name.
-  assert.equal(embeddedInOtherSite(page({ origin: 'https://www.cellucid.com', top: 'http://www.cellucid.com' })), true);
-  assert.equal(embeddedInOtherSite(page({ origin: 'https://www.cellucid.com', top: 'https://lab.example.org' })), null);
-  assert.equal(embeddedInOtherSite(page({ origin: 'https://www.cellucid.com', top: 'https://lab.example.org', named: 'none' })), null);
+  assert.equal(embeddedInOtherSite(page({ origin: 'https://app.cellucid.com', top: 'http://app.cellucid.com' })), true);
+  assert.equal(embeddedInOtherSite(page({ origin: 'https://app.cellucid.com', top: 'https://lab.example.org' })), null);
+  assert.equal(embeddedInOtherSite(page({ origin: 'https://app.cellucid.com', top: 'https://lab.example.org', named: 'none' })), null);
 });
 
 test('Google: one click opens its window, one more there asks Google for drive.file only; the token is kept for the tab and revoked on sign-out', async t => {
@@ -618,7 +618,7 @@ test('Google: no window, a window that never answers, and a page nothing can rea
   assert.equal(
     steps.list()[0].problem,
     'No sign-in window opened for Cellucid inside this page (https://lab.example.org). ' +
-    'Allow pop-ups, or open Cellucid in its own tab, such as www.cellucid.com.'
+    'Allow pop-ups, or open Cellucid in its own tab, such as app.cellucid.com.'
   );
   await dismiss(tried.waiting);
   // A window that opened and never says hello: said once the wait is over, and the page keeps listening.
@@ -647,7 +647,7 @@ test('Google: no window, a window that never answers, and a page nothing can rea
   assert.equal(
     steps.list()[0].problem,
     'Google\'s sign-in window did not reach Cellucid inside this page (https://lab.example.org). ' +
-    'Open Cellucid in its own tab, such as www.cellucid.com.'
+    'Open Cellucid in its own tab, such as app.cellucid.com.'
   );
   t.mock.timers.reset();
   await dismiss(tried.waiting);
@@ -826,7 +826,7 @@ test('Google\'s window: nothing of Google loads before a request; it takes the t
   const said = [];
   const served = serveGoogleWindow({ win: alone, nonce: alone.location.hash.slice(1), config: GOOGLE_CONFIG, show: view => said.push(view.status) });
   t.mock.timers.tick(10_000);
-  assert.equal(said.at(-1), 'This window cannot reach the Cellucid page that opened it. Close it, and open the file in Cellucid in its own tab (www.cellucid.com).');
+  assert.equal(said.at(-1), 'This window cannot reach the Cellucid page that opened it. Close it, and open the file in Cellucid in its own tab (app.cellucid.com).');
   served.close();
   t.mock.timers.reset();
 });
@@ -880,7 +880,7 @@ async function nextMicrosoftWindow(steps, fake) {
  * or `{state, error, errorDescription, errorSubcode}`, or the fragment
  * itself).
  */
-function fakeMicrosoftWindow(t, { tokenAnswers = [], origin = 'https://www.cellucid.com', top = null, secure = true } = {}) {
+function fakeMicrosoftWindow(t, { tokenAnswers = [], origin = 'https://app.cellucid.com', top = null, secure = true } = {}) {
   const browser = fakeBrowser();
   const win = browser.window({ origin, top, secure, ...(top === null || top === origin ? {} : { partition: top }) });
   const log = {
@@ -935,7 +935,7 @@ test('Microsoft: PKCE in a popup, the code redeemed in the page with the verifie
   assert.equal(query.response_type, 'code');
   assert.equal(query.response_mode, 'fragment');
   assert.equal(query.code_challenge_method, 'S256');
-  assert.equal(query.redirect_uri, `https://www.cellucid.com${CALLBACK_PATH}`);
+  assert.equal(query.redirect_uri, `https://app.cellucid.com${CALLBACK_PATH}`);
   assert.deepEqual(query.scope.split(' '), ['openid', 'offline_access', 'https://graph.microsoft.com/Files.Read']);
   // The attempt's `state` names its link: 128 random bits, new for each attempt.
   assert.equal(isLinkNonce(query.state), true);
@@ -1127,12 +1127,12 @@ test('Microsoft: a plain http:// page of another host, and a page inside another
   const at = options => createMicrosoftAuth({ config: { clientId: 'app-id', authority: 'common' }, steps, win: fakeMicrosoftWindow(t, options).win });
   assert.equal(
     at({ origin: 'http://192.168.1.20:8765', secure: false }).whyNoSignIn(),
-    'Microsoft sign-in needs https:// or this computer\'s own address (localhost), not http://192.168.1.20:8765. Open www.cellucid.com.'
+    'Microsoft sign-in needs https:// or this computer\'s own address (localhost), not http://192.168.1.20:8765. Open app.cellucid.com.'
   );
   const notebook = at({ origin: 'http://127.0.0.1:53124', top: 'http://localhost:8888' });
   assert.equal(
     notebook.whyNoSignIn(),
-    'Microsoft sign-in cannot reach Cellucid inside another site\'s page (http://localhost:8888). Open Cellucid in its own tab, such as www.cellucid.com.'
+    'Microsoft sign-in cannot reach Cellucid inside another site\'s page (http://localhost:8888). Open Cellucid in its own tab, such as app.cellucid.com.'
   );
   await assert.rejects(notebook.authorize(), error => error.code === 'sign-in-not-offered' && /in its own tab/.test(error.message));
   assert.equal(steps.list().length, 0, 'no step offers a sign-in that cannot finish');
@@ -1140,7 +1140,7 @@ test('Microsoft: a plain http:// page of another host, and a page inside another
   // whose site cannot be told: the popup is offered.
   assert.equal(at({ origin: 'http://127.0.0.1:53124', top: 'http://127.0.0.1:8888' }).whyNoSignIn(), null);
   assert.equal(at({ origin: 'http://localhost:9000' }).whyNoSignIn(), null);
-  assert.equal(at({ origin: 'https://www.cellucid.com', top: 'https://lab.example.org' }).whyNoSignIn(), null);
+  assert.equal(at({ origin: 'https://app.cellucid.com', top: 'https://lab.example.org' }).whyNoSignIn(), null);
 });
 
 test('Microsoft: nothing is claimed about a window that reads closed; the step keeps its button and the sign-in still counts', async t => {
@@ -1210,7 +1210,7 @@ test('the provider config holds public identifiers only', async () => {
   const { PROVIDER_CONFIG } = await import('../assets/js/data/sources/provider-config.js');
   assert.deepEqual(Object.keys(PROVIDER_CONFIG.google).sort(), ['apiKey', 'clientId', 'projectNumber', 'registeredOrigins']);
   assert.deepEqual(Object.keys(PROVIDER_CONFIG.microsoft).sort(), ['authority', 'clientId']);
-  assert.deepEqual([...PROVIDER_CONFIG.google.registeredOrigins], ['https://www.cellucid.com', 'http://127.0.0.1:8765', 'http://localhost:8765']);
+  assert.deepEqual([...PROVIDER_CONFIG.google.registeredOrigins], ['https://app.cellucid.com', 'http://127.0.0.1:8765', 'http://localhost:8765']);
   assert.equal(PROVIDER_CONFIG.microsoft.authority, 'common');
 });
 
@@ -1254,7 +1254,7 @@ test('Google\'s window has a policy of its own: Google\'s two scripts by exact p
 
 test('the privacy page keeps its canonical link and a policy without inline code or styles', async () => {
   const page = parsePage(await readFile(path.join(ROOT, 'privacy.html'), 'utf8'));
-  assert.equal(page.querySelector('link[rel="canonical"]').getAttribute('href'), 'https://www.cellucid.com/privacy.html');
+  assert.equal(page.querySelector('link[rel="canonical"]').getAttribute('href'), 'https://app.cellucid.com/privacy.html');
   const policy = page.querySelector('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
   for (const directive of policy.split(';')) {
     const sources = directive.trim().split(/\s+/).slice(1);

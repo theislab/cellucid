@@ -793,7 +793,7 @@ test('the overlay loads a field once for every representation an open view shows
   await onEnabledChange();
 
   assert.deepEqual(
-    loads.sort((left, right) => left[1].localeCompare(right[1])),
+    loads.sort((left, right) => left[1].localeCompare(right[1], 'en')),
     [
       ['velocity', 'X_tsne', { silent: false }],
       ['velocity', 'X_umap', { silent: false }],

@@ -25,7 +25,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from './helpers/test.mjs';
 import { DEPLOYED_APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { goOffline } from './helpers/offline.mjs';
 
@@ -125,9 +125,19 @@ function partFailure(page, path) {
   }, path);
 }
 
+/**
+ * Resolves once the page has had the answer to its question which build the
+ * host serves (`app/app-code.js`), said by `asked`: an answer asked for after
+ * it has come. Only then does a page without a notice mean that none is due.
+ */
+async function whenBuildAnswered(page, asked) {
+  await expect.poll(asked).toBe(true);
+  await page.evaluate(async () => { await (await fetch('/', { cache: 'no-store' })).text(); });
+}
+
 async function openAppAndBenchmarkReady(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('#benchmark-run')).toBeEnabled();
@@ -147,7 +157,7 @@ test('every module the page loads is requested at the URL naming its bytes', asy
     if (/Content.Security.Policy|import ?map/i.test(message.text())) violations.push(message.text());
   });
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
   const scripts = (await page.evaluate(() => window.__cellucidScriptRequests))
@@ -223,7 +233,7 @@ test('a part that fails to load on the current build is not called an update', a
 
   await page.locator('#benchmark-section > summary').click();
 
-  await expect.poll(() => checked).toBe(true);
+  await whenBuildAnswered(page, () => checked);
   await expect(page.locator('#cellucid-code-updated')).toHaveCount(0);
   await expect(page.locator('html')).not.toHaveAttribute('data-code-updated', /.*/);
 });
@@ -236,8 +246,8 @@ test('a startup module that does not fit says so instead of starting forever', a
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('data-failure', 'code');
   await expect(failure).toHaveAttribute('data-code-failure', 'run');
-  await expect(failure.locator('.welcome-title')).toHaveText('Cellucid could not load');
-  await expect(failure.locator('.welcome-details-text')).toContainText('EXPORT_OF_THE_NEXT_BUILD');
+  await expect(failure.locator('.brand-title')).toHaveText('Cellucid could not load');
+  await expect(failure.locator('.brand-details-text')).toContainText('EXPORT_OF_THE_NEXT_BUILD');
   await expect(failure.getByRole('link', { name: 'Reload' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-code-load-failed', 'true');
   await expect(page.locator('html')).not.toHaveAttribute('data-code-started', /.*/);
@@ -253,8 +263,8 @@ test('a page loaded while a deploy lands says Cellucid was updated and offers to
 
   const failure = page.locator('#cellucid-startup-failure');
   await expect(failure).toHaveAttribute('data-code-failure', 'updated');
-  await expect(failure.locator('.welcome-title')).toHaveText('Cellucid has been updated');
-  await expect(failure.locator('.welcome-intro')).toContainText('Reload to open the current version');
+  await expect(failure.locator('.brand-title')).toHaveText('Cellucid has been updated');
+  await expect(failure.locator('.brand-intro')).toContainText('Reload to open the current version');
   await expect(page.locator('#data-source-status')).toHaveText(
     'Cellucid has been updated: this page holds files of the previous version. ' +
       'Reload this page to open the current version.',
@@ -274,7 +284,7 @@ test('a deployed page starts every worker from its bundle and loads nothing of a
   expect(WORKER_SCRIPTS.size).toBeGreaterThan(0);
   const requests = observeScriptRequests(page);
   await page.goto(DEPLOYED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // The decode workers start as the store opens; their bundle is requested
   // by the reader worker, which only Chromium and WebKit show the page.
@@ -296,7 +306,7 @@ test('a deployed page starts every worker from its bundle and loads nothing of a
 
 test('a worker started after a deploy says Cellucid was updated, while the worker already running keeps working', async ({ page }) => {
   await page.goto(DEPLOYED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
   // The deploy: the page's address answers the next build, and the host no
@@ -349,7 +359,7 @@ test('a worker started after a deploy says Cellucid was updated, while the worke
 
 test('a worker that fails to start on the current build is not called an update', async ({ page }) => {
   await page.goto(DEPLOYED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   let checked = false;
   await page.route(url => url.pathname === '/', route => {
@@ -360,6 +370,6 @@ test('a worker that fails to start on the current build is not called an update'
 
   await page.evaluate(startPoolWorker);
 
-  await expect.poll(() => checked).toBe(true);
+  await whenBuildAnswered(page, () => checked);
   await expect(page.locator('#cellucid-code-updated')).toHaveCount(0);
 });

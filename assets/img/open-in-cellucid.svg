@@ -1,26 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="130" height="20" role="img" aria-label="Open in Cellucid" viewBox="0 0 130 20">
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="20" viewBox="0 0 130 20" role="img" aria-label="Open in Cellucid">
   <title>Open in Cellucid</title>
-  <linearGradient id="shine" x2="0" y2="100%">
-    <stop offset="0" stop-color="#ffffff" stop-opacity=".12"/>
-    <stop offset="1" stop-opacity=".1"/>
-  </linearGradient>
-  <clipPath id="round">
-    <rect width="130" height="20" rx="3" fill="#fff"/>
-  </clipPath>
+  <clipPath id="round"><rect width="130" height="20" rx="3"/></clipPath>
   <g clip-path="url(#round)">
-    <rect width="70" height="20" fill="#374151"/>
-    <rect x="70" width="60" height="20" fill="#111827"/>
-    <rect width="130" height="20" fill="url(#shine)"/>
+    <rect width="74" height="20" fill="#374151"/>
+    <rect x="74" width="56" height="20" fill="#111827"/>
   </g>
-  <g fill="none" stroke="#e5e7eb" stroke-width="1.2">
-    <circle cx="11" cy="10" r="5.2"/>
-    <ellipse cx="11" cy="10" rx="7.6" ry="3" transform="rotate(-28 11 10)" stroke-opacity=".7"/>
-  </g>
-  <circle cx="11" cy="10" r="1.9" fill="#f9fafb"/>
+  <path fill="#f4603f" d="M12 3C8.13 3 5 6.13 5 10C5 13.87 8.13 17 12 17C15.87 17 19 13.87 19 10C19 6.13 15.87 3 12 3Z"/>
+  <path fill="#ffffff" d="M15.58 6.16C13.45 4.5 10.4 4.69 8.53 6.63C6.65 8.57 6.53 11.67 8.27 13.73C8.77 14.33 9.64 14.39 10.24 13.89C10.83 13.39 10.89 12.51 10.39 11.92C9.56 10.93 9.6 9.53 10.5 8.6C11.4 7.67 12.85 7.54 13.87 8.34C14.48 8.82 15.31 8.75 15.79 8.13C16.26 7.52 16.19 6.64 15.58 6.16Z"/>
   <g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
-    <text x="44.5" y="15" fill="#010101" fill-opacity=".3">Open in</text>
-    <text x="44.5" y="14">Open in</text>
-    <text x="100" y="15" fill="#010101" fill-opacity=".3">Cellucid</text>
-    <text x="100" y="14">Cellucid</text>
+    <text x="46.5" y="15" fill="#010101" fill-opacity=".3">Open in</text>
+    <text x="46.5" y="14">Open in</text>
+    <text x="102" y="15" fill="#010101" fill-opacity=".3">Cellucid</text>
+    <text x="102" y="14">Cellucid</text>
   </g>
 </svg>

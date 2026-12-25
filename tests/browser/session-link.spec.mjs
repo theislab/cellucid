@@ -25,7 +25,7 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession } from './helpers/session-buttons.mjs';
 import { savedStatesOnceSaid, takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/current-ui-smoke.h5ad', import.meta.url));
 const DATA_URL = `${SAMPLE_ORIGIN}/session-link/islets.h5ad`;
@@ -58,14 +58,9 @@ const highlighted = page => page.evaluate(() => window._cellucidState.getHighlig
 
 const sessionOf = page => new URL(page.url()).searchParams.get('session');
 
-/** What `serveTheirs` serves, made once: the session is the same file for every test. */
+/** Somebody else's dataset and their session on it, made to do harm: the same files for every test, made before the first and not in its time. */
 let theirFiles = null;
-
-/** Somebody else's dataset and their session on it, made to do harm; both served to every page of `page`'s context. */
-async function serveTheirs(browser, page, testInfo) {
-  theirFiles ??= await makeTheirs(browser, testInfo);
-  await serve(page.context(), theirFiles);
-}
+test.beforeAll(async ({ browser }, testInfo) => { theirFiles = await makeTheirs(browser, testInfo); });
 
 async function makeTheirs(browser, testInfo) {
   const files = { data: await readFile(FIXTURE), session: null };
@@ -88,8 +83,8 @@ async function makeTheirs(browser, testInfo) {
   return files;
 }
 
-test('a link opens a session made to do harm as it was saved and harmless, beside the work kept here, which is one press away', async ({ browser, page }, testInfo) => {
-  await serveTheirs(browser, page, testInfo);
+test('a link opens a session made to do harm as it was saved and harmless, beside the work kept here, which is one press away', async ({ page }) => {
+  await serve(page.context(), theirFiles);
   const asked = [];
   page.on('request', request => asked.push(new URL(request.url()).host));
   await page.goto(`/?${CATALOG}&data=${encodeURIComponent(DATA_URL)}`, { waitUntil: 'domcontentloaded' });
@@ -102,7 +97,6 @@ test('a link opens a session made to do harm as it was saved and harmless, besid
     await page.goto(withSession, { waitUntil: 'domcontentloaded' });
     await expect(card.locator('#linked-session-own-action')).toBeVisible();
     await expect(card.locator('#linked-session-name')).toHaveText('Session: theirs');
-    await expect(page.locator('#welcome-modal')).toBeHidden();
     expect(await highlighted(page)).toEqual([HARM]);
     await expect(page.locator('#notification-center').getByText('Continue where you left off?')).toHaveCount(0);
     // Each line and its button are inside the card, on one row.
@@ -138,8 +132,8 @@ test('a link opens a session made to do harm as it was saved and harmless, besid
 });
 
 for (const [what, address] of [['alone', withSession], ['beside its data', `${withSession}&data=${encodeURIComponent(DATA_URL)}`]]) {
-  test(`a file chosen while a linked session is on its way is what opens, without it: the session named ${what}`, async ({ browser, page }, testInfo) => {
-    await serveTheirs(browser, page, testInfo);
+  test(`a file chosen while a linked session is on its way is what opens, without it: the session named ${what}`, async ({ page }) => {
+    await serve(page.context(), theirFiles);
     const held = await holdRequests(page, SESSION_URL);
     await page.goto(address, { waitUntil: 'domcontentloaded' });
     if (address !== withSession) await waitForHistory(page);
@@ -153,7 +147,7 @@ for (const [what, address] of [['alone', withSession], ['beside its data', `${wi
   });
 }
 
-test('a session saved on a file of somebody\'s computer waits for the person\'s copy; in another site\'s page a linked one keeps nothing', async ({ browser, page }, testInfo) => {
+test('a session saved on a file of somebody\'s computer waits for the person\'s copy', async ({ browser, page }, testInfo) => {
   const files = { data: await readFile(FIXTURE), session: null };
   const drop = async on => {
     await expect.poll(() => on.evaluate(() => document.documentElement.dataset.datasetDrop)).toBe('ready');
@@ -162,7 +156,7 @@ test('a session saved on a file of somebody\'s computer waits for the person\'s 
   const author = await browser.newContext();
   const theirs = await author.newPage();
   await theirs.goto(`/?${CATALOG}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(theirs);
+  await expectStarted(theirs);
   await drop(theirs);
   await waitForHistory(theirs, { dataset: 'current-ui-smoke' });
   await takeSteps(theirs, [['highlight.cells', { cells: [1, 2, 3], label: 'Theirs' }]]);
@@ -177,7 +171,10 @@ test('a session saved on a file of somebody\'s computer waits for the person\'s 
   await drop(page);
   await expect.poll(() => highlighted(page)).toEqual(['Theirs']);
   await expect(empty).toBeHidden();
+});
 
+test('in another site\'s page a linked session opens the same and keeps nothing', async ({ page }) => {
+  await serve(page.context(), theirFiles);
   // Another site's page: served by the other server, as in `cite-and-share.spec.mjs`. The data lie where the link says.
   const embedded = appUrl(`${withSession}&data=${encodeURIComponent(DATA_URL)}`);
   await page.goto(sampleUrl('/robots.txt'));
@@ -185,7 +182,7 @@ test('a session saved on a file of somebody\'s computer waits for the person\'s 
   const viewer = page.frameLocator('iframe');
   await expect(viewer.locator('#linked-session-name')).toHaveText('Session: theirs');
   const frame = page.frames().find(each => each.url().startsWith(appUrl('/')));
-  await expect.poll(() => highlighted(frame)).toEqual(['Theirs']);
+  await expect.poll(() => highlighted(frame)).toEqual([HARM]);
   await frame.evaluate(() => window._cellucidHistories.flush());
   expect(await savedStatesOnceSaid(frame)).toEqual([]);
 });

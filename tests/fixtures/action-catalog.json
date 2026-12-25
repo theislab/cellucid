@@ -31725,7 +31725,7 @@
           },
           "reference": {
             "default": null,
-            "description": "the dataset read beside the open one: a sample, one of My datasets, a link, or (cellucid mcp) a path",
+            "description": "the dataset read beside the open one: a sample, one of My datasets, a link, or (`cellucid mcp`) a path",
             "minLength": 1,
             "type": [
               "string",
@@ -58189,7 +58189,7 @@
             ]
           },
           "name": {
-            "description": "A sample's name or id, a name from My datasets, a link to a dataset (a file, a Zarr store, a dataset folder, a CELLxGENE, Zenodo, Figshare or GitHub address), an accession (GSE123456, a DOI), a Cellucid server (localhost:8765), or, where cellucid mcp opened the viewer, a path.",
+            "description": "A sample's name or id, a name from My datasets, a link to a dataset (a file, a Zarr store, a dataset folder, a CELLxGENE, Zenodo, Figshare or GitHub address), an accession (GSE123456, a DOI), a Cellucid server (localhost:8765), or, where `cellucid mcp` opened the viewer, a path.",
             "examples": [
               "Pancreatic endocrinogenesis (scVelo)"
             ],
@@ -58277,9 +58277,12 @@
             ]
           },
           "saved_states": {
-            "description": "Histories of this dataset kept in this browser from earlier visits; the person was offered to continue the latest.",
+            "description": "Histories of this dataset kept in this browser from earlier visits; the person was offered to continue the latest. Null while the browser's storage gives no answer.",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "total_cells": {
             "minimum": 0,
@@ -58363,7 +58366,7 @@
         ],
         "type": "object"
       },
-      "summary": "The public link that opens the dataset shown on www.cellucid.com for anyone, with its \"Open in Cellucid\" badge and an embed snippet, as Share in Session › Open data makes them; what a link carried to grant access is left out. With session, the address of a session file saved on this dataset, the link opens that session too; without it, it does where the page was opened from such a link and shows the session as it came. Refused for a dataset no link reopens (a file of this computer, a notebook's, a server on this computer).",
+      "summary": "The public link that opens the dataset shown on app.cellucid.com for anyone, with its \"Open in Cellucid\" badge and an embed snippet, as Share in Session › Open data makes them; what a link carried to grant access is left out. With session, the address of a session file saved on this dataset, the link opens that session too; without it, it does where the page was opened from such a link and shows the session as it came. Refused for a dataset no link reopens (a file of this computer, a notebook's, a server on this computer).",
       "title": "Make a share link",
       "tool": "dataset_share_link",
       "touches": [],
@@ -58945,8 +58948,11 @@
               "additionalProperties": false,
               "properties": {
                 "agent_can_open": {
-                  "description": "False for a file or folder the browser lets only the person open again (they choose it in My datasets).",
-                  "type": "boolean"
+                  "description": "False for a file or folder the browser lets only the person open again (they choose it in My datasets); null while its storage gives no answer: ask again in a moment.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 },
                 "cells": {
                   "minimum": 0,
@@ -58963,9 +58969,12 @@
                   ]
                 },
                 "kept_bytes": {
-                  "description": "Bytes this browser keeps of it for faster openings (stored_list lists them).",
+                  "description": "Bytes this browser keeps of it for faster openings (stored_list lists them); null while its storage gives no answer.",
                   "minimum": 0,
-                  "type": "integer"
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "kind": {
                   "description": "Where it opens from: a built-in sample, a link, a Cellucid server, or a file or folder of the person's computer.",
@@ -64048,6 +64057,10 @@
               "names"
             ],
             "type": "object"
+          },
+          "note": {
+            "description": "That the common names could not be read: a name found nowhere may be one of a gene here all the same.",
+            "type": "string"
           },
           "other_name": {
             "description": "Of the names asked for, those a gene has beside the one it is shown under (its identifier, or its name before a person renamed it), each with the name shown.",
@@ -72445,6 +72458,15 @@
             "type": "object"
           },
           "theme": {
+            "description": "With `system`, the page follows the computer.",
+            "enum": [
+              "light",
+              "dark",
+              "system"
+            ],
+            "type": "string"
+          },
+          "theme_shown": {
             "enum": [
               "light",
               "dark"
@@ -72455,11 +72477,12 @@
         "required": [
           "panels",
           "sidebar",
-          "theme"
+          "theme",
+          "theme_shown"
         ],
         "type": "object"
       },
-      "summary": "The sidebar's sections (docked or floating, where, open or closed), whether the sidebar shows and how wide, and the theme.",
+      "summary": "The sidebar's sections (docked or floating, where, open or closed), whether the sidebar shows and how wide, and the theme: the one chosen (`theme`) and the one the page shows now (`theme_shown`).",
       "title": "Read the layout",
       "tool": "layout_get",
       "touches": [],
@@ -72792,7 +72815,8 @@
           "theme": {
             "enum": [
               "light",
-              "dark"
+              "dark",
+              "system"
             ],
             "type": "string"
           }
@@ -72805,14 +72829,14 @@
       "prepares": false,
       "reads": [],
       "result": null,
-      "summary": "Show the app light or dark.",
+      "summary": "Show the app light or dark, or with `system` as the person's computer is set, following it while the page is open. For this page: the theme the person picked for their next visit stays.",
       "title": "Choose the theme",
       "tool": "layout_theme_set",
       "touches": [
         "layout"
       ],
       "type": "layout.theme.set",
-      "version": 1
+      "version": 2
     },
     {
       "captures": [],
@@ -73018,6 +73042,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "own_files_unread": {
+            "description": "Only while this browser's storage gives no answer: why own_files may lack some, and kept may be false of an entry that is kept.",
+            "type": "string"
           }
         },
         "required": [

@@ -20,6 +20,9 @@ function createAnalyzer(t, frameMs = () => 1000 / 60, { hostPaused = false, gpuM
   t.mock.method(performance, 'now', () => now);
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'warn', () => {});
+  // The analysis advises on a small device too: the device is the test's, not the machine's.
+  Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
+  t.after(() => { delete navigator.hardwareConcurrency; });
   const previous = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = callback => queueMicrotask(() => { now += last; callback(now); });
   t.after(() => { globalThis.requestAnimationFrame = previous; });

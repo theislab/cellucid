@@ -17,6 +17,7 @@ import {
   MAX_VERTICES_PER_DRAW,
   drawPointsInSegments,
 } from '../assets/js/rendering/gl-utils.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIREFOX_MAX_VERTEX_IDS_PER_DRAW = 30_000_000;
@@ -102,7 +103,7 @@ const BOUNDED_POINT_DRAWS = new Map([
 test('every data-sized point draw is segmented', () => {
   const offenders = [];
   for (const file of listSources(path.join(ROOT, 'assets/js'))) {
-    const relative = path.relative(ROOT, file).split(path.sep).join('/');
+    const relative = relativePath(ROOT, file);
     if (relative === 'assets/js/rendering/gl-utils.js') continue;
     const source = readFileSync(file, 'utf8');
     const pattern = /\.drawArrays\(\s*gl\.POINTS\s*,\s*([^,]+?)\s*,\s*([^)]+?)\s*\)/g;

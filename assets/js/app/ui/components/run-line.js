@@ -17,6 +17,7 @@
  */
 
 import { formatPercent, formatRemaining } from '../../../utils/format-units.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { createButton, createInfoTip, createStatusLine, renderFactList } from './controls.js';
 import { createFittedWords } from './fitted-words.js';
 
@@ -119,7 +120,7 @@ export function createRunLine({ tip, label, tipStands = false, run = null, onCan
 
   function detail(sentence, facts, title = sentence) {
     status.root.title = title;
-    if (why.textContent !== sentence) why.textContent = sentence;
+    writeText(why, sentence);
     renderFactList(rows, facts);
     info.button.hidden = !tipStands && sentence === '' && facts.length === 0;
   }

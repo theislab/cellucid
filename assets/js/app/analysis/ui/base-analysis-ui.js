@@ -63,6 +63,7 @@ import { labelNow, namesShown, renames } from '../options/followed-names.js';
 import { CancellableJob, createRequestIdTracker } from '../../jobs/cancellable-job.js';
 import { isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { createJobWatch } from '../../jobs/job-watch.js';
+import { claimBusy } from '../../ui/components/busy.js';
 import { createStatusLine } from '../../ui/components/controls.js';
 import { runLineWords } from '../../ui/components/run-line.js';
 import { createResultLine, mostPressingTone } from './components/result-line.js';
@@ -196,24 +197,6 @@ function requireAnalysisConfig(config) {
   }
   if (!isPlainRecord(config.plotOptions)) {
     throw new ContractError('analysis-config-plot-options', 'Analysis config plotOptions must be an object');
-  }
-}
-
-/**
- * Outstanding busy claims per region. A region can be owned by more than one
- * render at once (a sidebar preview and the expanded view of the same result,
- * or a superseded run that has not unwound yet), so `aria-busy` is published
- * from a count rather than by whichever owner wrote last.
- *
- * @type {WeakMap<Element, number>}
- */
-const busyClaimCounts = new WeakMap();
-
-function publishBusyClaims(region) {
-  if ((busyClaimCounts.get(region) ?? 0) > 0) {
-    region.setAttribute('aria-busy', 'true');
-  } else {
-    region.removeAttribute('aria-busy');
   }
 }
 
@@ -886,10 +869,15 @@ export class BaseAnalysisUI {
     this._recordPersonChange('pages', { pageIds: [...pageIds] });
   }
 
-  /** Draw its form and what it shows again, of the pages there are and of those it compares. */
+  /** Its form and what it shows are of the pages there are and of those it compares. */
   showPages() {
-    this._renderControls();
+    this._renewControls();
     this._scheduleUpdate();
+  }
+
+  /** The form offers what there is now; one that can follow where it stands does. @protected */
+  _renewControls() {
+    this._renderControls();
   }
 
   /**
@@ -1127,11 +1115,11 @@ export class BaseAnalysisUI {
   }
 
   /**
-   * Update the page selector's cell counts in place. A UI without a page
-   * selector component has no counts to update.
+   * Update the page selector's cell counts. A UI without a page selector
+   * component has no counts to update.
    */
   _updatePageSelectorCounts() {
-    this._pageSelector?.updateCounts();
+    this._pageSelector?.refresh();
   }
 
   // ===========================================================================
@@ -1866,9 +1854,9 @@ export class BaseAnalysisUI {
    * Analysis content fills in after debounces, Plotly loading, data fetches
    * and asynchronous renders, so a region can change well after it appears.
    * `aria-busy` tells assistive technology -- and anything waiting for the
-   * region to settle -- that it is still changing. Claims are counted, so a
-   * superseded render that unwinds late cannot clear the busy state a newer
-   * render still owns. Releasing twice is a no-op.
+   * region to settle -- that it is still changing. Claims are counted
+   * (`ui/components/busy.js`), so a superseded render that unwinds late cannot
+   * clear the busy state a newer render still owns.
    *
    * @param {Element|null} [region]
    * @returns {() => void}
@@ -1882,17 +1870,7 @@ export class BaseAnalysisUI {
     ) {
       throw new ContractError('analysis-busy-region', 'Analysis busy region must be an element');
     }
-    busyClaimCounts.set(region, (busyClaimCounts.get(region) ?? 0) + 1);
-    publishBusyClaims(region);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const remaining = (busyClaimCounts.get(region) ?? 1) - 1;
-      if (remaining > 0) busyClaimCounts.set(region, remaining);
-      else busyClaimCounts.delete(region);
-      publishBusyClaims(region);
-    };
+    return claimBusy(region);
   }
 
   /**

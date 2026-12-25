@@ -17,8 +17,6 @@
  * loads one, its dataset opened with it. Tables, one or several, go to Add
  * facts from a table. Anything else is
  * refused with a message that says what can be dropped.
- * A drop taken over the start's window closes it, as its own buttons do: what
- * the opening then asks or tells would wait behind it (`utils/startup-sequence.js`).
  *
  * The browser's own reaction to a dropped file is to navigate to it, which
  * would leave the application. `ui/core/file-drop-guard.js`, a classic script
@@ -33,7 +31,6 @@
 import { cellucidFileOfName, fileFormatOfName, folderFormatOfName, folderFormatOfPaths, isFolderMarkerName, namesTable, openableNamePhrases, stepBeforeOpening, sampleFilesOf } from '../../../data/input-formats.js';
 import { readFolderEntry, readFolderHandle, readTogether } from '../../../data/local-folder.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
-import { closeWelcome } from '../../../utils/startup-sequence.js';
 
 /**
  * Set on the root element while a drop opens a dataset. The guard reads it to
@@ -276,7 +273,6 @@ export function initDatasetDrop({ documentOwner, overlay, openDataset, importLib
       refuse(drop.message);
       return;
     }
-    closeWelcome();
     if (drop.kind === 'library') {
       importLibrary(drop.file);
       return;

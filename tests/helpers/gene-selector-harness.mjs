@@ -15,6 +15,7 @@ import { ActionRefused } from '../../assets/js/app/actions/dispatcher.js';
 import { abortReason, cancelled, onAbort } from '../../assets/js/utils/abort.js';
 import { openFeatureFields, resolveField } from '../../assets/js/app/actions/targets/fields.js';
 import { markReported } from '../../assets/js/utils/errors.js';
+import { recordNotices } from './recorded-notices.mjs';
 
 /** The `color.by` implementation of the selector mounted last (the field selector's, for a gene). */
 let removeColorBy = null;
@@ -461,6 +462,16 @@ export function mountGeneSelector(varFields, {
   removeColorBy = getActions().provide('color.by', colorBy(false), { load: colorBy(true) });
   api.initGeneExpressionDropdown();
   return { api, dom, obsDom, listing, chooseGeneNames, state, shown };
+}
+
+/** Every notice from now on, as `[type, message]`. */
+export function recordNotifications() {
+  const said = [];
+  recordNotices(Object.fromEntries(['info', 'success', 'warning', 'error'].map(type => [type, message => {
+    said.push([type, message]);
+    return `n${said.length}`;
+  }])));
+  return said;
 }
 
 /** Type `query` into the search box, as a keystroke or a paste does. */

@@ -146,7 +146,7 @@ export const INPUT_FORMATS = Object.freeze([
     access: 'ranges',
     container: 'hdf5',
     names: Object.freeze({ file: Object.freeze(['.h5ad']) }),
-    writeAgain: "Save it again with anndata (adata.write_h5ad(new_path), or compression='gzip'), or serve it with cellucid serve, then open the new file.",
+    writeAgain: "Save it again with anndata (adata.write_h5ad(new_path), or compression='gzip'), or serve it with \"cellucid serve\", then open the new file.",
   }),
   Object.freeze({
     id: 'zarr',
@@ -158,7 +158,7 @@ export const INPUT_FORMATS = Object.freeze([
       zip: Object.freeze(['.zarr.zip', '.zip']),
       folder: Object.freeze(['.zarr']),
     }),
-    writeAgain: 'Write it again with anndata (adata.write_zarr(new_path)), or serve it with cellucid serve, then open the new store.',
+    writeAgain: 'Write it again with anndata (adata.write_zarr(new_path)), or serve it with "cellucid serve", then open the new store.',
   }),
   Object.freeze({
     id: 'loom',
@@ -203,7 +203,7 @@ export const INPUT_FORMATS = Object.freeze([
     access: 'ranges',
     container: 'hdf5',
     names: Object.freeze({ file: Object.freeze(['.h5mu']) }),
-    writeAgain: 'Write it again with mudata (mdata.write(new_path)), or serve it with cellucid serve, then open the new file.',
+    writeAgain: 'Write it again with mudata (mdata.write(new_path)), or serve it with "cellucid serve", then open the new file.',
   }),
   Object.freeze({
     id: 'mudata-zarr',

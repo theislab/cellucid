@@ -17,3 +17,31 @@ export function viewerInterpreter(variable, env = process.env) {
   }
   return interpreter;
 }
+
+/** How long a process may take to end once it is asked to: as long as an expectation waits. */
+const ENDS_WITHIN_MS = 60_000;
+
+/**
+ * End what a spec started with an interpreter, and wait until it is gone: asked to (`ask`, a SIGTERM where none is given),
+ * and stopped where it does not end by itself, with what it said (`said`) in the log. One that a signal ended before is gone
+ * already: it has a `signalCode`, and no `exitCode`. Whether it ended by itself: a test of a server of ours that ends when it
+ * is closed asserts it.
+ *
+ * @param {import('node:child_process').ChildProcess} child
+ * @param {{said: () => string, ask?: () => unknown, withinMs?: number}} options
+ * @returns {Promise<boolean>}
+ */
+export async function endInterpreter(child, { said, ask = () => child.kill('SIGTERM'), withinMs = ENDS_WITHIN_MS }) {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  const gone = new Promise(resolve => { child.once('exit', resolve); });
+  ask();
+  let byItself = true;
+  const stop = setTimeout(() => {
+    byItself = false;
+    console.warn(`[interpreter] ${child.spawnfile} did not end within ${withinMs} ms of being asked to, and was stopped. It said:\n${said()}`);
+    child.kill('SIGKILL');
+  }, withinMs);
+  await gone;
+  clearTimeout(stop);
+  return byItself;
+}

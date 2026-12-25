@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
+import { takeViewsWhole, viewsChangesBegun, viewsSteady } from '../assets/js/app/state/managers/views-change.js';
 import { initRenderControls } from '../assets/js/app/ui/modules/render-controls.js';
 import {
   SmokeDensityBuildError,
@@ -9,6 +10,7 @@ import {
 import { FOLLOWS_DIMENSION } from '../assets/js/rendering/opening-depth-cues.js';
 import { POINT_SPRITE_MAX_PX } from '../assets/js/rendering/point-sprite.js';
 import { inkViewerMethods, renderControlsDom, renderControlsState } from './helpers/render-controls-harness.mjs';
+import { staysPending } from './helpers/settles.mjs';
 import {
   MAXIMUM_POINT_SIZE,
   MINIMUM_POINT_SIZE,
@@ -232,6 +234,11 @@ function makeViewer({
     smokeNoisePreparation: null,
     getSmokeNoisePreparation() {
       return viewer.smokeNoisePreparation;
+    },
+    // Resolves as the noise being made ends; null when none is.
+    smokeNoiseMade: null,
+    prepareSmokeNoise() {
+      return viewer.smokeNoiseMade;
     },
     setAntialiasing(value) {
       calls.push(['setAntialiasing', value]);
@@ -1250,7 +1257,7 @@ test('runtime smoke failure settlement synchronizes UI without republishing view
   ]]);
 });
 
-test('committed smoke changes coalesce and rebuild after one paint generation', t => {
+test('committed smoke changes coalesce and rebuild after one paint generation, or as the views are taken', async t => {
   const restore = installDocument();
   t.after(restore);
   const { viewer, dom, smoke, state, smokeCalls } = makeOptions();
@@ -1308,13 +1315,59 @@ test('committed smoke changes coalesce and rebuild after one paint generation', 
   frameCallbacks.shift()(2);
   assert.deepEqual(smokeCalls, [currentGridSize]);
 
-  // A figure asked before those frames draws the cloud of the cells shown now; the frames build it no second time.
+  // What takes the views before those frames, or before a drag of the grid slider has settled, has the cloud built at
+  // once, of the cells shown now; the frames build it no second time.
+  assert.equal(viewsSteady(), null, 'built: the views are whole');
   controls.markSmokeDirty();
-  controls.settleSmoke();
-  assert.deepEqual(smokeCalls, [currentGridSize, currentGridSize]);
+  assert.notEqual(viewsSteady(), null, 'the cloud on screen is of the cells before');
+  assert.equal(await takeViewsWhole(() => smokeCalls.length), 2);
   while (frameCallbacks.length > 0) frameCallbacks.shift()(3);
-  controls.settleSmoke();
   assert.deepEqual(smokeCalls, [currentGridSize, currentGridSize]);
+  dom.smokeGridInput.value = '0';
+  dom.smokeGridInput.dispatch('input');
+  assert.equal(await takeViewsWhole(() => smokeCalls.length), 3);
+  assert.notEqual(smokeCalls[2], currentGridSize);
+
+  // Nobody asks: the change ends with the frame that builds it, or as the mode leaves the smoke.
+  controls.markSmokeDirty();
+  while (frameCallbacks.length > 0) frameCallbacks.shift()(4);
+  assert.equal(viewsSteady(), null);
+  controls.markSmokeDirty();
+  controls.applyRenderMode('points');
+  assert.equal(viewsSteady(), null);
+});
+
+test('while the smoke\'s noise is made the views are not whole, however often it is asked for and however it ends', async t => {
+  const restore = installDocument();
+  t.after(restore);
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
+  t.after(() => controls.destroy());
+  assert.equal(viewsSteady(), null);
+  const { promise, resolve } = Promise.withResolvers();
+  viewer.smokeNoiseMade = promise;
+  viewer.smokeNoisePreparation = 0;
+  const previousFrame = globalThis.requestAnimationFrame;
+  const frames = [];
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  t.after(() => { globalThis.requestAnimationFrame = previousFrame; });
+  const begun = viewsChangesBegun();
+  controls.applyRenderMode('smoke');
+  for (const listener of viewer.graphicsResetListeners) listener('restored');
+  assert.equal(viewsChangesBegun(), begun + 1, 'one noise, one change');
+  // The graphics away, the viewer refuses to make any: the line that says how far it is only reads.
+  const { prepareSmokeNoise } = viewer;
+  viewer.prepareSmokeNoise = () => { throw new Error('the graphics are away'); };
+  viewer.smokeNoisePreparation = 0.5;
+  frames.shift()();
+  assert.equal(dom.renderModeStatus.textContent, 'Preparing the smoke… 50%');
+  viewer.prepareSmokeNoise = prepareSmokeNoise;
+  const taken = takeViewsWhole(() => 'the cloud');
+  assert.equal(await staysPending(taken), true);
+  // Made, failed or given up: the viewer names none any more.
+  viewer.smokeNoiseMade = null;
+  resolve();
+  assert.equal(await taken, 'the cloud');
 });
 
 test('render-control destroy cancels and fences debounce and first-frame owners', t => {
@@ -1810,6 +1863,17 @@ test('a restored preference shows what it means now and keeps nothing; a kept pi
   const nextControls = initRenderControls({ viewer: next.viewer, dom: next.dom, smoke: next.smoke, state: next.state });
   assert.equal(next.dom.backgroundSelect.dataset.sessionPreference, 'grid-dark');
   nextControls.destroy();
+
+  // A theme that changed before the controls were made to hear of it: a
+  // background never picked is already the one of the theme shown now.
+  stored = null;
+  globalThis.document.documentElement.dataset.viewerBackground = 'studio';
+  const late = makeOptions();
+  const lateControls = initRenderControls({ viewer: late.viewer, dom: late.dom, smoke: late.smoke, state: late.state });
+  assert.equal(late.dom.backgroundSelect.value, 'studio-dark');
+  assert.equal(globalThis.document.documentElement.dataset.viewerBackground, 'studio-dark');
+  assert.equal(late.dom.backgroundSelect.dataset.sessionPreference, 'theme');
+  lateControls.destroy();
 });
 
 test('density ink: its rows show only in that look, the mix only for a continuous field, and both reach the viewer', t => {

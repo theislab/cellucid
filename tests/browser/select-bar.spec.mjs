@@ -10,7 +10,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
@@ -32,7 +32,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // A phone starts with the panel as its peek bar; its controls are used open.
   await openPhoneSheet(page);
   await expect(page.locator('#dataset-name')).toHaveText(
@@ -313,6 +313,7 @@ test.describe('on a phone', () => {
       await tapToSelect(page, point);
       await page.locator('#select-bar-confirm').tap();
       await expect(page.locator('#select-bar-steps')).toBeHidden();
+      await whenActionsShown(page);
       expect(await groupsOf(page)).toBe(1);
       const countText = await page.locator('#highlight-count').textContent();
       await expect(page.locator('#select-bar-count')).toHaveText(countText);
@@ -358,9 +359,11 @@ test.describe('on a tablet', () => {
       };
     });
     await expect(page.locator('#select-bar')).toBeVisible();
-    let placed = await centre();
-    expect(placed.clearOfSidebar).toBe(true);
-    expect(Math.abs(placed.card - placed.plot)).toBeLessThan(2);
+    let placed;
+    await expect.poll(async () => {
+      placed = await centre();
+      return placed.clearOfSidebar && Math.abs(placed.card - placed.plot) < 2;
+    }).toBe(true);
 
     await page.locator('#sidebar-toggle').tap();
     await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
@@ -394,7 +397,7 @@ test.describe('with a mouse', () => {
     await page.keyboard.press('Enter');
     await expect(page.locator('#highlight-select-combine-subtract'))
       .toHaveAttribute('aria-pressed', 'true');
-    expect(await page.evaluate(() => window._cellucidViewer.getSelectMode()))
+    await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSelectMode()))
       .toEqual({ enabled: true, combine: 'subtract' });
 
     await page.locator('#select-bar-mode').focus();

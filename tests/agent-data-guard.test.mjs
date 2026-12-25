@@ -51,7 +51,7 @@ import { parameterFacts } from '../assets/js/app/history/exports/step-text.js';
 import { groupsNamedNow } from '../assets/js/app/compute/candidates.js';
 import '../assets/js/app/compute/kernels/index.js';
 import { METHODS, recipeOutcome, resultGroups } from '../assets/js/app/compute/methods/index.js';
-import { DIAGNOSTIC_BUILDERS } from '../assets/js/app/compute/diagnostics.js';
+import { DIAGNOSTIC_MARKS } from '../assets/js/app/compute/diagnostic-marks.js';
 
 /**
  * Keys named like a statistic that are not of cells: a setting's or an option's bounds,
@@ -308,9 +308,9 @@ test('names and summaries only: a computed result\'s medians, their deviations a
   assert.deepEqual(leftOut.sort(), ['lower', 'mad', 'median', 'median_total', 'the placement table', 'upper']);
   // The tables left out whole are those of a diagnostic whose rows are the marks of a plot of cells, its picture refused
   // the same way.
-  const cellTables = Object.entries(DIAGNOSTIC_BUILDERS).filter(([, builder]) => builder.rows === 'cells');
+  const cellTables = Object.entries(DIAGNOSTIC_MARKS).filter(([, { rows }]) => rows === 'cells');
   assert.deepEqual(cellTables.map(([id]) => id), ['placement']);
-  for (const [id, builder] of cellTables) assert.equal(builder.marks, 'cells', id);
+  for (const [id, { marks }] of cellTables) assert.equal(marks, 'cells', id);
   // Of every method's numbers, those declared one cell's value are withheld: QC metrics' two medians, ambient RNA's
   // median contamination, the 1st percentile of neighbors' recall, a tissue's median neighbors of a cell and median distance to one, the cell a
   // pseudotime found as its root (the extreme of a component), the cell Palantir's starts at (the edge of the space
@@ -508,7 +508,7 @@ async function historyPage() {
   });
   const stop = providePersistenceActions({
     dispatcher, histories: { current: () => history }, serializer: null, datasetFacts: () => ({ name: 'Demo', id: 'demo', cells: 800, genes: 200 }),
-    citation: async () => null, download: () => {}, version: () => '0.9.7',
+    citation: async () => null, version: () => '0.9.7',
   });
   await history.startHistory();
   const tools = toolIndexOf(catalog);

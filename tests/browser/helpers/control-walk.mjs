@@ -64,9 +64,8 @@
  * test each (`PARTS`: a section of the sidebar each, then everything outside
  * them; a part too long for one test in pieces, a test each, `PIECES`),
  * spread over the spec files, a share each, filled by weight
- * (`control-walk-parts.mjs`). Playwright shards by test
- * count, so in a shard of the whole suite these few long tests would fall
- * together: CI runs the walk in a job of its own, a share a job
+ * (`control-walk-parts.mjs`). A share takes as long as a whole part of the
+ * suite: CI runs the walk in a job of its own, a share a job
  * (`CELLUCID_CONTROL_WALK=only` and `--shard=<k>/<n>`, a file each; the
  * browser job's shards set it `apart`: `playwright.config.mjs`,
  * `.github/workflows/test.yml`). One part is walked alone with
@@ -91,7 +90,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect } from './test.mjs';
 import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './origins.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './dataset-ready.mjs';
 import { recordLayoutSteps, takeSteps, waitForHistory } from './state-history.mjs';
 import { chooseFiles } from './file-input.mjs';
@@ -256,9 +255,9 @@ async function installWalker(page) {
       '[role="menuitemcheckbox"]', '[role="menuitemradio"]', '[role="tab"]', '[role="switch"]', '[role="checkbox"]',
       '[role="radio"]', '[role="slider"]', '[role="option"]', '[role="combobox"]', '[contenteditable="true"]',
     ].join(', ');
-    // Not controls of the app: the page's own frame (welcome, license, the
-    // text for search engines, the footer) and the notifications.
-    const OUTSIDE = '#welcome-modal, #license-modal, section.sr-only, #copyright, #notification-center';
+    // Not controls of the app: the page's own frame (license, the text for
+    // search engines, the footer) and the notifications.
+    const OUTSIDE = '#license-modal, section.sr-only, #copyright, #notification-center';
     const INPUT_ROLES = {
       checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', color: 'color', file: 'file',
       button: 'button', submit: 'button', reset: 'button', search: 'searchbox',
@@ -442,10 +441,11 @@ async function installWalker(page) {
      * included: `idle()` passes a computation whose result has not landed,
      * and a control is judged by the step its run makes, `whenPrepared()`;
      * the history's operations and observed changes: `history.idle()`), no
-     * camera moves, and three reads of the fingerprint and the history, two
-     * frames apart, agree: a control's own work that starts a frame later (a
-     * module it loads first) is waited for too. One that gives up says what
-     * never came to rest.
+     * camera moves, no change of the views is halfway (neighbor edges still
+     * read, whose settings show with them: `window._cellucidViewsSteady`),
+     * and three reads of the fingerprint and the history, two frames apart,
+     * agree: a control's own work that starts a frame later (a module it loads
+     * first) is waited for too. One that gives up says what never came to rest.
      */
     async function settle({ underWay = false } = {}) {
       const stillness = createStillness();
@@ -474,6 +474,7 @@ async function installWalker(page) {
         const agreed = stillness.take({
           underWay: [
             ...(window._cellucidViewer?.isCameraInMotion?.() === true ? ['the camera'] : []),
+            ...(window._cellucidViewsSteady() !== null ? ['a change of the views'] : []),
             ...[...document.querySelectorAll('[aria-busy="true"]')].map(elementWords),
           ],
           facts: {
@@ -660,7 +661,7 @@ async function installWalker(page) {
         const open = [
           ...document.querySelectorAll('dialog[open]'),
           ...[...document.querySelectorAll('[role="dialog"], [role="menu"], [role="listbox"], .info-tooltip, .inline-rename-input')]
-            .filter(element => element.closest('#welcome-modal') === null && shown(element)),
+            .filter(shown),
         ].filter(openedNow);
         const extra = base === undefined ? 0 : [...keys.values()].filter(key => !base.has(key)).length;
         return open.length + extra;
@@ -978,8 +979,20 @@ async function untilHung(page, task, what) {
 }
 
 /**
+ * Point at the graph's row the control `key` is on: a row's buttons show
+ * while it is pointed at, holds the focus or is selected (`_state.css`
+ * `.hg-tools`). True when the control shows then.
+ */
+async function pointAtRow(page, key) {
+  const line = page.locator(`[id="${key.split(' › ')[0]}"] > .hg-line`);
+  if (!await line.isVisible()) return false;
+  await line.hover({ timeout: actionTimeout() });
+  return mark(page, key);
+}
+
+/**
  * Scroll the history graph `id` from its top, a view at a time, until the
- * control `key` is drawn; true when it was.
+ * control `key` is drawn, its row pointed at; true when it was.
  */
 async function scrollGraphTo(page, id, key) {
   const views = await page.evaluate(graph => {
@@ -990,7 +1003,7 @@ async function scrollGraphTo(page, id, key) {
   }, id);
   for (let view = 0; view <= views; view++) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    if (await mark(page, key)) return true;
+    if (await mark(page, key) || await pointAtRow(page, key)) return true;
     await page.evaluate(graph => {
       const element = document.getElementById(graph);
       element.scrollTop += element.clientHeight;
@@ -1458,7 +1471,7 @@ async function openFixture(page) {
     return route.abort();
   });
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await waitForHistory(page);
   await waitForPageAtRest(page);

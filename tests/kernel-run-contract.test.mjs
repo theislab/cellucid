@@ -368,6 +368,9 @@ for (const [transport, isolated] of TRANSPORTS) {
     run.catch(() => {});
     // State a run keeps in every worker, then one task a worker: all three workers are members.
     assert.equal(pool.getStats().gangWorkers, 3);
+    // Each member is one that has not answered, with how far it is where memory is shared.
+    await until(() => pool.unanswered().length === 3, 'the members started');
+    assert.deepEqual(pool.unanswered().map(({ worker, member, type, control }) => [worker, member, type, control?.length ?? null]), [0, 1, 2].map(member => [member, member, KERNEL_RUN, isolated ? 8 : null]));
     const values = Float32Array.from({ length: 1000 }, (_, i) => i);
     const answers = await Promise.all([0, 1, 2].map(worker => pool.executeOnWorker(worker, OperationType.COMPUTE_SUMMARY_STATISTICS, { values: values.slice() })));
     assert.equal(ended, false, 'the kernel still runs');
@@ -381,6 +384,7 @@ for (const [transport, isolated] of TRANSPORTS) {
     await assert.rejects(chain.run(0, { inputs: { latent: filling(latent) } }), { code: 'chain-ended' });
     await chain.close();
     assert.equal(pool.getStats().gangWorkers, 0);
+    assert.deepEqual(pool.unanswered(), []);
     assert.equal(pool.isReady(), true, 'a stop is no failure of the pool');
     assert.equal((await pool.execute(OperationType.COMPUTE_SUMMARY_STATISTICS, { values })).count, 1000);
     // And a run after it is whole.
@@ -2335,9 +2339,10 @@ for (const [transport, isolated] of TRANSPORTS) {
     const [linkedPlan, apartPlan] = [linkedSteps, apartSteps].map(steps => planChain(steps, { transport, workers: linked.workers }));
     assert.ok(linkedPlan.arenaBytes - apartPlan.arenaBytes >= 500 * 6 * 4, `the distances live through the second step: ${linkedPlan.arenaBytes} against ${apartPlan.arenaBytes}`);
     // The price is the plan's peak: the arena, in whole pages of the kernels' memory, on every worker that holds it.
-    const holders = isolated ? 1 : linked.workers;
+    const { arenas, bytes } = linkedPlan.steps[0].layout;
+    assert.equal((arenas ?? [bytes]).length, isolated ? 1 : linked.workers);
     assert.equal(linked.peakBytes, linkedPlan.heldBytes);
-    assert.ok(linked.peakBytes >= holders * Math.ceil(linkedPlan.arenaBytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES, 'each holder\'s arena counted whole');
+    assert.ok(linked.peakBytes >= (arenas ?? [bytes]).reduce((sum, each) => sum + Math.ceil(each / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES, 0), 'each holder\'s arena counted whole');
   });
 }
 

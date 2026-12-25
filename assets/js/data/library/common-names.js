@@ -95,6 +95,7 @@ export async function indexCommonNames({ symbols, names, aliases }) {
  * @property {string} said - The name of it that was found, as the library writes it
  * @property {string} about - Its full name
  * @property {boolean} begins - Whether what was typed only begins the name
+ * @property {boolean} loosely - Whether what was typed is the name only by its letters and digits (`CD8a_` is CD8A)
  */
 
 /**
@@ -155,7 +156,7 @@ export function commonNamesIn(index, dataset, table = null) {
   }
 
   /** @returns {CommonName} */
-  const told = ({ row, said, near }) => ({ gene: geneOf.get(symbols[row]) ?? null, symbol: symbols[row], said, about: names[row], begins: near === BEGINS });
+  const told = ({ row, said, near }) => ({ gene: geneOf.get(symbols[row]) ?? null, symbol: symbols[row], said, about: names[row], begins: near === BEGINS, loosely: near === LETTERS_AND_DIGITS || near === GREEK_SHORT });
 
   return Object.freeze({
     called(typed) {

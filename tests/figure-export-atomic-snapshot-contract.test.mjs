@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
+import { beginViewsChange } from '../assets/js/app/state/managers/views-change.js';
 import {
   assertFigureExportPayload,
 } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
@@ -431,6 +432,7 @@ function threeViews(borrowing = () => {}) {
     getPresentedSmoke() {
       return null;
     },
+    isBackdropBehind: () => false,
     getPresentedTissueImages() {
       return null;
     },
@@ -520,8 +522,10 @@ test('a figure is of one state of the views: what was read of another is read ag
     if (smoke.geometry !== shown.geometry) throw Object.assign(new Error('another cloud'), { code: 'smoke-still-outdated' });
     return new Uint8Array(width * height * 4);
   };
-  let settled = 0;
-  const engine = createFigureExportEngine({ state, viewer, pagaOverlay: { planFor: async () => null }, settleSmoke: () => { settled += 1; } });
+  // Its cells changed a moment ago: it is built again at once, not in the frame it was put off to.
+  let built = 0;
+  const end = beginViewsChange(() => { built += 1; end(); });
+  const engine = createFigureExportEngine({ state, viewer, pagaOverlay: { planFor: async () => null } });
   const kept = { ImageData: globalThis.ImageData, createImageBitmap: globalThis.createImageBitmap };
   Object.assign(globalThis, {
     ImageData: class { constructor(width, height) { Object.assign(this, { width, height, data: new Uint8ClampedArray(width * height * 4) }); } },
@@ -535,7 +539,16 @@ test('a figure is of one state of the views: what was read of another is read ag
   } finally {
     Object.assign(globalThis, kept);
   }
-  assert.deepEqual([clouds, settled], [[11, 12], 2]);
+  assert.deepEqual([clouds, built], [[11, 12], 1]);
+
+  // The background's shadow and tints are still those of other cells: the figure waits until they are of these.
+  let looks = 0;
+  const behind = threeViews();
+  behind.viewer.isBackdropBehind = viewId => { looks += 1; return viewId === 'live' && looks < 4; };
+  await createFigureExportEngine({ ...behind, pagaOverlay: { planFor: async () => null } }).renderFigure({
+    ...exactPngRequest(new AbortController().signal), format: 'svg', dpi: null, strategy: 'full-vector',
+  });
+  assert.equal(looks, 4);
 
   // What failed for a reason of its own is not tried again.
   await assert.rejects(figureOf({}, () => { throw new Error('its own failure'); }), /its own failure/);

@@ -40,10 +40,10 @@ function runPage({ href, meta = CATALOG }) {
 }
 
 test('the page preconnects to the catalog origin it will fetch from', () => {
-  assert.deepEqual(runPage({ href: 'https://www.cellucid.com/' }), [
+  assert.deepEqual(runPage({ href: 'https://app.cellucid.com/' }), [
     { tag: 'link', rel: 'preconnect', href: 'https://theislab.github.io', crossOrigin: 'anonymous' },
   ]);
-  assert.deepEqual(runPage({ href: 'https://www.cellucid.com/?dataset=suo&data=gh:owner/repo' }), [
+  assert.deepEqual(runPage({ href: 'https://app.cellucid.com/?dataset=suo&data=gh:owner/repo' }), [
     { tag: 'link', rel: 'preconnect', href: 'https://theislab.github.io', crossOrigin: 'anonymous' },
   ]);
 });
@@ -56,21 +56,21 @@ test('a page told another catalog opens no connection to the default one', () =>
   assert.deepEqual(runPage({ href: local }), []);
   // Two fields are a configuration error the catalog loader reports; it
   // fetches nothing, so nothing is preconnected either.
-  assert.deepEqual(runPage({ href: 'https://www.cellucid.com/?sampleCatalog=a&sampleCatalog=b' }), []);
+  assert.deepEqual(runPage({ href: 'https://app.cellucid.com/?sampleCatalog=a&sampleCatalog=b' }), []);
 });
 
 test('a viewer page never reads the sample catalog and opens no connection to it', () => {
   for (const search of ['?viewer=embedded', '?viewer=true&viewerId=v&viewerToken=t', '?viewer=true&viewerId=v&viewerToken=t&anndata=true']) {
-    assert.deepEqual(runPage({ href: `https://www.cellucid.com/${search}` }), [], search);
+    assert.deepEqual(runPage({ href: `https://app.cellucid.com/${search}` }), [], search);
     assert.deepEqual(runPage({ href: `http://127.0.0.1:8765/${search}` }), [], search);
   }
 });
 
 test('no meta element, a same-origin catalog, or an unparsable one preconnects nothing', () => {
-  assert.deepEqual(runPage({ href: 'https://www.cellucid.com/', meta: null }), []);
+  assert.deepEqual(runPage({ href: 'https://app.cellucid.com/', meta: null }), []);
   assert.deepEqual(runPage({ href: 'https://lab.example.org/cellucid/', meta: 'https://lab.example.org/catalog/' }), []);
   assert.deepEqual(runPage({ href: 'https://lab.example.org/cellucid/', meta: '/catalog/' }), []);
-  assert.deepEqual(runPage({ href: 'https://www.cellucid.com/', meta: 'http://[' }), []);
+  assert.deepEqual(runPage({ href: 'https://app.cellucid.com/', meta: 'http://[' }), []);
 });
 
 test('index.html loads the bootstrap from the head, after the catalog meta, asks for it before any stylesheet, and ships no static preconnect', () => {

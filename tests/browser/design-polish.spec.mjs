@@ -25,9 +25,11 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { callUpStart, dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { settleStyleTransitions } from './helpers/style-transitions.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -35,11 +37,13 @@ const DATASET_URL =
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
+  // The opening's own coloring builds the legend and moves the rows a spec measures.
+  await waitForPageAtRest(page);
 }
 
 async function openSection(page, id) {
@@ -70,7 +74,7 @@ test.describe('touch layouts', () => {
     await openDataset(page);
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches))
       .toBe(true);
-    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await chooseCategoricalField(page, 'Current UI fixture', 'cell_type');
     await expect(page.locator('.legend-item')).toHaveCount(3);
     await page.evaluate(() => {
       for (const details of document.querySelectorAll('#sidebar details')) {
@@ -154,7 +158,7 @@ test.describe('touch tablet', () => {
     page,
   }) => {
     await openDataset(page);
-    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await chooseCategoricalField(page, 'Current UI fixture', 'cell_type');
     for (const id of ['categorical-field', 'continuous-field']) {
       const geometry = await page.locator(`#${id}`).evaluate(select => {
         const actions = select.parentElement.querySelector('.field-actions');
@@ -206,6 +210,7 @@ test('desktop panels keep their geometry and their ink', async ({
     const chip = panel.locator('.chip.chip-derived[aria-pressed="true"]').first();
     await expect(chip).toBeVisible();
     await chip.hover();
+    await settleStyleTransitions(page);
     const chipState = await chip.evaluate(element => {
       const name = element.querySelector('.chip-name');
       const probe = document.createElement('span');
@@ -341,49 +346,43 @@ test('desktop panels keep their geometry and their ink', async ({
 test.describe('short screen', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
-  test('notifications never cover the start\'s window', async ({ page }) => {
+  test('a notification shows over the plot, and never covers a dialog', async ({ page }) => {
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );
-    const modal = page.locator('#welcome-modal');
-    await callUpStart(page);
-    // A notification published while the window is open (an outcome, a
-    // refusal) leaves its card free.
+    await waitForPageAtRest(page);
+    await clearNotices(page);
+    await openCollapsedPanels(page);
+    await page.locator('#share-dataset-btn').click();
+    const dialog = page.locator('dialog[open]');
+    await expect(dialog).toBeVisible();
+    // A notification published while the dialog is open (an outcome, a
+    // refusal) leaves it free.
     await page.evaluate(async () => {
       const { getNotificationCenter } = await import(
         '/assets/js/app/notification-center.js'
       );
-      getNotificationCenter().info('A notice while the window is open', { duration: 0 });
+      getNotificationCenter().info('A notice while the dialog is open', { duration: 0 });
     });
-    await expect(page.locator('.notification').first()).toBeAttached();
-    // The rooms beside the window's card are too narrow for a card here: a line stands for it there
-    // (`ui/components/beside-dialog.js`), and nothing is drawn over the card.
+    const card = page.locator('.notification', { hasText: 'A notice while the dialog is open' });
+    await expect(card).toBeAttached();
+    // The rooms beside the dialog are too narrow for a card here: a line stands for it there
+    // (`ui/components/beside-dialog.js`), and nothing is drawn over the dialog.
     const line = page.locator('.notification-overflow-toggle');
     await expect(line).toBeVisible();
-    await expect(page.locator('.notification').first()).toBeHidden();
-    const [welcome, said] = [await modal.locator('.welcome-content').boundingBox(), await line.boundingBox()];
+    await expect(card).toBeHidden();
+    const [shown, said] = [await dialog.boundingBox(), await line.boundingBox()];
     expect(
-      said.x >= welcome.x + welcome.width || said.x + said.width <= welcome.x
-      || said.y >= welcome.y + welcome.height || said.y + said.height <= welcome.y,
-      "the line is drawn over the start's window",
+      said.x >= shown.x + shown.width || said.x + said.width <= shown.x
+      || said.y >= shown.y + shown.height || said.y + said.height <= shown.y,
+      'the line is drawn over the dialog',
     ).toBe(true);
     await page.keyboard.press('Escape');
-    await expect(modal).toBeHidden();
-    await openCollapsedPanels(page);
-    // With the dialog gone the notification layer shows again. The startup
-    // notices auto-dismiss after a few seconds, which a slow renderer can
-    // spend before this point, so a persistent one is published here.
-    await page.evaluate(async () => {
-      const { getNotificationCenter } = await import(
-        '/assets/js/app/notification-center.js'
-      );
-      getNotificationCenter().info('A notice after the welcome dialog', { duration: 0 });
-    });
-    await expect(
-      page.locator('.notification', { hasText: 'A notice after the welcome dialog' }),
-    ).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    // With the dialog gone its card shows.
+    await expect(card).toBeVisible();
   });
 
   test('the GitHub sync wizard text never scrolls out under its Back/Next bar', async ({

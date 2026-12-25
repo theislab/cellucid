@@ -14,7 +14,8 @@
  * listener were not called would never be heard to answer, and the read
  * waiting on it would wait for ever. `seen(message)`, when given, is told
  * every message this thread posts to a worker or receives from one, `ended(worker)` every
- * worker it ends, and `loaded(url)` every module a worker loads; `hold(message)`,
+ * worker it ends, `loaded(url)` every module a worker loads, and
+ * `memory(worker)` every WebAssembly memory a worker makes; `hold(message)`,
  * when given, answers a promise this thread hears a worker's message once it
  * settles (and every later message of that worker after it), or null: heard
  * at once, as a browser hears it.
@@ -22,12 +23,44 @@
 import { Worker as Thread } from 'node:worker_threads';
 
 const BOOTSTRAP = `
-const { parentPort, workerData } = require('node:worker_threads');
-// Each module the worker loads is said, before it runs: what a worker loads to start, and what with its first task.
-require('node:module').registerHooks({
-  load(url, context, nextLoad) {
-    parentPort.postMessage({ moduleLoaded: url });
-    return nextLoad(url, context);
+const { MessagePort, parentPort, workerData } = require('node:worker_threads');
+// Where a test watches them, each module the worker loads is said, before it runs: what a worker loads to start, and
+// what with its first task.
+if (workerData.saysModules) {
+  require('node:module').registerHooks({
+    load(url, context, nextLoad) {
+      parentPort.postMessage({ moduleLoaded: url });
+      return nextLoad(url, context);
+    },
+  });
+}
+// Where a test watches them, each WebAssembly memory the worker makes is said, before it is made.
+if (workerData.saysMemories) {
+  const { Memory } = WebAssembly;
+  WebAssembly.Memory = new Proxy(Memory, {
+    construct(target, [descriptor]) {
+      parentPort.postMessage({ memoryMade: true });
+      return new target(descriptor);
+    },
+  });
+}
+// A port's \`onmessage\` is handed the data alone. The event Node would hand it is one of its fetch library, which
+// every thread would load for its first message on a port: as much work as the worker's own modules.
+const heard = new WeakMap();
+Object.defineProperty(MessagePort.prototype, 'onmessage', {
+  configurable: true,
+  get() {
+    return heard.get(this)?.handler ?? null;
+  },
+  set(handler) {
+    const before = heard.get(this);
+    heard.delete(this);
+    if (typeof handler === 'function') {
+      const listener = data => handler.call(this, { data });
+      heard.set(this, { handler, listener });
+      this.on('message', listener);
+    }
+    if (before !== undefined) this.off('message', before.listener);
   },
 });
 // The thread's global is a worker's: a message is heard by its \`onmessage\` and by every \`message\` listener, and
@@ -71,7 +104,7 @@ import(workerData.url).catch(error => {
 `;
 
 /** What a test watches of the threads (`installPoolWorkers`). */
-let watching = { seen: null, ended: null, loaded: null, hold: null };
+let watching = { seen: null, ended: null, loaded: null, memory: null, hold: null };
 
 /**
  * A dedicated worker over a thread, heard as a browser's is: an event target
@@ -86,7 +119,7 @@ class NodeWorker extends EventTarget {
     this._terminated = false;
     const address = new URL(url);
     address.hash = '';
-    this._thread = new Thread(BOOTSTRAP, { eval: true, workerData: { url: address.href } });
+    this._thread = new Thread(BOOTSTRAP, { eval: true, workerData: { url: address.href, saysModules: watching.loaded !== null, saysMemories: watching.memory !== null } });
     /** What this worker's next message is heard after: a held message of it, or null. @type {Promise<void>|null} */
     this._behind = null;
     const fail = message => {
@@ -95,6 +128,10 @@ class NodeWorker extends EventTarget {
     this._thread.on('message', data => {
       if (data?.moduleLoaded !== undefined) {
         watching.loaded?.(data.moduleLoaded);
+        return;
+      }
+      if (data?.memoryMade !== undefined) {
+        watching.memory?.(this);
         return;
       }
       const hear = () => {
@@ -154,14 +191,14 @@ for (const type of ['message', 'error', 'messageerror']) {
  * Give this test a `globalThis.Worker` that runs worker scripts on threads.
  *
  * @param {import('node:test').TestContext} t
- * @param {{seen?: ((message: unknown) => void)|null, ended?: ((worker: NodeWorker) => void)|null, loaded?: ((url: string) => void)|null, hold?: ((message: unknown) => Promise<unknown>|null)|null}} [watch]
+ * @param {{seen?: ((message: unknown) => void)|null, ended?: ((worker: NodeWorker) => void)|null, loaded?: ((url: string) => void)|null, memory?: ((worker: NodeWorker) => void)|null, hold?: ((message: unknown) => Promise<unknown>|null)|null}} [watch]
  */
-export function installPoolWorkers(t, { seen = null, ended = null, loaded = null, hold = null } = {}) {
+export function installPoolWorkers(t, { seen = null, ended = null, loaded = null, memory = null, hold = null } = {}) {
   const before = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   Object.defineProperty(globalThis, 'Worker', { configurable: true, writable: true, value: NodeWorker });
-  watching = { seen, ended, loaded, hold };
+  watching = { seen, ended, loaded, memory, hold };
   t.after(() => {
-    watching = { seen: null, ended: null, loaded: null, hold: null };
+    watching = { seen: null, ended: null, loaded: null, memory: null, hold: null };
     if (before === undefined) delete globalThis.Worker;
     else Object.defineProperty(globalThis, 'Worker', before);
   });

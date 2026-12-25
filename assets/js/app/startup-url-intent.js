@@ -163,7 +163,7 @@ function requireViewerHostConfigEvidence(value) {
 }
 
 /**
- * Resolve the exact startup data-source intent before any onboarding can paint.
+ * Resolve the exact startup data-source intent, before the start shows anything.
  *
  * The viewer host data source remains the sole owner of its authenticated URL
  * parser. Its validated configuration is passed here as evidence rather than
@@ -179,7 +179,7 @@ function requireViewerHostConfigEvidence(value) {
  *   requestedDataset: string|null,
  *   isAnndataMode: boolean,
  *   inViewerHost: boolean,
- *   shouldShowWelcome: boolean
+ *   namesWhatToOpen: boolean
  * }}
  */
 export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
@@ -254,9 +254,10 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     );
   }
 
-  // An address that says what to open opens it, without the start's window. A
-  // catalog of its own shows the window only once it names no default (`main.js`).
-  const shouldShowWelcome = !(
+  // Such an address opens that; any other begins with the person's last
+  // dataset or the empty viewer. A catalog of its own may yet name no default
+  // (`main.js`).
+  const namesWhatToOpen =
     inViewerHost ||
     remoteUrlParam !== null ||
     dataLinkParam !== null ||
@@ -264,8 +265,7 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     requestedDataset !== null ||
     params.has('sampleCatalog') ||
     sourceParam === 'remote' ||
-    isAnndataMode
-  );
+    isAnndataMode;
 
   return Object.freeze({
     remoteUrlParam,
@@ -275,7 +275,7 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     requestedDataset,
     isAnndataMode,
     inViewerHost,
-    shouldShowWelcome
+    namesWhatToOpen
   });
 }
 

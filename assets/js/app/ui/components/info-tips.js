@@ -451,7 +451,7 @@ const TIPS = {
       'Starting view: for a dataset you publish in a catalog of your own (a folder with a datasets.json). What is shown now becomes what the dataset opens on there: colors, filters, camera, views and settings; no steps, panels or theme, and nothing you made (highlights, gene sets, renamed labels). It is saved as a file, with the entry to paste into datasets.json.',
       'Results: analysis results and what Compute made (clusters, embeddings, QC numbers, a gene selection) in the file with their values, or computed again when it is opened (smaller). Intermediates: what was computed on the way to a result (neighbor graphs, PCA): computed again when first needed (PCA reads the expression matrix again, and is priced and asked first), or included (larger). An embedding or a graph a notebook pushed is always in the file with its values. Your files: your own files its steps read (gene sets, networks, interactions, cell type models), so a result can be made again, or left out (their names stay). Times: exact, the dates only, or none. Dataset: its name, its citation and where it opens (file name, link or server), or its name only.',
       'The line above Save file counts what the file holds; What’s inside lists every kind of content it carries, the privacy of the file in one table.',
-      `As a link: put the file where others can read it (a GitHub repository, Zenodo, your web space). Its address, in ${placePath(PLACES.session, PLACES.dataset)} › Share… › With a session or after www.cellucid.com/?session=, makes a link that opens it on its dataset. Saved with the dataset’s name only, or on a file of your computer, whoever opens the link is asked for the data.`,
+      `As a link: put the file where others can read it (a GitHub repository, Zenodo, your web space). Its address, in ${placePath(PLACES.session, PLACES.dataset)} › Share… › With a session or after app.cellucid.com/?session=, makes a link that opens it on its dataset. Saved with the dataset’s name only, or on a file of your computer, whoever opens the link is asked for the data.`,
     ],
     links: [
       doc('A link that opens a session', 'l_sessions_sharing/13_share_links_badges_and_embeds', 'a-link-that-opens-a-session'),
@@ -606,9 +606,9 @@ const TIPS = {
   'display': {
     title: 'Display',
     body: [
-      'Theme sets the colors of the interface, light or dark. Background sets what is drawn behind the cells: a grid box, a studio floor that becomes dotted paper in 2D and in level views, or plain white or black.',
+      'Theme sets the colors of the interface: light, dark, or System, which is as your computer is set and changes with it. Background sets what is drawn behind the cells: a grid box, a studio floor that becomes dotted paper in 2D and in level views, or plain white or black.',
       'Until you pick a background it is Automatic, the word the history uses: it follows the theme.',
-      'Both apply at once and are saved in sessions.',
+      'Both apply at once and are saved in sessions. A session you open shows its own; what you picked here comes back on your next visit.',
     ],
     links: [
       doc('Quick tour', 'a_orientation/03_quick_tour_60_seconds', 'fast-path-click-by-click'),
@@ -1910,7 +1910,7 @@ const TIPS = {
   'share-link': {
     title: 'Share link',
     body: [
-      'A link to www.cellucid.com that reopens this dataset for anyone, carrying only what picks the dataset.',
+      'A link to app.cellucid.com that reopens this dataset for anyone, carrying only what picks the dataset.',
       'It reopens the dataset, not your view of it, unless it names a session: With a session, below.',
       'Only a sample, a link to published data (in its public form: what granted access is left out) or a server other people can reach has a link; a file from disk, a notebook or a server on localhost does not.',
     ],

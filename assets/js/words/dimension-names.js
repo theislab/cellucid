@@ -1,7 +1,7 @@
 /**
  * @fileoverview The label of the maps a dataset can be shown on: "2D", "3D",
  * "2D + 3D", or that it has none yet. It stands beside a dataset's name (the
- * sample list, the start window) and is no part of it.
+ * sample list, the empty viewer) and is no part of it.
  *
  * @module words/dimension-names
  */

@@ -17,7 +17,7 @@ import test from 'node:test';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { AI_APPS, APP_KINDS, SETUP_REQUEST, aiAppOf, appOfConnection, firstQuestion } from '../assets/js/app/agent/connect/ai-apps.js';
 import { appName, describeApproval, describeConnection, describeConnectStatus } from '../assets/js/app/agent/connect/model.js';
-import { hasPendingConnectCode, takeConnectCode } from '../assets/js/app/agent/bridge/connect-code.js';
+import { takeConnectCode } from '../assets/js/app/agent/bridge/connect-code.js';
 import { pngSides, resultValueOf, toolResultOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { RESULT_IMAGE_MAX_BYTES, RESULT_IMAGE_MAX_SIDE, VIEW_APP } from '../assets/js/app/agent/bridge/relay-protocol.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
@@ -212,12 +212,10 @@ test('the view card draws tools the catalogue has, and only those tools name it'
   assert.deepEqual(tools.filter(tool => tool._meta?.ui !== undefined).map(tool => tool.name).sort(), [...VIEW_APP.tools].sort());
 });
 
-test('a page opened with a connect code knows it before the code is taken (no welcome over the question)', () => {
+test('the connect code a page was opened with is taken once, and only a code is one', () => {
   const win = { cellucidConnectFragment: 'abcd-efgh' };
-  assert.equal(hasPendingConnectCode(win), true);
   assert.deepEqual(takeConnectCode(win), { code: 'ABCDEFGH', via: 'link' });
-  assert.equal(hasPendingConnectCode(win), false);
-  assert.equal(hasPendingConnectCode({ cellucidConnectFragment: 'nope' }), false);
-  assert.equal(hasPendingConnectCode({}), false);
-  assert.equal(hasPendingConnectCode(null), false);
+  assert.equal(takeConnectCode(win), null);
+  assert.equal(takeConnectCode({ cellucidConnectFragment: 'nope' }), null);
+  assert.equal(takeConnectCode(null), null);
 });

@@ -976,9 +976,10 @@ function budgetWait({ host, untilMs, limit }) {
  *   `hosts`: the book of hosts the request is counted in (this realm's)
  *   `stream`: a body wanted is not gathered in memory but handed over as it
  *   arrives (`pieces`, an async iterator of its pieces: a whole download
- *   written to storage as it comes), still watched for silence until it
- *   ends or the iterator is left; `waits` false: a request whose answer is
- *   optional is not held for its host's budget, and fails at once as
+ *   written to storage as it comes), watched for silence while a piece is
+ *   waited for, never while the taker is busy with the last one: whoever is
+ *   given it takes it to its end or leaves it (`return`);
+ *   `waits` false: a request whose answer is optional is not held for its host's budget, and fails at once as
  *   `RATE_LIMITED` when the host may not be asked now; `burst`: one of a
  *   file's many range reads (`true`), or of a store folder's many object
  *   reads (the folder's root URL), counted by that address (`hosts.js`
@@ -989,7 +990,7 @@ function budgetWait({ host, untilMs, limit }) {
  *   link whose reads it answers at once; `service`: the provider the host
  *   serves ("GitHub"), named in those words
  * @returns {Promise<{response: Response, bytes: Uint8Array|null, said: string|null,
- *   pieces?: AsyncGenerator<Uint8Array, void, void>}>}
+ *   pieces?: AsyncIterableIterator<Uint8Array> & {return: () => Promise<IteratorResult<Uint8Array>>}}>}
  */
 export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = new ResponseClock(), wantsBody = response => response.ok, expectedBytes = 0, onBytes = null, label = url, hosts = realmHosts, onWait = null, stream = false, waits = true, burst = false, askedOnce = false, service = null }) {
   if (signal?.aborted) throw abortReason(signal);
@@ -1025,6 +1026,9 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
   const controller = new AbortController();
   const stopCaller = onAbort(signal, () => controller.abort(abortReason(signal)));
   let lastAt = clock.now();
+  // Whether the host is waited for: not while whoever takes a streamed body
+  // is still busy with its last piece (a disk that writes slowly).
+  let taking = true;
   // When this request last saw its host deliver to another request.
   let hostDeliveries = hosts.deliveries(url);
   let hostAt = -Infinity;
@@ -1038,6 +1042,7 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
   const silence = clock.watchSilence({
     allowedMs: () => clock.patienceMs(expectedBytes),
     heardAt: () => {
+      if (!taking) return clock.now();
       const deliveries = hosts.deliveries(url);
       if (deliveries !== hostDeliveries) {
         hostDeliveries = deliveries;
@@ -1114,33 +1119,46 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
     if (stream && response.body !== null && typeof response.body?.getReader === 'function') {
       streaming = true;
       const reader = response.body.getReader();
-      const pieces = (async function* bodyPieces() {
-        let ended = false;
-        try {
-          for (;;) {
-            let piece;
-            try {
-              piece = await reader.read();
-            } catch (cause) {
-              if (signal?.aborted) throw abortReason(signal);
-              throw failureOf(cause);
-            }
-            if (piece.done) {
-              ended = true;
-              return;
-            }
-            lastAt = clock.now();
-            clock.received();
-            hosts.delivered(url);
-            onBytes?.(piece.value.length);
-            yield piece.value;
+      let ended = false;
+      const pieces = {
+        [Symbol.asyncIterator]: () => pieces,
+        async next() {
+          if (ended) return { done: true, value: undefined };
+          // The host is waited for from here until the piece is there.
+          lastAt = clock.now();
+          taking = true;
+          let piece;
+          try {
+            piece = await reader.read();
+          } catch (cause) {
+            ended = true;
+            finish();
+            if (signal?.aborted) throw abortReason(signal);
+            throw failureOf(cause);
+          } finally {
+            taking = false;
           }
-        } finally {
-          // Left early (a cancel, a refused write): the answer is let go.
-          if (!ended) await reader.cancel().catch(() => {});
-          finish();
-        }
-      })();
+          if (piece.done) {
+            ended = true;
+            finish();
+            return { done: true, value: undefined };
+          }
+          clock.received();
+          hosts.delivered(url);
+          onBytes?.(piece.value.length);
+          return { done: false, value: piece.value };
+        },
+        // Left early (a cancel, a refused write), its first piece taken or not: the answer is let go.
+        async return() {
+          if (!ended) {
+            ended = true;
+            finish();
+            await reader.cancel().catch(() => {});
+          }
+          return { done: true, value: undefined };
+        },
+      };
+      taking = false;
       return { response, bytes: null, said: null, pieces };
     }
     const bytes = await streamBytes(response.body, length => {

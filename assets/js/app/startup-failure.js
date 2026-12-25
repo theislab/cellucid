@@ -295,21 +295,21 @@ function actionRow(documentOwner, href, title, primary) {
   const row = element(
     documentOwner,
     'a',
-    primary ? 'welcome-btn welcome-btn-primary' : 'welcome-btn welcome-btn-link'
+    primary ? 'brand-btn brand-btn-primary' : 'brand-btn brand-btn-link'
   );
   row.setAttribute('href', href);
-  const icon = element(documentOwner, 'span', 'welcome-btn-icon');
+  const icon = element(documentOwner, 'span', 'brand-btn-icon');
   icon.setAttribute('aria-hidden', 'true');
   icon.append(createShape(primary ? 'refresh' : 'arrow-right', documentOwner));
-  const text = element(documentOwner, 'span', 'welcome-btn-text');
-  text.append(element(documentOwner, 'span', 'welcome-btn-title', title));
+  const text = element(documentOwner, 'span', 'brand-btn-text');
+  text.append(element(documentOwner, 'span', 'brand-btn-title', title));
   row.append(icon, text);
   return row;
 }
 
 /**
  * Publish one persistent, accessible terminal startup surface: the brand card
- * (components/_welcome.css) over everything (layouts/_page.css), saying what
+ * (components/_brand-card.css) over everything (layouts/_page.css), saying what
  * happened in one sentence and what to do, with the technical message folded
  * under Details.
  *
@@ -332,12 +332,6 @@ export function publishStartupFailure(options) {
     ), { code: 'startup-failure-shown' });
   }
 
-  // Onboarding invites the user into an application that no longer exists, and
-  // two dialogs claiming the screen at once leaves neither of them credible.
-  // It is closed rather than covered over, so its modal region and its Tab trap
-  // really are released.
-  /** @type {HTMLDialogElement|null} */ (documentOwner.getElementById('welcome-modal'))?.close();
-
   const { location } = documentOwner;
   const hasLaunchSettings = location.search !== '';
   const said = describeStartupFailure(error, {
@@ -353,37 +347,37 @@ export function publishStartupFailure(options) {
   surface.setAttribute('aria-atomic', 'true');
   surface.setAttribute('aria-labelledby', 'cellucid-startup-failure-title');
 
-  const card = element(documentOwner, 'div', 'welcome-content');
-  const header = element(documentOwner, 'div', 'welcome-header');
-  const logo = element(documentOwner, 'img', 'welcome-logo');
+  const card = element(documentOwner, 'div', 'brand-card');
+  const header = element(documentOwner, 'div', 'brand-header');
+  const logo = element(documentOwner, 'img', 'brand-logo');
   // The page's own, at the address that names its bytes: with no network the browser has that one.
-  logo.setAttribute('src', documentOwner.querySelector('.welcome-logo').getAttribute('src'));
+  logo.setAttribute('src', documentOwner.querySelector('.sidebar-logo').getAttribute('src'));
   logo.setAttribute('alt', 'Cellucid');
-  logo.setAttribute('width', '260');
-  logo.setAttribute('height', '80');
+  logo.setAttribute('width', '240');
+  logo.setAttribute('height', '60');
   header.append(logo);
 
-  const body = element(documentOwner, 'div', 'welcome-body');
-  const title = element(documentOwner, 'h1', 'welcome-title', said.title);
+  const body = element(documentOwner, 'div', 'brand-body');
+  const title = element(documentOwner, 'h1', 'brand-title', said.title);
   title.id = 'cellucid-startup-failure-title';
-  const sentence = element(documentOwner, 'p', 'welcome-intro', said.sentence);
+  const sentence = element(documentOwner, 'p', 'brand-intro', said.sentence);
 
   // A failure is never a dead end: the same address again, and, when the
   // link carried launch settings (a dataset, a repository, a server), the app
   // as it starts by default.
-  const actions = element(documentOwner, 'div', 'welcome-actions');
+  const actions = element(documentOwner, 'div', 'brand-actions');
   actions.append(actionRow(documentOwner, `${location.pathname}${location.search}`, 'Try again', true));
   if (said.offerWithoutSettings) {
     actions.append(actionRow(documentOwner, location.pathname, 'Open Cellucid without this link', false));
   }
 
-  const details = element(documentOwner, 'details', 'welcome-details');
+  const details = element(documentOwner, 'details', 'brand-details');
   details.append(
     element(documentOwner, 'summary', '', 'Details'),
-    element(documentOwner, 'p', 'welcome-details-text', error.message)
+    element(documentOwner, 'p', 'brand-details-text', error.message)
   );
 
-  const links = element(documentOwner, 'ul', 'welcome-links');
+  const links = element(documentOwner, 'ul', 'brand-links');
   links.setAttribute('aria-label', 'Help');
   for (const [href, label] of said.links) {
     const item = element(documentOwner, 'li', '');
@@ -401,8 +395,8 @@ export function publishStartupFailure(options) {
     sibling.inert = true;
   }
   documentOwner.body.appendChild(surface);
-  // Retracting onboarding takes focus off a control that no longer exists, so
-  // the alert takes it: leaving focus on `<body>` would strand a keyboard user
+  // What had the focus is inert now, so the alert takes it: leaving focus on
+  // `<body>` would strand a keyboard user
   // behind a full-screen surface with nothing selected. In a frame (a notebook's
   // cell) it takes only a focus the frame has: else a person typing in the page
   // around it would type here from now on.

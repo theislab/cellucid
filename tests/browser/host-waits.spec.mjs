@@ -92,9 +92,15 @@ test('a host whose request budget is spent is waited for until it refills, and t
   const url = `${REMOTE}/limited/budget.h5ad`;
   let refused = 0;
   let refillAt = 0;
-  await page.route(url, route => {
+  // The opening asks for the file's facts (HEAD) and its first bytes together: the HEAD is still on its way when
+  // the GET is refused, and is refused after it.
+  let getRefused;
+  const untilGetRefused = new Promise(resolve => { getRefused = resolve; });
+  await page.route(url, async route => {
+    const method = route.request().method();
+    if (method === 'HEAD') await untilGetRefused;
     const now = Date.now();
-    if (route.request().method() === 'GET' && refused === 0) {
+    if (method === 'GET' && refused === 0) {
       refused++;
       refillAt = now + 2000;
     }
@@ -104,9 +110,11 @@ test('a host whose request budget is spent is waited for until it refills, and t
       'X-RateLimit-Reset': String(Math.ceil((now < refillAt ? refillAt : now + 60_000) / 1000)),
     };
     if (now < refillAt) {
-      return route.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': EXPOSED, ...budget }, body: '' });
+      await route.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': EXPOSED, ...budget }, body: '' });
+      getRefused();
+      return;
     }
-    return answer(route).then(() => undefined);
+    await answer(route);
   });
   await recordSteps(page);
   const lines = watch(page);
@@ -116,6 +124,7 @@ test('a host whose request budget is spent is waited for until it refills, and t
   expect(Date.now() - started, 'waited for the refill').toBeGreaterThanOrEqual(1000);
   const steps = await page.evaluate(() => window.__openingSteps);
   expect(steps.some(text => /limits how many requests it answers/.test(text)), `the wait is the opening's step (${steps.join(' | ')})`).toBe(true);
+  expect(steps.filter(text => /answering with errors/.test(text)), 'a refusal for the limit is never said as a fault of the host').toEqual([]);
   expect(lines.info.filter(line => /Asked \d+ times? so far/.test(line)), 'never retried as a failure').toEqual([]);
   expect(lines.errors).toEqual([]);
 });

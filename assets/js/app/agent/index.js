@@ -14,10 +14,9 @@
  * The chat bar failing to start (its markup changed, a provider module
  * broken) takes only the chat bar away: its button is hidden, the person is
  * told in one sentence, and the presence and the connector work on. The
- * sentence comes after the welcome (`utils/startup-sequence.js`) and stays
- * until it is dismissed: it explains a control gone for the whole visit, and
- * a card that left by itself could leave while the dataset is still opening,
- * before the person looks.
+ * sentence stays until it is dismissed: it explains a control gone for the
+ * whole visit, and a card that left by itself could leave while the dataset is
+ * still opening, before the person looks.
  *
  * @module app/agent
  */
@@ -29,7 +28,6 @@ import { createSelectionSource } from './chat/selection.js';
 import { agentDataStore, createShapeTracker, setShapeTracker } from './data-scope.js';
 import { setPositionsNow } from './unseen-steps.js';
 import { positionsOf } from '../dataset/positions-availability.js';
-import { afterWelcome } from '../../utils/startup-sequence.js';
 
 /**
  * @param {{
@@ -66,10 +64,10 @@ export function initAgents({ dom, viewer, actions, state = null, computed, notif
   } catch (error) {
     console.error('[agents] the chat bar could not start', error);
     for (const part of [dom.toggle, dom.panel]) if (part instanceof HTMLElement) part.hidden = true;
-    void afterWelcome().then(() => notify(
+    notify(
       'The chat bar could not start, so it is hidden; agents connected through the Agents panel still work.',
       { duration: 0 },
-    ));
+    );
   }
   // The same settings govern the connector's agents: their line in the Agents panel.
   const unbindConnectLine = dom.connectPermissionsSummary && dom.connectPermissionsChange

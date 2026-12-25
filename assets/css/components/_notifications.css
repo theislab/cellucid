@@ -326,11 +326,11 @@
     max-width: none;
   }
 
-  /* Across its room beside a dialog, as across the screen. */
+  /* Across its room beside a dialog, as across the screen: by the room's
+     width, which is also what its cards are measured at before one is chosen
+     (ui/components/beside-dialog.js `needOf`). */
   .notification-center[data-beside-dialog]:not([data-opened]) {
-    left: var(--beside-dialog-left);
-    right: var(--beside-dialog-right);
-    width: auto;
+    width: var(--beside-dialog-width);
   }
 
   .notification,

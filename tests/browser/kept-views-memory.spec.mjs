@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
 import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
@@ -19,7 +19,7 @@ test('six kept views draw in a grid, and views released under memory pressure co
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
   const keepView = async () => {

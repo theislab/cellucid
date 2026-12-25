@@ -32,7 +32,7 @@ hold); `exportLibrary`, `importLibrary`, `readLibraryFile` (`library-file.js`); 
   token) never is, only that it did (`link.accessLeftOut`). No path of a local file is kept, only
   its name; its handle is the browser's reference, usable by this site in this browser only.
 - Listed are the datasets that can be opened again, a sample among them however it opened
-  (Sample dataset, the start's window, the address, an agent). A notebook's dataset (a viewer
+  (Sample dataset, the empty viewer, the address, an agent). A notebook's dataset (a viewer
   host) names no source and is not listed.
 - One dataset is one entry, with every place it opens from (`ways`): records are of one dataset
   when the session header taken as each opened says so, with its genes and how its matrix is written (`holds`,
@@ -68,5 +68,5 @@ datasets shows a dataset's saved states as facts and opens the latest with Conti
 
 **Tests:** `tests/my-datasets.test.mjs`, `tests/library-file.test.mjs`,
 `tests/local-file-handles.test.mjs`, `tests/last-dataset.test.mjs`, `tests/browser/my-datasets.spec.mjs`,
-`tests/browser/start-window.spec.mjs`,
+`tests/browser/start.spec.mjs`,
 `tests/browser/my-datasets-library-file.spec.mjs`, `tests/browser/local-file-reopen.spec.mjs`.

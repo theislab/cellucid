@@ -1,7 +1,8 @@
 /**
  * The fixture reports a click whose press and release a layout change split
  * (`helpers/split-clicks.mjs`), and nothing else: not a click that lands, not
- * a drag, not a control its own press covers.
+ * a drag, not a control its own press covers. And a press waits until what it
+ * is on stands (`helpers/standing-presses.mjs`).
  */
 import { expect, test } from './helpers/test.mjs';
 import { expectNoSplitClicks, takeSplitClicksOn } from './helpers/split-clicks.mjs';
@@ -81,4 +82,40 @@ test('a click that lands, a drag, and a control its own press covers or hides ar
   await page.mouse.down();
   await page.mouse.up();
   expect(() => expectNoSplitClicks()).not.toThrow();
+});
+
+test('a press waits until what it is on stands, and only for that', async ({ page }) => {
+  await openPage(page);
+  // The button's box moves by its own height and more each 300 ms, and stands still between: still enough for two frames.
+  await page.evaluate(() => {
+    const box = document.createElement('div');
+    box.id = 'box';
+    document.body.prepend(box);
+    box.append(document.getElementById('pressed'));
+    // What moves for ever is not waited for, nor what changes no place.
+    document.getElementById('label').animate({ transform: ['none', 'translateY(1px)'] }, { duration: 100, iterations: Infinity });
+    document.getElementById('pressed').animate({ opacity: [0.5, 1] }, 600_000);
+    window.moves = () => { box.animate({ transform: ['none', 'translateY(200px)'] }, { duration: 1200, easing: 'steps(4)', fill: 'forwards' }); };
+  });
+  const pressed = page.locator('#pressed');
+  await page.evaluate(() => window.moves());
+  await pressed.click({ delay: 400 });
+  expect(await page.evaluate(() => window.clicked)).toEqual(['label']);
+  expect(await page.evaluate(() => document.getElementById('box').getAnimations().map(animation => animation.playState))).toEqual(['finished']);
+  expect(() => expectNoSplitClicks()).not.toThrow();
+
+  // A control that comes only with the box that moves is waited for as well.
+  await page.evaluate(() => { document.getElementById('box').hidden = true; });
+  const late = pressed.click({ delay: 400 });
+  await page.evaluate(() => {
+    document.getElementById('box').hidden = false;
+    window.moves();
+  });
+  await late;
+  expect(await page.evaluate(() => window.clicked)).toEqual(['label', 'label']);
+  expect(() => expectNoSplitClicks()).not.toThrow();
+
+  // A press that fails says so at the line that asked for it.
+  const refused = await page.locator('#box, #label').click().catch(error => error);
+  expect(refused.stack.split('\n').find(line => /^\s+at /.test(line))).toContain('split-clicks.spec.mjs');
 });

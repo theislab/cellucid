@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sessionManifest, shownDomainValue, withStatePartThisVersionLacks } from './helpers/session-files.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
@@ -36,7 +36,7 @@ function productErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // The dataset's history begins once its starting view is applied.
@@ -228,6 +228,25 @@ test('Save… keeps the history in this browser under a name, with none of the f
   const kept = await readFile(await download.path());
   expect((await sessionManifest(kept)).histories.map(history => history.name)).toEqual((await shownSteps(page)).histories);
 
+  // Open… closed while such a file is written, the file still comes, and the page says where it went. Both in one
+  // task of the page: no file is written within it.
+  await page.evaluate(async id => {
+    const { defaultHistoryStore } = await import('/assets/js/app/history/autosave-store.js');
+    await defaultHistoryStore().update(id, entry => ({ ...entry, inFile: false }));
+  }, await listed.getAttribute('data-saved-id'));
+  await page.keyboard.press('Escape');
+  await expect(open).toBeHidden();
+  await page.locator('#history-load-btn').click();
+  await expect(toFile).toBeEnabled();
+  await Promise.all([page.waitForEvent('download'), toFile.evaluate(button => {
+    button.click();
+    button.closest('dialog').querySelector('[data-dialog-close]').click();
+  })]);
+  await expect(open).toBeHidden();
+  await expect.poll(() => messages(page)).toContainEqual('Saved to Scored.cellucid-session.');
+  await page.locator('#history-load-btn').click();
+  await expect(open).toBeVisible();
+
   // The history shown goes by Save…, which has its results at hand; its row says no more once the file is written.
   const shownRow = open.locator('.saved-state[data-current="true"]');
   await shownRow.getByRole('button', { name: /^Save .* to a file$/ }).click();
@@ -236,11 +255,13 @@ test('Save… keeps the history in this browser under a name, with none of the f
   await where.getByRole('button', { name: 'A file' }).click();
   await Promise.all([page.waitForEvent('download'), page.locator('#history-share-save').click()]);
   await page.locator('#history-load-btn').click();
+  await expect(open).toBeVisible();
   await expect(shownRow).toHaveCount(1);
   await expect(shownRow).not.toContainText('Only in this browser');
 
   // Kept in a layout this version does not read (another version's): listed as that, deleted, never opened or replayed.
   await page.keyboard.press('Escape');
+  await expect(open).toBeHidden();
   await page.evaluate(async id => {
     const { defaultHistoryStore } = await import('/assets/js/app/history/autosave-store.js');
     await defaultHistoryStore().update(id, entry => ({ ...entry, schema: entry.schema - 1 }));
@@ -261,7 +282,7 @@ test('a session file dropped on the page loads as the Session\'s Open… does: i
   const sample = id => `/?sampleCatalog=${encodeURIComponent(SAMPLE_CATALOG)}&dataset=${id}&acceptance=history-session-file-ci`;
   const pages = () => page.evaluate(() => window._cellucidState.getHighlightPages().map(each => each.name));
   await page.goto(sample(START.id), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(START.name, { timeout: 60_000 });
   await waitForHistory(page);
   await page.evaluate(async () => {
@@ -272,8 +293,9 @@ test('a session file dropped on the page loads as the Session\'s Open… does: i
   const bytes = await saveSession(page, testInfo, 'colleague.cellucid-session');
   // Another dataset is shown, as a colleague's would be when the file arrives by email.
   await page.goto(sample(TRAJECTORY.id), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(TRAJECTORY.name, { timeout: 60_000 });
+  await waitForHistory(page);
   expect(await pages()).not.toContain('From a colleague');
   await dragAndDrop(page, await createDrag(page, { files: [{ name: 'colleague.cellucid-session', base64: bytes.toString('base64') }] }));
   // Its dataset opens, then its history loads: no "open its dataset first", nothing refused.

@@ -40,17 +40,6 @@ export function formatConnectCode(code) {
 }
 
 /**
- * Whether the page was opened with a connect code still to be claimed (the
- * relay approval page's link): the person came to approve a connection, so
- * the welcome is not shown over it. Reads without taking it.
- *
- * @param {object} [win] the page's window
- */
-export function hasPendingConnectCode(win = globalThis.window) {
-  return win !== undefined && win !== null && normalizeConnectCode(win.cellucidConnectFragment) !== null;
-}
-
-/**
  * The connect code the page was opened with, once: the head script
  * (`connect-fragment.js`) kept it in `window.cellucidConnectFragment` and
  * took it out of the address. Returns null when there is none or it is not a

@@ -277,7 +277,7 @@ export function installWorkersRuntime() {
 export function relayEnvironment({ RelayPairing, RelayApproval }, overrides = {}) {
   const env = {
     RELAY_SIGNING_KEY: 'k'.repeat(20) + '0123456789abcdefghijklmnopqrstuv',
-    ALLOWED_ORIGINS: 'https://www.cellucid.com,http://localhost:8000',
+    ALLOWED_ORIGINS: 'https://app.cellucid.com,http://localhost:8000',
     PAIRING: new FakeNamespace(RelayPairing),
     APPROVAL: new FakeNamespace(RelayApproval),
     ...overrides,

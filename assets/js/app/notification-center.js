@@ -72,8 +72,9 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  * to do about it, and a dismissed notification cannot be re-opened, so a timer
  * can only take the message away before it has been read. That is bounded, not
  * unbounded: an ERROR is not an active type, so `_evictNonActiveUntil` retires
- * the oldest one under capacity pressure exactly as it retires a success, and a
- * repeating failure can never publish more than `maxNotifications` at once.
+ * the oldest one under capacity pressure as it retires a success (one that made
+ * room for a card that leaves by itself comes back after it: `_bringBack`), and
+ * a repeating failure can never publish more than `maxNotifications` at once.
  *
  * LOADING and PROGRESS are 0 because their work owns their lifecycle; `show()`
  * refuses to schedule a dismissal for them at all.
@@ -359,7 +360,8 @@ class NotificationCenter {
     // in `overflowMessages` and listed behind the "earlier messages" control,
     // so no message is lost to the cap.
     this.maxNotifications = 5;
-    /** @type {Array<{ id: string, type: string, title: string|null, message: string|null, details: string, action: {label: string, run: () => void}|null, secondaryAction: {label: string, run: () => void}|null }>} */
+    // `card`: the card as it was published, where it comes back (`_bringBack`).
+    /** @type {Array<{ id: string, type: string, title: string|null, message: string|null, details: string, action: {label: string, run: () => void}|null, secondaryAction: {label: string, run: () => void}|null, card: object|null }>} */
     this.overflowMessages = [];
     this._overflowElement = null;
     this._overflowParts = null;
@@ -372,10 +374,13 @@ class NotificationCenter {
     /** How many cards the line stands for, folded beside an open dialog, and how it says that some of them wait. */
     this._foldedCount = 0;
     this._foldedWaits = '';
-    // The places of cards that have left, kept while the pointer is over the
-    // stack (`_retire`), and whether it is (`_followPointer`).
+    // The places of cards that have left (`_retire`) and the cards whose
+    // height is held (`_keepHeight`), kept while the pointer is over the
+    // stack, and whether it is (`_followPointer`).
     /** @type {Set<HTMLElement>} */
     this._keptPlaces = new Set();
+    /** @type {Set<HTMLElement>} */
+    this._keptHeights = new Set();
     this._pointerOverStack = false;
     this._overflowWaiting = false;
     /** @type {HTMLElement|null} What had the focus last outside the cards. */
@@ -511,9 +516,14 @@ class NotificationCenter {
   }
 
   /** Whether a card stays until the person dismisses it or answers it (`_lifetime`). */
-  _waits({ options }) {
-    if (ACTIVE_NOTIFICATION_TYPES.has(options.type)) return false;
-    return (options.action ?? null) !== null || this._lifetime(options.type, options) === 0;
+  _waits(notification) {
+    return this._staysUntilDismissed(notification)
+      || (!ACTIVE_NOTIFICATION_TYPES.has(notification.options.type) && (notification.options.action ?? null) !== null);
+  }
+
+  /** Whether no time takes a card away: it is not work in progress, and it has none (`_lifetime`). */
+  _staysUntilDismissed({ options }) {
+    return !ACTIVE_NOTIFICATION_TYPES.has(options.type) && this._lifetime(options.type, options) === 0;
   }
 
   /**
@@ -598,7 +608,9 @@ class NotificationCenter {
    * card, every card stretched to it, so a wider card arriving (a read's
    * "Retrying a read" beside a run's progress card) or a card's text growing
    * moves every card's buttons sideways. The stack keeps its width while the
-   * pointer is over it: what arrives meanwhile wraps to it.
+   * pointer is over it: what arrives meanwhile wraps to it. And a card keeps
+   * at least its height (`_keepHeight`): a job that ends loses its Cancel, and
+   * the cards above it would fall by that row.
    */
   _holdStackUnderPointer() {
     this.container.addEventListener('pointerenter', () => {
@@ -672,9 +684,22 @@ class NotificationCenter {
     document.defaultView?.removeEventListener('blur', this._followPointer);
     for (const spacer of this._keptPlaces) spacer.remove();
     this._keptPlaces.clear();
+    for (const element of this._keptHeights) element.style.minBlockSize = '';
+    this._keptHeights.clear();
     this.container.style.inlineSize = '';
     if (this._overflowWaiting) this._renderOverflow();
+    this._bringBack();
     this._besideDialog?.refresh();
+  }
+
+  /**
+   * While the pointer is over the stack, a card about to change stays at least
+   * as tall as it is, until the pointer leaves (`_holdStackUnderPointer`).
+   */
+  _keepHeight(element) {
+    if (!this._pointerOverStack || element.hidden || this._keptHeights.has(element)) return;
+    element.style.minBlockSize = `${element.getBoundingClientRect().height}px`;
+    this._keptHeights.add(element);
   }
 
   /**
@@ -695,7 +720,29 @@ class NotificationCenter {
       return;
     }
     element.remove();
+    this._bringBack();
     this._besideDialog?.refresh();
+  }
+
+  /**
+   * Give a card that stays until dismissed its place on screen again, once there is one, when it had made room for a
+   * card that does not stay: "This file has no default UMAP", with its Show, makes room on a phone for the two cards of
+   * an opening, which are gone a moment later. Newest first, as the cards stand. Not while the earlier messages are
+   * open: a row would go from under its reader.
+   * @private
+   */
+  _bringBack() {
+    if (this._overflowExpanded || this._pointerOverStack) return;
+    const shown = [...this.notifications.values()].filter(({ element }) => !element.hidden).length;
+    for (let room = this._cardsOnScreen() - shown; room > 0; room--) {
+      const record = this.overflowMessages.findLast(({ card }) => card !== null);
+      if (record === undefined) return;
+      this.overflowMessages = this.overflowMessages.filter(each => each !== record);
+      this._renderOverflow();
+      // The same card, by the id its publisher takes it back by.
+      this._dismissed.delete(record.id);
+      this.show({ ...record.card, id: record.id });
+    }
   }
 
   /**
@@ -1102,6 +1149,7 @@ class NotificationCenter {
 
     const { element, card } = notif;
     const ends = typeChanged && !active;
+    this._keepHeight(element);
 
     // Work that ends before its card was shown: success (unless announced)
     // and a cancellation end it without a card; a failure is shown now.
@@ -1271,7 +1319,8 @@ class NotificationCenter {
         }
       }
       if (candidateId === null) return;
-      const { options } = this.notifications.get(candidateId);
+      const candidate = this.notifications.get(candidateId);
+      const { options } = candidate;
       // What the card offered goes with it (its Show, its Retry): no follow-up
       // is lost to the cap. Its owner dismissing it later withdraws it
       // (`dismiss`), as it would the card.
@@ -1283,6 +1332,8 @@ class NotificationCenter {
         details: options.details ?? '',
         action: options.action ?? null,
         secondaryAction: options.secondaryAction ?? null,
+        // Its place is taken for a while only (`_bringBack`).
+        card: except !== null && !this._staysUntilDismissed(except) && this._staysUntilDismissed(candidate) ? options : null,
       });
       this.dismiss(candidateId);
       // The control sits under the stack, so it appearing or its open list
@@ -1454,8 +1505,9 @@ class NotificationCenter {
     return actions;
   }
 
-  /** A retired card's follow-ups go: taken, or its owner dismissed it. */
+  /** A retired card's follow-ups go, and it does not come back: one was taken, or its owner dismissed it. */
   _withdrawOverflowFollowUps(record) {
+    record.card = null;
     record.action = null;
     record.secondaryAction = null;
     record.followUps?.remove();
@@ -1533,7 +1585,7 @@ class NotificationCenter {
       // A card retired to the earlier messages: its owner's dismissal
       // withdraws what it offered (a Show for a dataset no longer open).
       for (const record of this.overflowMessages) {
-        if (record.id === id && record.action !== null) this._withdrawOverflowFollowUps(record);
+        if (record.id === id) this._withdrawOverflowFollowUps(record);
       }
       return false;
     }
@@ -1575,6 +1627,8 @@ class NotificationCenter {
    * Dismiss all notifications
    */
   dismissAll() {
+    // None that had made room comes back either (`_bringBack`).
+    for (const record of this.overflowMessages) record.card = null;
     for (const id of this.notifications.keys()) {
       this.dismiss(id);
     }

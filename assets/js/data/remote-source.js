@@ -290,7 +290,7 @@ async function requestHealth(url, signal) {
     if (!notAServer) throw error;
     throw explainedFailure(
       `${url} answers, but it is not a Cellucid server: it has no Cellucid health endpoint (/_cellucid/health). ` +
-      'To open a server, start it with cellucid serve (Python) or cellucid_serve() (R) and type the address it prints. ' +
+      'To open a server, start it with "cellucid serve" (Python) or cellucid_serve() (R) and type the address it prints. ' +
       'To open a folder of datasets on a web host, type the address of its datasets.json (the folder must hold one), ' +
       'or of one dataset file.',
       'server-not-cellucid',

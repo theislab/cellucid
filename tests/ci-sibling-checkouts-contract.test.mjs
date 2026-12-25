@@ -138,3 +138,22 @@ test('the Node job checks out the contract corpus of cellucid-annotation and the
   assert.deepEqual(sparseList('cellucid-library'), ['library/', 'sources/*.json']);
   assert.equal(WORKFLOW.jobs.node.env.CELLUCID_REQUIRE_SIBLINGS, '1');
 });
+
+test('a run tests one state of each sibling: every checkout takes the commit the first job read', () => {
+  // Parts begin hours apart when Macs are scarce: each reading `main` for itself would test the app beside packages
+  // pushed after it.
+  const { siblings, ...rest } = WORKFLOW.jobs;
+  const checkouts = Object.entries(rest).flatMap(([id, job]) => job.steps
+    .filter(step => String(step.uses ?? '').startsWith('actions/checkout@') && step.with?.repository !== undefined)
+    .map(step => ({ id, needs: [job.needs ?? []].flat(), repository: step.with.repository.replace('theislab/', ''), ref: step.with.ref })));
+  assert.ok(checkouts.length > 0, 'jobs check siblings out');
+  for (const { id, needs, repository, ref } of checkouts) {
+    assert.ok(needs.includes('siblings'), `${id} waits for the siblings' commits`);
+    assert.equal(ref, `\${{ needs.siblings.outputs.${repository} }}`, `${id} takes ${repository} as the run found it`);
+  }
+  // The job hands on each repository its command asks for, and none that no job checks out.
+  const read = [...new Set(checkouts.map(checkout => checkout.repository))].sort();
+  assert.deepEqual(Object.entries(siblings.outputs).sort(), read.map(repository => [repository, `\${{ steps.commits.outputs.${repository} }}`]));
+  const command = siblings.steps.find(step => step.id === 'commits').run;
+  assert.deepEqual(/for repository in ([^;]+);/.exec(command)[1].trim().split(/\s+/).sort(), read);
+});

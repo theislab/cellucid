@@ -15,9 +15,9 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openDataMapping, openReadingSection } from './helpers/panels.mjs';
-import { whenActionsShown } from './helpers/dataset-ready.mjs';
+import { whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
 import { expectTypeOrder, roleSizes } from './helpers/type-roles.mjs';
 
 const DATASET_URL =
@@ -26,11 +26,12 @@ const DATASET_URL =
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
   await page.evaluate(() => {
     for (const details of document.querySelectorAll('#sidebar details')) {
@@ -269,6 +270,7 @@ test('the sidebar control standard holds on one open sidebar', async ({ page }) 
 
     // A continuous field's legend draws its settings as switches.
     await page.locator('#continuous-field').selectOption({ label: 'score' });
+    await whenActionsDone(page);
     const logSwitch = page.getByRole('switch', { name: 'Log color scale' });
     await expect(logSwitch).toHaveAttribute('aria-checked', 'false');
     await logSwitch.focus();

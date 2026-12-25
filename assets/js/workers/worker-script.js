@@ -268,8 +268,9 @@ function watchEnd(worker) {
  * Start a worker from `script` (an entry of `assets/workers/scripts.js`). Every entry is an
  * ES module, so `options.type` is `'module'`. The worker is handed what this
  * thread hands its workers (`handToWorkers`). Its end is heard even when no
- * event of the browser says it (`watchEnd`), but for one the browser ends
- * while it still loads its script: it holds no lock yet.
+ * event of the browser says it (`watchEnd`), but for one that ends before it
+ * holds its lock: while it still loads its script, or while the browser's
+ * storage, which Chromium asks before it grants a lock, gives no answer.
  *
  * Its `error` events follow the page's rule for a load that fails while the
  * page is being left (`utils/page-leave.js`): WebKit fails a worker still

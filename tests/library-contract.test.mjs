@@ -57,6 +57,7 @@ import {
   completeLibraryValue, describeLibraryFile, getLibraryFile, openOwnLibraryFile, ownLibraryFileContent, takeLibraryFile,
 } from '../assets/js/data/library/store.js';
 import { siblingRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { holdMachineAtRest } from './helpers/machine-at-rest.mjs';
 import { siblingFile } from './helpers/sibling-file.mjs';
 import { annotationFixture } from './helpers/annotation-data.mjs';
 import { unpacked } from './helpers/numerics-fixtures.mjs';
@@ -189,7 +190,7 @@ test('a download that fails, stops early or is another file is refused with what
   for (const [what, answer, code, words] of cases) {
     site.answer[path] = answer;
     await assert.rejects(get(), refusedWith(code, words), what);
-    assert.deepEqual(await listLibraryFiles(environment), [], `${what}: nothing is kept`);
+    assert.deepEqual(await listLibraryFiles(environment), { files: [], unread: false }, `${what}: nothing is kept`);
   }
   delete site.answer[path];
   assert.equal((await get()).data.sets.length, 3, 'tried again, it is downloaded');
@@ -213,8 +214,9 @@ test('a kept copy whose bytes are damaged is never read: it is downloaded again'
   assert.equal(files().length, 2);
 });
 
-test('with no connection the list last read still names what there is; without it, an own file is the way', async t => {
+test('with no connection the list last read still names what there is; without it, an own file is the way, and a silent storage is not said to have none', async t => {
   const { site, ask, environment } = page(t);
+  t.after(() => holdMachineAtRest());
   site.online = false;
   await assert.rejects(readLibraryCatalog(ask), refusedWith(LIBRARY_REFUSALS.unavailable, /list could not be downloaded.*connect once, or open your own file/));
   site.online = true;
@@ -228,6 +230,12 @@ test('with no connection the list last read still names what there is; without i
     getLibraryFile(valueOf('signals-mouse'), { kind: 'gene-sets', ...ask }),
     refusedWith(LIBRARY_REFUSALS.unavailable, /Signals, mouse \(\d+ B\) could not be downloaded.*open a GMT file/),
   );
+  holdMachineAtRest({ storageAnswerMs: 20 });
+  const answer = environment.indexedDB.silence('requests');
+  await assert.rejects(later.readLibraryCatalog(ask), refusedWith(LIBRARY_REFUSALS.unavailable, /and this browser's storage gives no answer yet: a list kept here can be read once it does\.$/));
+  // Waited for as in any other test from here on: a busy computer's answer is no silence.
+  holdMachineAtRest();
+  answer();
   const listed = await listLibrary({ kind: 'gene-sets' }, {}, { environment }).catch(error => error);
   assert.deepEqual(listed, { entries: [], own_files: [], offline: false }, 'a page that names no library lists own files alone');
 });
@@ -549,7 +557,7 @@ test('a person\'s own file stays when room is made while a step or a saved state
   await history.undo();
   await following.sync();
   await refs.keep('saved-1', new Map([[saved.sha256, 'saved.gmt']]));
-  const names = async () => (await listLibraryFiles(environment)).map(file => file.own ?? file.entry.id).sort();
+  const names = async () => (await listLibraryFiles(environment)).files.map(file => file.own ?? file.entry.id).sort();
   assert.deepEqual(await names(), ['asked.gmt', 'saved.gmt', 'signals-human', 'unnamed.gmt']);
   await makeRoom(environment);
   assert.deepEqual(await names(), ['asked.gmt', 'saved.gmt'], 'a step undone still names its file');

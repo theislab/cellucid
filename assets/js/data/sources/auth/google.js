@@ -142,7 +142,7 @@ function describeGoogleError(error) {
     case 'origin_mismatch':
       return signInFailure(
         `Google does not accept this site's sign-in (${error}). The problem is the site's, not your account's: ` +
-        'open Cellucid at www.cellucid.com.',
+        'open Cellucid at app.cellucid.com.',
         'sign-in-site-refused',
         { final: true }
       );
@@ -206,14 +206,14 @@ export function createGoogleAuth({
   function whyNotThisOrigin() {
     const here = pageOrigin(win);
     if (config.registeredOrigins.includes(here)) return null;
-    if (!isLocalOrigin(here)) return `Google Drive works on www.cellucid.com, not on ${here}.`;
+    if (!isLocalOrigin(here)) return `Google Drive works on app.cellucid.com, not on ${here}.`;
     // A notebook widget frames the app from its web_source_url (by default
-    // www.cellucid.com, a registered origin); `cellucid serve` opens in a tab
+    // app.cellucid.com, a registered origin); `cellucid serve` opens in a tab
     // of its own.
     return embeddingOrigin(win) === null
-      ? `Google Drive works on a local cellucid serve only on its default port, 8765 (this page is ${here}). ` +
-        'Start it without --port, or open www.cellucid.com.'
-      : `Google Drive works in a notebook viewer that loads the app from www.cellucid.com (the default web_source_url), ` +
+      ? `Google Drive works on a local Cellucid server only on its default port, 8765 (this page is ${here}). ` +
+        'Start it without --port, or open app.cellucid.com.'
+      : `Google Drive works in a notebook viewer that loads the app from app.cellucid.com (the default web_source_url), ` +
         `or from a copy served at port 8765; this one loads it from ${here}.`;
   }
 
@@ -284,7 +284,7 @@ export function createGoogleAuth({
       ? describeGoogleError('popup_failed_to_open')
       : new GoogleSignInError(
         `No sign-in window opened for Cellucid inside this page${embedderWords()}. ` +
-        'Allow pop-ups, or open Cellucid in its own tab, such as www.cellucid.com.',
+        'Allow pop-ups, or open Cellucid in its own tab, such as app.cellucid.com.',
         'sign-in-popup-blocked'
       );
   }
@@ -295,7 +295,7 @@ export function createGoogleAuth({
       embeddingOrigin(win) === null
         ? 'Google\'s sign-in window did not answer. Close it and click the button again.'
         : `Google's sign-in window did not reach Cellucid inside this page${embedderWords()}. ` +
-          'Open Cellucid in its own tab, such as www.cellucid.com.',
+          'Open Cellucid in its own tab, such as app.cellucid.com.',
       'sign-in-no-answer'
     );
   }

@@ -10,7 +10,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { applyUndoRedo, takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { whenActionsShown } from './helpers/dataset-ready.mjs';
 import { chooseSessionFile } from './helpers/dataset-loading.mjs';
@@ -33,7 +33,7 @@ function observeProductErrors(page) {
 
 async function openCameraPath(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.locator('#cinematic-camera-section > summary').click();
@@ -142,7 +142,7 @@ function cameraNow(page) {
   });
 }
 
-test('every Camera path control dispatches one action with exact parameters and leaves the exact path', async ({ page }) => {
+test('every control of a keyframe dispatches one action with exact parameters and leaves the exact path', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openCameraPath(page);
 
@@ -245,12 +245,25 @@ test('every Camera path control dispatches one action with exact parameters and 
   ]);
   await expect(page.locator('.cinematic-timeline-hold')).toHaveCount(0);
 
+  expect(productErrors).toEqual([]);
+});
+
+test('every control of the whole path dispatches one action with exact parameters and leaves the exact path', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openCameraPath(page);
+  // A path to act on: three keyframes, none of the camera shown.
+  const shown = await page.evaluate(() => window._cellucidViewer.getCameraState());
+  await takeSteps(page, ['Start', 'Close-up', 'End'].map((label, index) => ['camera-path.keyframe.add', {
+    camera: { ...shown, orbit: { ...shown.orbit, theta: shown.orbit.theta + 0.3 * (index + 1) } }, label,
+  }]));
+  await takeDispatched(page);
+
   // The return to start.
   await page.locator('.cinematic-loopback-list-toggle').check();
   expect(await takeDispatched(page)).toEqual([
     { type: 'camera-path.loop-back.set', params: { enabled: true } },
   ]);
-  expect(await readPath(page)).toMatchObject({ labels: ['KF 3', 'Close-up', 'KF 2', LOOP_BACK], loopBack: LOOP_BACK });
+  expect(await readPath(page)).toMatchObject({ labels: ['Start', 'Close-up', 'End', LOOP_BACK], loopBack: LOOP_BACK });
   await expect(page.locator('.cinematic-loopback-list-toggle')).toBeChecked();
 
   // Delete.
@@ -258,14 +271,14 @@ test('every Camera path control dispatches one action with exact parameters and 
   expect(await takeDispatched(page)).toEqual([
     { type: 'camera-path.keyframe.remove', params: { keyframe: 'Close-up' } },
   ]);
-  expect((await readPath(page)).labels).toEqual(['KF 3', 'KF 2', LOOP_BACK]);
+  expect((await readPath(page)).labels).toEqual(['Start', 'End', LOOP_BACK]);
 
   // Go to a keyframe: the selected view's camera is placed there.
   const target = await page.evaluate(() => {
     const kf = window._cellucidUi.cinematicCamera.getKeyframeStore().getAll()[0];
     return { navigationMode: kf.navigationMode, orbit: { ...kf.orbit, target: [...kf.orbit.target] }, freefly: { ...kf.freefly, position: [...kf.freefly.position] } };
   });
-  await keyframeItem(page, 'KF 3').locator('[data-action="goto"]').click();
+  await keyframeItem(page, 'Start').locator('[data-action="goto"]').click();
   expect(await takeDispatched(page)).toEqual([{ type: 'camera.set', params: { view: 'View 1', camera: target } }]);
   expect(await page.evaluate(async keyframe => {
     const { cameraStatesHaveSamePose } = await import('/assets/js/rendering/camera-state-contract.js');

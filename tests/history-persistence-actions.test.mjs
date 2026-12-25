@@ -38,13 +38,13 @@ async function page() {
     domains.provide(id, { capture: () => shown[id] ?? { id }, restore: value => { shown[id] = value; } });
   }
   const catalog = createActionCatalog(ACTION_DEFINITIONS);
-  const dispatcher = createActionDispatcher({ catalog });
+  const downloads = [];
+  const dispatcher = createActionDispatcher({ catalog, download: (blob, file) => downloads.push({ blob, file }) });
   let n = 0;
   const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'demo', name: 'Demo', cellOrder: null },
     newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
   });
-  const downloads = [];
   const saves = [];
   const removed = [];
   const serializer = {
@@ -86,7 +86,7 @@ async function page() {
   };
   const stop = providePersistenceActions({
     dispatcher, histories, serializer, datasetFacts: () => ({ name: 'Demo', id: 'demo', cells: 1000, genes: 5 }),
-    citation: async () => CITATION, download: (blob, file) => downloads.push({ blob, file }), version: () => '0.9.7',
+    citation: async () => CITATION, version: () => '0.9.7',
   });
   return { dispatcher, history, downloads, saves, removed, states, stop, shown, marked };
 }

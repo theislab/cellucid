@@ -61,7 +61,7 @@ test('from no result to the cells that carry a change: the way to the run and ba
     await idle(page);
     await page.locator('.notification').getByRole('button', { name: 'Show', exact: true }).click();
     await expect(resultLine(panel)).toHaveText(/^4 groups · \d+ windows$/);
-    expect(await colored(), 'and the map shows the score').toMatch(/^cnv.*_score$/);
+    await expect.poll(colored, 'and the map shows the score').toMatch(/^cnv.*_score$/);
     expect(await linesUnderRun(panel)).toHaveLength(1);
     await expect(plot).toBeVisible();
     expect((await drawn(page)).rows).toEqual(['T', 'Mono', 'B', 'NK']);
@@ -113,7 +113,7 @@ test('from no result to the cells that carry a change: the way to the run and ba
     await dialog.getByRole('button', { name: 'Compute', exact: true }).click();
     await page.locator('.notification').filter({ hasText: 'Cluster by copy number' }).getByRole('button', { name: 'Show', exact: true }).click();
     await expect(resultLine(panel)).toHaveText(/^\d+ groups? · \d+ arms?$/);
-    expect(await colored()).toMatch(/^leiden_cnv/);
+    await expect.poll(colored).toMatch(/^leiden_cnv/);
     const { rows } = await drawn(page);
     expect(rows).toEqual(await page.evaluate(() => window._cellucidState.getActiveField().categories));
     await expect(button, 'nothing is left to compute').toHaveCount(0);

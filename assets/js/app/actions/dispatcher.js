@@ -68,8 +68,8 @@
  *   notebook's or an agent's action that names a gene the data call
  *   otherwise (`PD-1`) runs in its place with the data's names (`PDCD1`):
  *   asked about, run, recorded and replayed with those, its answer says what
- *   was understood (`said`). The person's own controls name their genes as
- *   they are typed.
+ *   was understood (`said`), and so does its refusal, after its own words. The
+ *   person's own controls name their genes as they are typed.
  * - **An action recorded as another** (a definition's `recordedAs`: a box
  *   drawn on a picture, recorded as the cells it holds). Its handler answers
  *   the parameters of the action it stands for, read in order with the
@@ -205,6 +205,7 @@ import { withDefaults } from './schema.js';
 import { MARKED_QUOTE, plainSentence } from './targets/names.js';
 import { isSteplessEffect } from './catalog.js';
 import { awaitWithSignal, cancel, cancelled, isAbortSignal, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { downloadBlob } from '../utils/download.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { claimDatasetReads, whileWaitingOnPerson } from '../../utils/person-wait.js';
@@ -263,6 +264,21 @@ const MADE_FIRST = new WeakMap();
  */
 export function stepsMadeFirst(error) {
   return (error instanceof Error ? MADE_FIRST.get(error) : undefined) ?? [];
+}
+
+/**
+ * The refusal `error` with `also` said after its own words, all else as it is.
+ *
+ * @param {ActionRefused} error
+ * @param {string} also - Whole sentences, the names in them marked
+ */
+function refusedSaying(error, also) {
+  const { code, type, missing, marked, withheld } = error;
+  const saying = words => `${words}${/[.!?]$/.test(words) ? '' : '.'} ${also}`;
+  const refused = new ActionRefused(saying(marked), { code, type, missing, withheld: withheld === null ? null : saying(withheld), cause: error });
+  const first = stepsMadeFirst(error);
+  if (first.length > 0) MADE_FIRST.set(refused, first);
+  return refused;
 }
 
 /** The notebook hosts an action of origin `host` comes from, by language (a step records it: `By.host`). */
@@ -407,9 +423,10 @@ function optionalText(value, label) {
 }
 
 /**
- * @param {{catalog: ReturnType<typeof import('./catalog.js').createActionCatalog>}} options
+ * @param {{catalog: ReturnType<typeof import('./catalog.js').createActionCatalog>,
+ *   download?: (blob: Blob, name: string) => void}} options - `download`: where a file goes that no host asked for
  */
-export function createActionDispatcher({ catalog }) {
+export function createActionDispatcher({ catalog, download = downloadBlob }) {
   /** type → its implementation (`provide`): {handler, requires, load, aim, plan, prepare}, all but the first null when not given. */
   const implementations = new Map();
   /** Actions whose code the page loads later (`provideLater`): `{of, arrives}` each. */
@@ -958,7 +975,13 @@ export function createActionDispatcher({ catalog }) {
       if (work.caller !== null && within === null && namer !== null) {
         // Named as the data name them, its genes are what is asked about, run and recorded.
         const named = await awaitWithSignal(namer(definition, exactParams, { signal }), signal);
-        if (named !== null) return { ...await run(type, named.params, meta, { within: work, chained }), said: named.said };
+        if (named !== null) {
+          try {
+            return { ...await run(type, named.params, meta, { within: work, chained }), said: named.said };
+          } catch (error) {
+            throw error instanceof ActionRefused && !signal.aborted ? refusedSaying(error, named.said.join(' ')) : error;
+          }
+        }
       }
       const confirm = askerFor(definition, exactParams, exactMeta, signal, work);
       const confirmLink = linkAskerFor(definition, exactParams, exactMeta, signal, work);
@@ -969,8 +992,12 @@ export function createActionDispatcher({ catalog }) {
       const ctx = {
         signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, confirmDatasetWrite, heavy, waitOnPerson: personWaitFor(work), ongoing: ongoingFor(exactMeta),
         aim: null,
-        // Takes each file it writes in place of the browser's download (`requireMeta`), or null.
-        saveFile: exactMeta.saveFile,
+        // The one way an action hands a file over: to the host that asked for it (`requireMeta`), else to the browser.
+        // Ended by then, wherever its work stood, it hands over none.
+        saveFile: (blob, name) => {
+          throwIfAborted(signal);
+          (exactMeta.saveFile ?? download)(blob, name);
+        },
       };
       if (implementation.aim !== null) {
         work.aim = implementation.aim(exactParams);
@@ -1040,8 +1067,7 @@ export function createActionDispatcher({ catalog }) {
       if (other.caller === work.caller && other.within === null && other.definition.prepares) coming.push(other.definition.title);
     }
     if (coming.length === 0) return error;
-    const { code, type, missing } = error;
-    return new ActionRefused(`${error.marked} ${coming.join(', ')} ${coming.length === 1 ? 'is' : 'are'} still under way, and may make it: collect the result first.`, { code, type, missing, cause: error });
+    return refusedSaying(error, `${coming.join(', ')} ${coming.length === 1 ? 'is' : 'are'} still under way, and may make it: collect the result first.`);
   }
 
   /**
@@ -1717,6 +1743,7 @@ export function createActionDispatcher({ catalog }) {
      *   confirmLink: (address: string) => Promise<void>,
      *   heavy: (estimate: {ms: number|null, bytes: number|null, what: string}|null) => Promise<void>,
      *   waitOnPerson: <T>(answer: Promise<T>) => Promise<T>,
+     *   saveFile: (blob: Blob, name: string) => void,
      *   loaded?: unknown, planned?: unknown, prepared?: unknown}) => unknown} handler
      *   `ctx.confirm`: for a `confirmAt: 'handler'` action, ask the person now
      *   (an agent's action only; refused: `ActionRefused` kind `declined`);

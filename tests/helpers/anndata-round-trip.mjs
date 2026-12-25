@@ -68,6 +68,7 @@ import {
   analysesApplied, chooseStep, computedApplied, geneSetFrame, historyApplied, planAnnDataCopy, unwritableName,
 } from '../../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../../assets/js/data/anndata/write/names.js';
+import { relativePath } from '../../scripts/lib/relative-path.mjs';
 import { memorySink } from './anndata-copy.mjs';
 import { dumpRows, dumpStore, elementRow } from './anndata-dump.mjs';
 import { folderHandle, scratchFolder } from './folder-handle.mjs';
@@ -110,7 +111,7 @@ export async function sourceOfPath(where) {
   const files = new Map();
   const entries = readdirSync(where, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && !entry.name.endsWith('.crswap'))
-    .map(entry => path.relative(where, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+    .map(entry => relativePath(where, path.join(entry.parentPath, entry.name)))
     .sort();
   for (const key of entries) files.set(key, await lazy(path.join(where, key), path.basename(key)));
   return { files, rootName: path.basename(where) };

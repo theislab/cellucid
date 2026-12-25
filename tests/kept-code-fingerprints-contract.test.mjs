@@ -471,8 +471,8 @@ test('each closure covers the code that decides what its kind holds, and nothing
     for (const entry of KEPT_KINDS[kind].entries) assert.ok(covered.includes(entry), `${kind}: its entry ${entry} is covered`);
     // What a kept directory is, and the checksums its bytes are checked against, are every kind's.
     assert.ok(covered.includes(format) && covered.includes(checks), `${kind}: covers the kept format and the page checksums`);
-    // Never the code that keeps the directories, nor the fingerprints themselves, nor generated names.
-    for (const outside of ['assets/js/data/anndata/transcode/space.js', KEPT_CODE_FINGERPRINTS_PATH, 'assets/workers/scripts.js']) {
+    // Never the code that keeps the directories or says how long the storage is waited for, nor the fingerprints themselves, nor generated names.
+    for (const outside of ['assets/js/data/anndata/transcode/space.js', 'assets/js/utils/storage-wait.js', KEPT_CODE_FINGERPRINTS_PATH, 'assets/workers/scripts.js']) {
       assert.ok(!covered.includes(outside), `${kind}: ${outside} is not covered`);
     }
     assert.ok(!reached.has(KEPT_CODE_FINGERPRINTS_PATH), `${kind}: no covered module imports the fingerprints`);

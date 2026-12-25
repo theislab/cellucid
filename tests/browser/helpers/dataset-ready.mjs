@@ -35,16 +35,19 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
 
 /**
  * Wait until the page has finished what it started by itself: startup
- * ended (`data-startup-phase` is `ready`), the analysis tools it loads after
- * its first view there (`whenStartupCodeLoaded`), the gene list read
+ * ended (`data-startup-phase` is `ready`), the code it loads after its
+ * first view there (`whenStartupCodeLoaded`), the gene list read
  * (`whenGenesListed`), the history of the dataset shown begun (one opened
  * after startup, from the picker or by an agent, begins it once its own
  * opening ends: `waitForDatasetReady`), and the viewer at rest: its frame loop
  * settled, which holds while the opening's frame-cost measurement is armed
  * or reads a sample (`getFrameScheduleState().settled`,
- * `rendering/full-detail-frame-cost.js`), and every presented view drawn
+ * `rendering/full-detail-frame-cost.js`), every presented view drawn
  * from its final geometry (`isPresentedGeometrySettled`: no tree still to
- * land, no draw order still to adopt), with the sidebar not sliding (the
+ * land, no draw order still to adopt), and none in the middle of a change
+ * (`app/state/managers/views-change.js` `viewsSteady`: a graph of groups or
+ * neighbor edges still read, a smoke cloud still built, which no frame and
+ * no action waits for), with the sidebar not sliding (the
  * panes take their final centers when it stops) and the State panel, while it
  * is open, showing the history the dataset opened with (it is drawn a frame
  * after the history starts and moves every row below it down: a click aimed
@@ -52,18 +55,19 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
  * the foot of the sidebar). What a spec does after it lands on a
  * page that changes nothing by itself until something asks; a wait that
  * times out names what was still under way. A pulsing highlight (the `full`
- * quality's ring) and the vector field overlay's particles keep the loop
- * drawing by themselves and change nothing else: a scene that draws for one of
- * them alone (`animationCause` 'highlight' or 'overlay-flow', nothing
- * invalidated or resized, no measurement armed) is at rest too.
+ * quality's ring), smoke that drifts, the vector field overlay's particles and
+ * a backdrop's motion keep the loop drawing by themselves and change nothing
+ * else: a scene that draws for one of them alone (`animationNeverEnds`,
+ * nothing invalidated or resized, no measurement armed) is at rest too.
  *
  * @param {import('@playwright/test').Page} page
- * @param {{timeout?: number}} [options] - The bound of the wait: by default
- *   the suite's expect timeout, which Playwright keeps out of the test's
- *   project and config, read from the run's metadata (`expectTimeoutMs`,
- *   `playwright.config.mjs`).
+ * @param {{timeout?: number, engineHeld?: boolean}} [options] - The bound of
+ *   the wait: by default the suite's expect timeout, which Playwright keeps
+ *   out of the test's project and config, read from the run's metadata
+ *   (`expectTimeoutMs`, `playwright.config.mjs`). `engineHeld`: the test
+ *   holds Compute's engine back, so the page rests without it.
  */
-export async function waitForPageAtRest(page, { timeout } = {}) {
+export async function waitForPageAtRest(page, { timeout, engineHeld = false } = {}) {
   // One question, which the page answers by itself (`page.waitForFunction`
   // looks in the page every `AT_REST_EVERY_MS`, never asking the driver
   // again): a spec that measures frames (`compute-run-measure.mjs`) waits
@@ -73,7 +77,7 @@ export async function waitForPageAtRest(page, { timeout } = {}) {
   // here would put the measurement's own time into the frames it measures.
   const wait = { id: Math.random(), timeout: timeout ?? test.info().config.metadata.expectTimeoutMs };
   try {
-    await page.waitForFunction(pageAtRest, wait.id, { polling: AT_REST_EVERY_MS, timeout: wait.timeout });
+    await page.waitForFunction(pageAtRest, { id: wait.id, engineHeld }, { polling: AT_REST_EVERY_MS, timeout: wait.timeout });
   } catch (error) {
     if (error?.name !== 'TimeoutError') throw error;
     // A wait that ran out names what was still under way.
@@ -97,10 +101,10 @@ const AT_REST_EVERY_MS = 100;
  * again when the dataset it was asked of is replaced; a gene list that
  * could not be read fails the wait at once, saying why.
  *
- * @param {number} id
+ * @param {{id: number, engineHeld: boolean}} asked
  * @returns {boolean}
  */
-function pageAtRest(id) {
+function pageAtRest({ id, engineHeld }) {
   if (window.__cellucidAtRest?.id !== id) window.__cellucidAtRest = { id, genesListed: null, said: 'not looked' };
   const wait = window.__cellucidAtRest;
   // The gene list of the dataset shown could not be read: the page will not
@@ -111,6 +115,7 @@ function pageAtRest(id) {
   const underWay = () => {
     if (document.documentElement.getAttribute('data-startup-phase') !== 'ready') return 'the page has not started';
     if (window._comparisonModule === undefined) return 'the analysis tools are loading';
+    if (!engineHeld && document.documentElement.dataset.codeArrived === undefined) return 'the compute engine is loading';
     if (wait.genesListed === null) {
       wait.genesListed = false;
       // A listing that ends otherwise (its dataset replaced, or its failure,
@@ -125,7 +130,7 @@ function pageAtRest(id) {
     if (history != null && history.active == null) return 'the history of the dataset shown has not begun';
     const viewer = window._cellucidViewer;
     const schedule = viewer.getFrameScheduleState();
-    const onlyItsOwnMotion = ['highlight', 'overlay-flow'].includes(schedule.animationCause) && !schedule.invalidated
+    const onlyItsOwnMotion = schedule.animationNeverEnds && !schedule.invalidated
       && !schedule.canvasResized && schedule.frameCostPhase === null;
     // The frames drawn since the last cause, how long ago it came and the
     // display interval the page measured tell a page that keeps changing
@@ -149,6 +154,8 @@ function pageAtRest(id) {
       })}`;
     }
     if (!viewer.isPresentedGeometrySettled()) return 'a view awaits its final geometry';
+    // What an overlay reads or computes before it is drawn is no action and draws no frame: the change says it is under way.
+    if (window._cellucidViewsSteady() !== null) return 'what the views show is still being changed';
     // The sidebar's slide counts as shown: the area beside it, and so each
     // pane's center, is published once it has stopped
     // (`sidebar-controls.js`). Until then a view is drawn, and picked, around
@@ -180,14 +187,15 @@ function pageAtRest(id) {
  * dispatcher's own promise). A spec that goes on through the page's
  * internals (a domain restored directly, a pick, a selection gesture) waits
  * for it first: through the interface the dispatcher keeps the order itself.
+ * The page is asked for its own dispatcher (`window._cellucidActions`): on a
+ * page as deployed, which runs its bundle, the module imported by its path is
+ * a second one that nothing was asked of. A page that has not started has
+ * none, and nothing was asked of it.
  *
  * @param {import('@playwright/test').Page} page
  */
 export async function whenActionsDone(page) {
-  await page.evaluate(async () => {
-    const { getActions } = await import('/assets/js/app/actions/index.js');
-    await getActions().idle();
-  });
+  await page.evaluate(() => window._cellucidActions?.idle());
 }
 
 /**
@@ -207,8 +215,7 @@ export async function whenActionsDone(page) {
  */
 export async function whenRecorded(page) {
   await page.evaluate(async () => {
-    const { getActions } = await import('/assets/js/app/actions/index.js');
-    await getActions().idle();
+    await window._cellucidActions?.idle();
     await window._cellucidHistories?.current()?.idle();
   });
 }
@@ -274,14 +281,14 @@ export async function whenActionsShown(page) {
 
 /**
  * Wait until the code the page imports by itself once its first view stands
- * is in: the analysis tools (`main.js`, `loadAnalysis`), hundreds of files
- * that keep arriving long after it on a loaded machine. The page publishes
- * `window._comparisonModule` in the continuation of that import, once every
- * file of its graph has loaded and run; nothing else is imported without
- * being asked for (a panel opened, a figure exported, a worker started).
- * No time of its own bounds the wait: the files arrive as fast as the
+ * is in: the analysis tools and Compute's engine (`main.js`, `comeBehind`),
+ * hundreds of files that keep arriving long after it on a loaded machine.
+ * The page publishes `window._comparisonModule` in the continuation of the
+ * first import and `data-code-arrived` once every file of both has loaded
+ * and run; nothing else is imported without being asked for (a panel
+ * opened, a figure exported, a worker started). No time of its own bounds the wait: the files arrive as fast as the
  * machine serves them, and the test's timeout is the fence.
  */
 export async function whenStartupCodeLoaded(page) {
-  await page.waitForFunction(() => window._comparisonModule !== undefined, null, { timeout: 0 });
+  await page.waitForFunction(() => window._comparisonModule !== undefined && document.documentElement.dataset.codeArrived === 'true', null, { timeout: 0 });
 }

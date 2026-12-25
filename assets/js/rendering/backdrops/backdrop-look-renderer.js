@@ -39,7 +39,10 @@
 import { glStateOf } from '../gl-state-shadow.js';
 import { gpuPointSizeMax, pointSpriteCap } from '../point-sprite.js';
 import { BACKDROP_LOOK_PROGRAMS } from './backdrop-look-shaders.js';
+import { SKY_CELLS, SKY_PLACES, skyAreaOf, skyCellsRead } from './sky-cells.js';
+import { awaitWithSignal, onAbort } from '../../utils/abort.js';
 import { InternalError } from '../../utils/errors.js';
+import { inNextFrame, pageDrawsFrames } from '../../utils/next-frame.js';
 import { onReducedMotionChange } from '../../utils/reduced-motion.js';
 import {
   deleteFence,
@@ -85,7 +88,8 @@ const WAIT = Symbol('wait');
  * Each cube face and the tile are baked in scissored bands of at most this
  * many texels, so no band hands the GPU more than a slice of work: a 1024²
  * face is eight bands. Once a level has measured the GPU, bands shrink so
- * that each costs about `BAKE_BAND_GPU_BUDGET_MS` of GPU time.
+ * that each costs about `BAKE_BAND_GPU_BUDGET_MS` of GPU time; before that, a
+ * band has the texels of a face of the first level (`BAKE_FIRST_SIZE`).
  */
 const BAKE_BAND_TEXELS = 131072;
 
@@ -104,12 +108,19 @@ const BAKE_BAND_TEXELS = 131072;
  * bands are not held behind one. Hardware reaches 1024² in a few hundred
  * milliseconds; a software rasterizer stops at the level it can refine
  * without stalling the scene, and a very slow one shows the first level.
+ *
+ * A still's sky is no choice of the GPU's speed, or two figures of one view
+ * would differ by what else the machine did: it is `CUBE_SIZE`, of the cells
+ * the still looks up (`bakeStill`).
  */
 const CUBE_SIZE = 1024;
 const BAKE_FIRST_SIZE = 128;
 const BAKE_BAND_GPU_BUDGET_MS = 16;
+const BAKE_MEASURING_BANDS = 3;
 const BAKE_REFINE_BUDGET_MS = 2000;
 const TILE_SIZE = 512;
+/** The side of the target a still tells its lookups through, part by part (`readPlacesSeen`), in pixels. */
+const SEEN_SIZE = 512;
 const MOTE_COUNT = 3200;
 /** The widest a mote near the camera is drawn (soft bokeh), in CSS pixels. */
 const MOTE_SPRITE_MAX_CSS_PX = 64;
@@ -121,10 +132,10 @@ const MOTE_SPRITE_MAX_CSS_PX = 64;
  * go with it.
  */
 const FAMILY_PROGRAMS = Object.freeze({
-  nebula: { bake: 'bake:nebula', draw: 'draw:nebula', cube: 'byte', tile: true },
+  nebula: { bake: 'bake:nebula', draw: 'draw:nebula', seen: 'seen:nebula', cube: 'byte', tile: true },
   atelier: { bake: null, draw: 'draw:atelier', cube: null, tile: false, shadow: true },
-  abyss: { bake: 'bake:abyss', draw: 'draw:abyss', cube: 'byte', tile: true, motes: true },
-  aurora: { bake: 'bake:aurora', draw: 'draw:aurora', cube: 'byte', tile: true },
+  abyss: { bake: 'bake:abyss', draw: 'draw:abyss', seen: 'seen:abyss', cube: 'byte', tile: true, motes: true },
+  aurora: { bake: 'bake:aurora', draw: 'draw:aurora', seen: 'seen:aurora', cube: 'byte', tile: true },
 });
 
 function halfFromFloat(value) {
@@ -265,8 +276,10 @@ function visibilitySignature(visibility) {
  * @param {(error: unknown) => void} [options.onBakeFailed] - told why the look
  *   cannot be drawn where nobody waits for it (`whenReady`): the panes keep
  *   its plain surface
+ * @param {boolean} [options.stills] - it draws stills (figure export): each
+ *   asks for the sky it needs (`bakeStill`) and none is baked beside that
  */
-export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefersReducedMotion, readViewSource, onBakeFailed = () => {} }) {
+export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefersReducedMotion, readViewSource, onBakeFailed = () => {}, stills = false }) {
   const now = () => performance.now();
   const parallelCompile = enableParallelCompile(gl);
   const gpuPointMax = gpuPointSizeMax(gl);
@@ -297,30 +310,35 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   // -------------------------------------------------------------------------
   const jobs = [];
   const jobHistory = [];
-  let sliceHandle = null;
-  let sliceKind = null;
+  /** Stops the slice that is to come, or null while none is. @type {(() => void)|null} */
+  let stopSlice = null;
   const sliceStats = { slices: 0, maxSliceMs: 0, totalMs: 0 };
 
+  function sliceAfter(ms) {
+    const timer = setTimeout(runSlice, ms);
+    stopSlice = () => clearTimeout(timer);
+  }
+
   function scheduleSlice() {
-    if (sliceHandle !== null || disposed) return;
-    if (typeof requestIdleCallback === 'function') {
-      sliceKind = 'idle';
-      sliceHandle = requestIdleCallback(runSlice, { timeout: 120 });
+    if (stopSlice !== null || disposed) return;
+    if (!pageDrawsFrames()) {
+      // No frame to leave room for, and a browser gives such a page few idle moments and slow timers.
+      stopSlice = inNextFrame(runSlice);
+    } else if (typeof requestIdleCallback === 'function') {
+      const idle = requestIdleCallback(runSlice, { timeout: 120 });
+      stopSlice = () => cancelIdleCallback(idle);
     } else {
-      sliceKind = 'timeout';
-      sliceHandle = setTimeout(runSlice, 4);
+      sliceAfter(4);
     }
   }
 
   function cancelSlice() {
-    if (sliceHandle === null) return;
-    if (sliceKind === 'idle') cancelIdleCallback(sliceHandle);
-    else clearTimeout(sliceHandle);
-    sliceHandle = null;
+    stopSlice?.();
+    stopSlice = null;
   }
 
   function runSlice() {
-    sliceHandle = null;
+    stopSlice = null;
     if (disposed || jobs.length === 0) return;
     const start = now();
     let waiting = false;
@@ -367,10 +385,9 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     sliceStats.totalMs += spent;
     sliceStats.maxSliceMs = Math.max(sliceStats.maxSliceMs, spent);
     if (jobs.length > 0) {
-      if (waiting) {
+      if (waiting && pageDrawsFrames()) {
         // Let the GPU work: look again shortly, without spinning.
-        sliceKind = 'timeout';
-        sliceHandle = setTimeout(runSlice, 1);
+        sliceAfter(1);
       } else {
         scheduleSlice();
       }
@@ -569,6 +586,10 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         framebuffer: null,
         // The motes' vertex buffer, for a family that draws them (`createMotes`).
         motes: null,
+        // Of a still's sky: the cells baked, by `sky-cells.js`, the stills that lack none (`stillKey`), and what the lookups are told through.
+        cells: null,
+        whole: null,
+        seen: null,
         stats: null,
       };
       families.set(family, state);
@@ -604,39 +625,50 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   }
 
   /**
-   * Bake one target (a cube face `face` 0..5 of `texture`, or the tile when
-   * `face` is -1) of `size` texels a side, `rowsPerBand` rows at a time, each
-   * band waited for before the next is issued. Adds to `level` what the GPU
-   * did. False when the job was cancelled part way.
+   * Bake areas of one texture (cube faces 0..5, or the tile where `face` is
+   * -1) of `size` texels a side, in bands of at most `texelsPerBand()`, each
+   * waited for before the next is issued. A band is of whole rows of an area,
+   * and of several areas where they are small. Adds to `level` what the GPU
+   * did, and tells `onBand` how many of the areas are whole. False when the
+   * job was cancelled part way.
    */
-  function* bakeTarget(state, bake, face, texture, size, rowsPerBand, job, level) {
-    for (let row = 0; row < size; row += rowsPerBand) {
+  function* bakeAreas(state, bake, texture, size, areas, texelsPerBand, job, level, onBand = (_whole) => {}) {
+    let area = 0;
+    let row = 0;
+    while (area < areas.length) {
       if (job.cancelled) return false;
-      const rows = Math.min(rowsPerBand, size - row);
+      const most = texelsPerBand();
       const issuedAt = now();
       const saved = saveState();
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, state.framebuffer);
-      if (face >= 0) {
-        gl.framebufferTexture2D(
-          gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
-          gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, texture, 0
-        );
-      } else {
-        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-      }
       gl.viewport(0, 0, size, size);
       gl.disable(gl.BLEND);
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.CULL_FACE);
       gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(0, row, size, rows);
       gl.useProgram(bake.program);
-      gl.uniform1i(bake.uniforms.get('u_face'), face);
       gl.uniform1f(bake.uniforms.get('u_size'), size);
       gl.bindVertexArray(triangleVao);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      let texels = 0;
+      while (area < areas.length) {
+        const { face, x, y, width, height } = areas[area];
+        const room = Math.floor((most - texels) / width);
+        if (room < 1 && texels > 0) break;
+        const rows = Math.max(1, Math.min(height - row, room));
+        const target = face >= 0 ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + face : gl.TEXTURE_2D;
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, texture, 0);
+        gl.scissor(x, y + row, width, rows);
+        gl.uniform1i(bake.uniforms.get('u_face'), face);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        texels += width * rows;
+        row += rows;
+        if (row === height) {
+          area += 1;
+          row = 0;
+        }
+      }
       gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-      if (face < 0 && row + rows >= size) {
+      if (texture === state.tile && area === areas.length) {
         gl.activeTexture(gl.TEXTURE0 + UNIT_TILE);
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.generateMipmap(gl.TEXTURE_2D);
@@ -647,11 +679,28 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       const gpuMs = yield* awaitFence(fence, issuedAt, job);
       level.gpuMs += gpuMs;
       level.maxBandMs = Math.max(level.maxBandMs, gpuMs);
-      bandRatesOf.get(level).push(gpuMs / (size * rows));
-      level.texels += size * rows;
+      bandRatesOf.get(level).push(gpuMs / texels);
+      level.texels += texels;
       level.bands += 1;
+      onBand(area);
     }
     return true;
+  }
+
+  /**
+   * A face of the sky, or the tile (`face` -1), whole, in columns: a software
+   * rasterizer shares a draw out among its threads by rows, so a band of few
+   * rows, as one across the whole of a face is, is the work of one.
+   */
+  const wholeOf = (face, size) => Array.from({ length: size / BAKE_FIRST_SIZE }, (_, column) => (
+    { face, x: column * BAKE_FIRST_SIZE, y: 0, width: BAKE_FIRST_SIZE, height: size }
+  ));
+
+  /** What the GPU does for one sky or tile of `size` texels a side. */
+  function newLevel(size) {
+    const level = { size, bands: 0, gpuMs: 0, maxBandMs: 0, issueMs: 0, texels: 0, wallMs: 0 };
+    bandRatesOf.set(level, []);
+    return level;
   }
 
   /**
@@ -663,19 +712,23 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
    * rate is kept beside the level's record (`bandRatesOf`), not in it.
    */
   const bandRatesOf = new WeakMap();
-  function texelRateOf(level) {
-    const rates = bandRatesOf.get(level).slice().sort((a, b) => a - b);
+  function texelRateOf(level, bands = Infinity) {
+    const rates = bandRatesOf.get(level).slice(0, bands).sort((a, b) => a - b);
     const middle = rates.length >> 1;
     return rates.length % 2 === 1 ? rates[middle] : (rates[middle - 1] + rates[middle]) / 2;
   }
 
-  /** Rows per band so a band costs about the GPU budget at `rate` ms/texel. */
-  function rowsPerBandFor(size, rate) {
-    const texelsPerBand = rate === null
-      ? BAKE_BAND_TEXELS
-      : Math.min(BAKE_BAND_TEXELS, BAKE_BAND_GPU_BUDGET_MS / rate);
-    return Math.max(1, Math.min(size, Math.floor(texelsPerBand / size)));
+  /** Texels per band so a band costs about the GPU budget at `rate` ms/texel. */
+  function texelsPerBandAt(rate) {
+    return rate === null ? BAKE_FIRST_SIZE ** 2 : Math.min(BAKE_BAND_TEXELS, BAKE_BAND_GPU_BUDGET_MS / rate);
   }
+
+  /**
+   * The same for a level nothing was measured before, by its first bands
+   * alone. Small ones say less of the GPU's speed and more of how long a page
+   * takes to look at a fence: measured by them, bands would shrink and shrink.
+   */
+  const texelsPerBandIn = level => texelsPerBandAt(level.bands < BAKE_MEASURING_BANDS ? null : texelRateOf(level, BAKE_MEASURING_BANDS));
 
   function createCube(size) {
     const cube = createTexture(gl.TEXTURE_CUBE_MAP, UNIT_SKY);
@@ -685,6 +738,106 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return cube;
+  }
+
+  /** The periodic tile, whole, in bands at `rate`, or at its own where nothing has measured one. False when cancelled. */
+  function* bakeTile(state, bake, rate, job) {
+    const saved = saveState();
+    state.tile = createTexture(gl.TEXTURE_2D, UNIT_TILE);
+    gl.texStorage2D(gl.TEXTURE_2D, Math.log2(TILE_SIZE) + 1, gl.RGBA8, TILE_SIZE, TILE_SIZE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    restoreState(saved);
+    yield;
+    job.stage = 'bands';
+    const level = newLevel(TILE_SIZE);
+    const start = now();
+    const perBand = () => (rate === null ? texelsPerBandIn(level) : texelsPerBandAt(rate));
+    const done = yield* bakeAreas(state, bake, state.tile, TILE_SIZE, wholeOf(-1, TILE_SIZE), perBand, job, level);
+    level.wallMs = now() - start;
+    state.stats.tile = level;
+    return done;
+  }
+
+  /**
+   * Where on the sky the pixels of a still look, asked of its own draw shader
+   * (`SKY_SEEN`, `backdrop-look-shaders.js`): 1 for each place of
+   * `sky-cells.js`, over the still's every pixel and every lookup it makes.
+   * The still is told part by part, each read back before the next.
+   *
+   * The pixels say themselves when none of them looks once more. Were that
+   * all, a graphics card that answers wrongly would be asked for ever, so no
+   * pixel is asked for more lookups than the sky has cells.
+   */
+  function* readPlacesSeen(state, record, look, p, { width, height }) {
+    const places = new Uint8Array(6 * SKY_PLACES * SKY_PLACES);
+    const pixels = new Uint32Array(SEEN_SIZE * SEEN_SIZE);
+    const { frozen } = p;
+    for (let lookup = 0, looked = true; looked; lookup++) {
+      if (lookup === state.cells.length) throw new InternalError('backdrop-look-lookups', `The ${state.family} background looks at its sky without an end.`);
+      looked = false;
+      for (let y = 0; y < height; y += SEEN_SIZE) {
+        for (let x = 0; x < width; x += SEEN_SIZE) {
+          const columns = Math.min(SEEN_SIZE, width - x);
+          const rows = Math.min(SEEN_SIZE, height - y);
+          const saved = saveState();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffer);
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, state.seen);
+          gl.viewport(-x, -y, width, height);
+          gl.disable(gl.BLEND);
+          gl.disable(gl.DEPTH_TEST);
+          gl.disable(gl.CULL_FACE);
+          gl.disable(gl.SCISSOR_TEST);
+          useLookProgram(record, look, p, { tints: frozen.tints, opacity: 1, clock: frozen.time, ambient: frozen.ambient });
+          gl.uniform1i(record.uniforms.get('u_lookup'), lookup);
+          gl.bindVertexArray(triangleVao);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          // A read the context refuses, as a lost one does, writes nothing: it shows no lookup, not those of the read before.
+          pixels.fill(0);
+          gl.readPixels(0, 0, columns, rows, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(pixels.buffer));
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, null);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+          restoreState(saved);
+          // Neighbors mostly look at one place.
+          let last = 0;
+          for (let at = 0; at < columns * rows; at++) {
+            if (pixels[at] === last) continue;
+            last = pixels[at];
+            if (last === 0) continue;
+            places[last & 0xffffff] = 1;
+            looked = true;
+          }
+          yield;
+        }
+      }
+    }
+    return places;
+  }
+
+  /**
+   * What says where a still looks at the sky: its look, its size and its pane.
+   * The look's frozen state, its ambient clock, tints and shadow, moves no
+   * lookup (`skyAt`, `backdrop-look-shaders.js`).
+   */
+  const stillKey = (p, { width, height }) => JSON.stringify(
+    [p.frozen.id, width, height, p], (name, value) => (value === p.frozen ? undefined : value)
+  );
+
+  /** Bake the cells of the sky a still looks up that no still before it has (`bakeStill`). False when cancelled. */
+  function* bakeSkySeen(state, p, size, job) {
+    const spec = FAMILY_PROGRAMS[state.family];
+    job.stage = 'seen';
+    const places = yield* readPlacesSeen(state, programs.get(spec.seen), BACKDROP_LOOKS[p.frozen.id], p, size);
+    const missing = [...skyCellsRead(places).entries()].filter(([cell, read]) => read === 1 && state.cells[cell] === 0).map(([cell]) => cell);
+    const areas = missing.map(cell => skyAreaOf(cell, CUBE_SIZE));
+    job.stage = 'bands';
+    const level = newLevel(CUBE_SIZE);
+    let kept = 0;
+    return yield* bakeAreas(state, programs.get(spec.bake), state.cube, CUBE_SIZE, areas, () => texelsPerBandIn(level), job, level, (whole) => {
+      for (; kept < whole; kept++) state.cells[missing[kept]] = 1;
+    });
   }
 
   function* bakeFamily(family, job) {
@@ -706,6 +859,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     state.stats = stats;
     const keys = [spec.draw];
     if (spec.bake) keys.push(spec.bake);
+    if (spec.seen && stills) keys.push(spec.seen);
     if (spec.motes) keys.push('draw:motes');
     job.stage = 'compile';
     const records = yield* awaitPrograms(keys);
@@ -719,14 +873,27 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       state.motes ??= createMotes();
       stats.motesBytes = state.motes.bytes;
     }
-    if (spec.bake) {
+    const tileBytes = Math.round(TILE_SIZE * TILE_SIZE * 4 * 4 / 3);
+    if (spec.bake && stills) {
+      // Of the sky only its room: each still bakes the cells it looks up.
+      state.framebuffer ??= gl.createFramebuffer();
+      const saved = saveState();
+      state.cube = createCube(CUBE_SIZE);
+      state.seen = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, state.seen);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, SEEN_SIZE, SEEN_SIZE);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      restoreState(saved);
+      state.cells = new Uint8Array(6 * SKY_CELLS * SKY_CELLS);
+      state.whole = new Set();
+      state.cubeSize = CUBE_SIZE;
+      stats.cubeSize = CUBE_SIZE;
+      stats.bytes = CUBE_SIZE * CUBE_SIZE * 6 * 4 + SEEN_SIZE * SEEN_SIZE * 4 + tileBytes;
+      textureBytes += stats.bytes;
+      const done = yield* bakeTile(state, programs.get(spec.bake), null, job);
+      if (!done) return;
+    } else if (spec.bake) {
       const bake = programs.get(spec.bake);
-      const tileBytes = Math.round(TILE_SIZE * TILE_SIZE * 4 * 4 / 3);
-      const newLevel = (size) => {
-        const level = { size, bands: 0, gpuMs: 0, maxBandMs: 0, issueMs: 0, texels: 0, wallMs: 0 };
-        bandRatesOf.set(level, []);
-        return level;
-      };
       let rate = null;
       state.framebuffer ??= gl.createFramebuffer();
 
@@ -742,7 +909,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       let level = newLevel(size);
       const levelStart = now();
       for (let face = 0; face < 6; face++) {
-        const done = yield* bakeTarget(state, bake, face, candidate, size, rowsPerBandFor(size, rate), job, level);
+        const done = yield* bakeAreas(state, bake, candidate, size, wholeOf(face, size), () => texelsPerBandAt(rate), job, level);
         if (!done) return;
       }
       level.wallMs = now() - levelStart;
@@ -757,21 +924,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       textureBytes += stats.bytes;
 
       // The tile, banded by what the sky just measured.
-      const savedTile = saveState();
-      state.tile = createTexture(gl.TEXTURE_2D, UNIT_TILE);
-      gl.texStorage2D(gl.TEXTURE_2D, Math.log2(TILE_SIZE) + 1, gl.RGBA8, TILE_SIZE, TILE_SIZE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-      restoreState(savedTile);
-      yield;
-      const tileLevel = newLevel(TILE_SIZE);
-      const tileStart = now();
-      const tileDone = yield* bakeTarget(state, bake, -1, state.tile, TILE_SIZE, rowsPerBandFor(TILE_SIZE, rate), job, tileLevel);
+      const tileDone = yield* bakeTile(state, bake, rate, job);
       if (!tileDone) return;
-      tileLevel.wallMs = now() - tileStart;
-      stats.tile = tileLevel;
 
       // The look can show: the fade starts, the viewer draws one frame.
       stats.readyMs = now() - job.startedAt;
@@ -795,7 +949,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         const start = now();
         let complete = true;
         for (let face = 0; face < 6 && complete; face++) {
-          complete = yield* bakeTarget(state, bake, face, candidate, next, rowsPerBandFor(next, rate), job, level);
+          complete = yield* bakeAreas(state, bake, candidate, next, wholeOf(face, next), () => texelsPerBandAt(rate), job, level);
         }
         if (!complete) return;
         level.wallMs = now() - start;
@@ -817,6 +971,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       stats.wallMs = now() - job.startedAt;
       stats.cpuMs = job.cpuMs;
       state.job = null;
+      notifyReady();
       return;
     }
     stats.wallMs = now() - job.startedAt;
@@ -852,6 +1007,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     if (state.ready) {
       state.job = null;
       releaseCandidate(state);
+      notifyReady();
       return;
     }
     releaseFamily(state);
@@ -875,9 +1031,13 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     releaseCandidate(state);
     if (state.tile) deleteTextureTracked(gl, state.tile);
     if (state.framebuffer) gl.deleteFramebuffer(state.framebuffer);
+    if (state.seen) gl.deleteRenderbuffer(state.seen);
     releaseMotes(state);
     state.cube = null;
     state.cubeSize = 0;
+    state.cells = null;
+    state.whole = null;
+    state.seen = null;
     state.tile = null;
     state.framebuffer = null;
     state.ready = false;
@@ -1180,7 +1340,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
 
   /**
    * Bring a pane's derived bakes up to date with its data. Called from
-   * draw(); only compares keys and, on a change, queues idle work.
+   * draw(), and from `follow` where no frame is waited for; only compares
+   * keys and, on a change, queues idle work.
    */
   function syncPane(viewId, look, geometry, planar) {
     const pane = paneState(viewId);
@@ -1339,6 +1500,30 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     return motionOwed && ambientTimer !== null ? 'backdrop-motion' : null;
   }
 
+  /** Whether a job goes on: one that ended, failed or was cancelled is in the queue no more. */
+  const isMaking = job => job !== null && jobs.includes(job);
+
+  /** Whether the look on screen is still baked for the first time: nothing of it shows. A sky baked again finer is there already. */
+  function isBaking() {
+    const family = activeId === null ? undefined : families.get(BACKDROP_LOOKS[activeId].program);
+    return family !== undefined && !family.ready && isMaking(family.job);
+  }
+
+  /**
+   * Begin to make what the look makes of a view's cells (its tints, the
+   * shadow they cast), if they are others than it is made of: what the
+   * view's next frame would begin.
+   */
+  function follow(viewId, geometry, planarity) {
+    if (!disposed && activeId !== null) syncPane(viewId, BACKDROP_LOOKS[activeId], geometry, planarity === 1);
+  }
+
+  /** Whether what the look makes of a view's own cells is being made, of the cells it was last told of (`draw`, `follow`). */
+  function isBakingFor(viewId) {
+    const pane = panes.get(viewId);
+    return activeId !== null && pane !== undefined && (isMaking(pane.tintJob) || isMaking(pane.shadowJob));
+  }
+
   function setUniform3(program, name, value) {
     const location = program.uniforms.get(name);
     if (location !== undefined) gl.uniform3f(location, value[0], value[1], value[2]);
@@ -1386,7 +1571,31 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     return { texture: frozenShadowTexture, window: shadow.window, ready: true };
   }
 
-  const _tintScratch = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  /** The draw shader of a look, in use, with everything a pane's picture is drawn from but its textures. */
+  function useLookProgram(program, look, p, { tints, opacity: drawOpacity, clock, ambient }) {
+    const g = p.geometry;
+    const [red, green, blue] = look.surface;
+    gl.useProgram(program.program);
+    gl.uniformMatrix4fv(program.uniforms.get('u_invMvp'), false, p.invMvp);
+    setUniform3(program, 'u_eye', p.eye);
+    setUniform1(program, 'u_pixelRatio', p.pixelRatio);
+    const viewportLocation = program.uniforms.get('u_viewport');
+    if (viewportLocation !== undefined) gl.uniform2f(viewportLocation, p.viewportWidth, p.viewportHeight);
+    setUniform1(program, 'u_glowCenterX', p.glowCenterX);
+    setUniform1(program, 'u_opacity', drawOpacity);
+    setUniform4(program, 'u_ndcTransform', p.ndcTransform ?? IDENTITY_NDC);
+    setUniform3(program, 'u_surface', [red / 255, green / 255, blue / 255]);
+    setUniform1(program, 'u_planar', p.planar);
+    setUniform3(program, 'u_stageCenter', [g.stageX, g.centerY, g.stageZ]);
+    setUniform3(program, 'u_stageExtent', [g.extentX, g.extentY, g.extentZ]);
+    setUniform1(program, 'u_floorY', g.floorY);
+    setUniform1(program, 'u_time', clock);
+    setUniform1(program, 'u_ambient', ambient);
+    setUniform1(program, 'u_dark', look.tone === 'dark' ? 1 : 0);
+    setUniform3(program, 'u_tint0', tints[0]);
+    setUniform3(program, 'u_tint1', tints[1]);
+    setUniform3(program, 'u_tint2', tints[2]);
+  }
 
   /**
    * Draw the active look into the bound target for one pane.
@@ -1427,12 +1636,6 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     const tints = frozen !== null
       ? frozen.tints
       : (currentTints(pane, look) ?? lookTintsLinear(look));
-    for (let i = 0; i < 3; i++) {
-      _tintScratch[i][0] = tints[i][0];
-      _tintScratch[i][1] = tints[i][1];
-      _tintScratch[i][2] = tints[i][2];
-    }
-
     // Read every frame a look is drawn: from the shadow, never the context.
     const blend = glState.isEnabled(gl.BLEND);
     const depth = glState.isEnabled(gl.DEPTH_TEST);
@@ -1441,27 +1644,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
-    gl.useProgram(program.program);
-    gl.uniformMatrix4fv(program.uniforms.get('u_invMvp'), false, p.invMvp);
-    gl.uniform3f(program.uniforms.get('u_eye'), p.eye[0], p.eye[1], p.eye[2]);
-    setUniform1(program, 'u_pixelRatio', p.pixelRatio);
-    const viewportLocation = program.uniforms.get('u_viewport');
-    if (viewportLocation !== undefined) gl.uniform2f(viewportLocation, p.viewportWidth, p.viewportHeight);
-    setUniform1(program, 'u_glowCenterX', p.glowCenterX);
-    setUniform1(program, 'u_opacity', drawOpacity);
-    setUniform4(program, 'u_ndcTransform', ndc);
-    const surface = look.surface;
-    setUniform3(program, 'u_surface', [surface[0] / 255, surface[1] / 255, surface[2] / 255]);
-    setUniform1(program, 'u_planar', p.planar);
-    setUniform3(program, 'u_stageCenter', [g.stageX, g.centerY, g.stageZ]);
-    setUniform3(program, 'u_stageExtent', [g.extentX, g.extentY, g.extentZ]);
-    setUniform1(program, 'u_floorY', g.floorY);
-    setUniform1(program, 'u_time', clock);
-    setUniform1(program, 'u_ambient', frozen === null ? (ambientTimer !== null ? 1 : 0) : frozen.ambient);
-    setUniform1(program, 'u_dark', look.tone === 'dark' ? 1 : 0);
-    setUniform3(program, 'u_tint0', _tintScratch[0]);
-    setUniform3(program, 'u_tint1', _tintScratch[1]);
-    setUniform3(program, 'u_tint2', _tintScratch[2]);
+    const ambient = frozen === null ? (ambientTimer !== null ? 1 : 0) : frozen.ambient;
+    useLookProgram(program, look, p, { tints, opacity: drawOpacity, clock, ambient });
     if (family.cube) {
       gl.activeTexture(gl.TEXTURE0 + UNIT_SKY);
       gl.bindTexture(gl.TEXTURE_CUBE_MAP, family.cube);
@@ -1513,8 +1697,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         setUniform1(motes, 'u_dark', look.tone === 'dark' ? 1 : 0);
         setUniform1(motes, 'u_opacity', drawOpacity);
         setUniform1(motes, 'u_maxPointSize', moteCap(p.pixelRatio));
-        setUniform3(motes, 'u_tint0', _tintScratch[0]);
-        setUniform3(motes, 'u_tint1', _tintScratch[1]);
+        setUniform3(motes, 'u_tint0', tints[0]);
+        setUniform3(motes, 'u_tint1', tints[1]);
         gl.bindVertexArray(family.motes.vao);
         gl.drawArrays(gl.POINTS, 0, MOTE_COUNT);
       }
@@ -1585,6 +1769,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       if (state.candidateCube) deleteTextureTracked(gl, state.candidateCube);
       if (state.tile) deleteTextureTracked(gl, state.tile);
       if (state.framebuffer) gl.deleteFramebuffer(state.framebuffer);
+      if (state.seen) gl.deleteRenderbuffer(state.seen);
       releaseMotes(state);
     }
     for (const pane of panes.values()) {
@@ -1664,11 +1849,52 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   const exportStateCache = new Map();
 
   /**
-   * Resolves once the active look's bake has landed, and rejects with what
-   * stopped it (figure export). A look whose bake failed before is baked again.
+   * Resolves once the active look can show, a sky at its first level, and
+   * rejects with what stopped it. A look whose bake failed before is baked
+   * again.
    */
   function whenReady() {
-    const check = () => isLookReady();
+    return onceLook(isLookReady);
+  }
+
+  /**
+   * With `stills`: resolves once everything the active look draws in one
+   * still is baked, its sky at the finest size where the still looks it up,
+   * and rejects as `whenReady` does. What stills looked up before is not
+   * baked again, and a still of the size and view of one before it is not
+   * asked where it looks. `signal` ends the bake; what it had made stays.
+   *
+   * @param {Parameters<typeof draw>[0]} p - as `draw` is given it, with `frozen`
+   * @param {{width: number, height: number, signal?: AbortSignal|null}} still - the target's pixels
+   */
+  async function bakeStill(p, { width, height, signal = null }) {
+    await awaitWithSignal(whenReady(), signal);
+    const state = families.get(BACKDROP_LOOKS[p.frozen.id].program);
+    if (state.cells === null) return;
+    const still = stillKey(p, { width, height });
+    if (state.whole.has(still)) return;
+    let job = null;
+    const baked = new Promise((resolve, reject) => {
+      job = enqueue(`still ${state.family}`, function* (own) {
+        try {
+          if (yield* bakeSkySeen(state, p, { width, height }, own)) state.whole.add(still);
+        } catch (error) {
+          releaseFamily(state);
+          reject(error);
+          throw error;
+        }
+        resolve(undefined);
+      });
+    });
+    const stopWaiting = onAbort(signal, () => cancelJob(job));
+    try {
+      await awaitWithSignal(baked, signal);
+    } finally {
+      stopWaiting();
+    }
+  }
+
+  function onceLook(check) {
     if (check()) return Promise.resolve();
     if (activeId !== null) ensureFamily(BACKDROP_LOOKS[activeId].program);
     return new Promise((resolve, reject) => readyWaiters.add({ check, resolve, reject }));
@@ -1691,7 +1917,11 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     advance,
     getExportState,
     whenReady,
+    bakeStill,
     frameCause,
+    isBaking,
+    isBakingFor,
+    follow,
     motionCause,
     draw,
     forgetView,

@@ -194,10 +194,10 @@ export function folderOffer(source, handle, { here, view = globalThis }) {
 /**
  * Where the copy's bytes go: a new file the person names, or a spool then a download.
  *
- * @returns {Promise<{name: string, sink: {write: (part: Blob) => Promise<void>}, finish: () => Promise<void>,
+ * @returns {Promise<{name: string, sink: {write: (part: Blob) => Promise<void>}, finish: (signal: AbortSignal) => Promise<void>,
  *   discard: () => Promise<void>, to: 'file'|'download'}>}
  */
-async function openDestination({ name, useDialog, own, createSpool, download, waitOnPerson }) {
+async function openDestination({ name, useDialog, own, createSpool, saveFile, waitOnPerson }) {
   const view = globalThis;
   if (useDialog && typeof view.showSaveFilePicker === 'function') {
     let handle = null;
@@ -231,7 +231,11 @@ async function openDestination({ name, useDialog, own, createSpool, download, wa
     name,
     to: 'download',
     sink: spool,
-    finish: async () => download(await spool.finish(), name),
+    finish: async signal => {
+      const file = await spool.finish();
+      throwIfAborted(signal);
+      saveFile(file, name);
+    },
     discard: () => spool.discard(),
   };
 }
@@ -299,7 +303,6 @@ function inPlaceSentence(folder, summary) {
  *   datasetFacts: () => {name?: string|null, id?: string|null},
  *   sourceHandle?: () => Promise<FileSystemHandle|null>,
  *   createSpool: typeof import('../exports/cell-exports.js').createSpool,
- *   download: (blob: Blob, filename: string) => void,
  *   notifications: import('../../utils/notices.js').NoticeCards,
  *   version?: () => string|null,
  *   computed?: {statusOf: (id: string) => {made: boolean}|null,
@@ -320,7 +323,7 @@ function inPlaceSentence(folder, summary) {
  *   `openedHere`: whether the open dataset was opened from this computer (not by a link or from a server)
  */
 export function provideAnnDataCopyAction({
-  dispatcher, histories, serializer, state, adapter, datasetFacts, sourceHandle = async () => null, createSpool, download,
+  dispatcher, histories, serializer, state, adapter, datasetFacts, sourceHandle = async () => null, createSpool,
   notifications, version = () => pageVersion(), computed = null, ask = null, keepFolder = keepWrittenFolder,
   openedHere = () => false,
 }) {
@@ -519,7 +522,7 @@ export function provideAnnDataCopyAction({
     const name = params.file === undefined ? copyFileName(datasetFacts()?.name ?? null) : copyFileNamed(params.file);
     const userActivated = globalThis.navigator?.userActivation?.isActive ?? true;
     const destination = await openDestination({
-      name, useDialog: meta.origin === 'user' && userActivated, own, createSpool, download: saveFile ?? download, waitOnPerson,
+      name, useDialog: meta.origin === 'user' && userActivated, own, createSpool, saveFile, waitOnPerson,
     });
     const job = newJob();
     running = job;
@@ -533,9 +536,10 @@ export function provideAnnDataCopyAction({
         // What the plan does not write of the computed elements the reader presents (their values are not here).
         without: made.computed.left,
       });
-      // The copy's commit: a cancel before it discards the file; one while it closes the file is not taken.
+      // The copy's commit: a cancel before it discards the file, one while the spool ends the spool; one while it
+      // closes the file the person named is not taken.
       throwIfAborted(job.signal);
-      await destination.finish();
+      await destination.finish(job.signal);
       written = true;
       const leftOut = leftOutLines(made.plan, [...made.leftOut, ...result.notes, ...missingLines(source)]);
       // A change is a row written, replaced or taken off the copy (an element by groups the save changed).

@@ -11,8 +11,9 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=grid-compare-phone`;
@@ -60,7 +61,7 @@ test('three views on an upright phone stack, each the full width; turned sideway
   const errors = observeProductErrors(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   expect((await dispatch(page, 'view.keep', { name: 'Second' })).refused).toBeUndefined();
@@ -71,6 +72,8 @@ test('three views on an upright phone stack, each the full width; turned sideway
   await expect(page.locator('.view-title-chip')).toHaveCount(3);
 
   await expect.poll(async () => (await presented(page)).cols).toBe(1);
+  // The sidebar gone and the frame after it drawn: the panes and their chips follow the area it leaves.
+  await waitForPageAtRest(page);
   const upright = await presented(page);
   expect(upright.rows).toBe(3);
   for (const pane of upright.panes) {

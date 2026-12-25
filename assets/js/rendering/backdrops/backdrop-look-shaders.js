@@ -1,7 +1,7 @@
 /**
  * GLSL for the backdrop looks (`backdrop-looks.js` describes them).
  *
- * Two kinds of program:
+ * Three kinds of program:
  * - **Bake** programs run once per look, in idle slices: one cube face or one
  *   periodic tile per slice. They hold all the expensive noise (domain-warped
  *   fBm, ridges, cloud ray marches, star halos).
@@ -9,6 +9,8 @@
  *   triangle that reconstructs the view ray and composites the baked fields
  *   with analytic detail that has to be crisp at any resolution (star cores,
  *   paper grain, the cyclorama's light), then grades, vignettes and dithers.
+ * - **Seen** programs are the draw programs compiled to tell which part of the
+ *   sky a picture looks up (`SKY_SEEN`), so a still bakes no more of it.
  *
  * Every draw program works in linear light and writes sRGB.
  *
@@ -23,6 +25,7 @@
  */
 
 import { SHADOW_FADE_BAND } from './backdrop-looks.js';
+import { SKY_PLACES } from './sky-cells.js';
 
 // One triangle covering the target. v_ndc is the pane NDC the fragment shows:
 // the target itself on screen (u_ndcTransform = 1, 1, 0, 0), or the pane NDC
@@ -447,6 +450,31 @@ ${NOISE_GLSL}
 ${CUBE_GLSL}
 ${STARS_GLSL}
 
+// A look reads its sky through skyAt() alone, where the view says and never
+// where the ambient motion or the tints do: a figure of a view drawn before is
+// not asked again (bakeStill). Compiled with SKY_SEEN, its
+// shader draws no picture but where on the sky the picture looks: of each
+// pixel's u_lookup-th lookup the place on the cube, as the bytes v, u (of
+// ${SKY_PLACES} a side) and face, and 255; 0 where the pixel makes no such lookup.
+#ifdef SKY_SEEN
+uniform int u_lookup;
+int lookups = 0;
+vec4 seen = vec4(0.0);
+vec4 skyAt(vec3 d) {
+  if (lookups == u_lookup) {
+    vec2 uv;
+    int face = cubeFaceOf(d, uv);
+    vec2 place = clamp(floor((uv * 0.5 + 0.5) * ${SKY_PLACES}.0), 0.0, ${SKY_PLACES - 1}.0);
+    seen = vec4(place.y, place.x, float(face), 255.0) / 255.0;
+  }
+  lookups += 1;
+  return vec4(0.0);
+}
+#else
+uniform samplerCube u_sky;
+vec4 skyAt(vec3 d) { return texture(u_sky, d); }
+#endif
+
 vec3 toSrgb(vec3 c) {
   c = max(c, 0.0);
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
@@ -521,6 +549,9 @@ vec3 dither(vec3 srgb, float amount) {
   return srgb + (a + b - 1.0) * amount / 255.0;
 }
 vec4 finish(vec3 linear, float grain) {
+#ifdef SKY_SEEN
+  return seen;
+#endif
   vec3 srgb = toSrgb(linear);
   srgb = mix(u_surface, srgb, u_opacity);
   return vec4(dither(srgb, grain), 1.0);
@@ -544,7 +575,6 @@ vec3 starCores(vec3 d, float cells, float probability, float seed, float gain, f
 `;
 
 const NEBULA_DRAW_FS = `${DRAW_HEADER}
-uniform samplerCube u_sky;
 uniform sampler2D u_tile;
 
 const vec3 BAND_NORMAL = vec3(0.3283, 0.8536, -0.4048);
@@ -602,7 +632,7 @@ void main() {
   if (u_planar < 0.5) {
     float pixelAngle = max(length(fwidth(ray)), 1e-6);
     vec3 d = ray;
-    vec4 s = texture(u_sky, d);
+    vec4 s = skyAt(d);
     float band = exp(-pow(dot(d, BAND_NORMAL) / 0.34, 2.0));
     col = nebulaColor(s, band, nebulaDetail(d, pixelAngle));
     // Near layer: a dust shell around the stage, which slides against the
@@ -615,7 +645,7 @@ void main() {
     if (disc > 0.0) {
       float t = -bq + sqrt(disc);
       vec3 shell = normalize(oc + ray * t);
-      vec4 near = texture(u_sky, vec3(shell.z, shell.x, -shell.y));
+      vec4 near = skyAt(vec3(shell.z, shell.x, -shell.y));
       float wisp = smoothstep(0.3, 0.9, near.b) * (0.4 + 0.6 * near.r);
       col *= 1.0 - 0.45 * wisp;
     }
@@ -627,7 +657,7 @@ void main() {
     // plane behind the data, with true parallax.
     vec3 d = virtualSkyRay(0.0);
     float skyPixel = max(length(fwidth(d)), 1e-6);
-    vec4 s = texture(u_sky, d);
+    vec4 s = skyAt(d);
     float band = exp(-pow(dot(d, BAND_NORMAL) / 0.34, 2.0));
     col = nebulaColor(s, band, nebulaDetail(d, skyPixel));
     float glow = s.a / max(1.0 - s.a, 1e-3);
@@ -774,7 +804,7 @@ void main() {
 `;
 
 const ABYSS_DRAW_FS = `${DRAW_HEADER}
-uniform samplerCube u_sky;     // r: broad shafts, g: caustics, b: murk, a: fine shafts
+// The sky: r broad shafts, g caustics, b murk, a fine shafts.
 uniform sampler2D u_tile;      // r: murk, g: caustics (periodic)
 
 const vec3 SUN = vec3(0.2357, 0.9428, 0.2357);
@@ -855,13 +885,13 @@ void main() {
   tint /= max(luma(tint), 1e-3);
   if (u_planar < 0.5) {
     vec3 d = dipped(ray, DIP);
-    vec4 s = texture(u_sky, d);
+    vec4 s = skyAt(d);
     col = water(d, s, 0.5);
     col = seaFloor(ray, col);
   } else {
     // Looking up toward the surface, where the rays converge.
     vec3 d = virtualSkyRay(0.85);
-    vec4 s = texture(u_sky, d);
+    vec4 s = skyAt(d);
     vec2 near = planarLayer(ray, 3.5) / 9.0;
     vec4 tile = texture(u_tile, near);
     col = water(d, s, tile.r);
@@ -891,7 +921,7 @@ void main() {
 `;
 
 const AURORA_DRAW_FS = `${DRAW_HEADER}
-uniform samplerCube u_sky;    // r: cloud opacity, g: cloud lit, b: curtain, a: curtain height
+// The sky: r cloud opacity, g cloud lit, b curtain, a curtain height.
 uniform sampler2D u_tile;     // r: cloud density, g: top-lit, b: second layer
 
 const vec3 SUN = vec3(0.7894, 0.1105, -0.6039);
@@ -980,19 +1010,19 @@ void main() {
   if (u_planar < 0.5) {
     vec3 d = dipped(ray, DIP);
     float pixelAngle = max(length(fwidth(d)), 1e-6);
-    vec4 s = texture(u_sky, d);
+    vec4 s = skyAt(d);
     vec3 skyColor = sky(d, s, pixelAngle, behind);
     if (d.y >= 0.0) {
       col = skyColor;
     } else {
       vec3 horizonDir = normalize(vec3(d.x, 0.004, d.z));
-      vec3 haze = sky(horizonDir, texture(u_sky, horizonDir), pixelAngle, 0.0);
+      vec3 haze = sky(horizonDir, skyAt(horizonDir), pixelAngle, 0.0);
       col = cloudSea(d, haze);
     }
   } else {
     vec3 d = virtualSkyRay(0.30);
     float pixelAngle = max(length(fwidth(d)), 1e-6);
-    vec4 s = texture(u_sky, d);
+    vec4 s = skyAt(d);
     col = sky(d, s, pixelAngle, behind);
     // A drifting cloud layer on a plane behind the data.
     vec2 near = planarLayer(ray, 3.2) / 8.0;
@@ -1116,6 +1146,9 @@ void main() {
 }
 `;
 
+/** A look's draw shader, made to tell which part of its sky a picture looks up (`skyAt`). */
+const seenBy = drawFs => drawFs.replace('#version 300 es\n', '#version 300 es\n#define SKY_SEEN\n');
+
 export const BACKDROP_LOOK_PROGRAMS = Object.freeze({
   'bake:nebula': Object.freeze({ vs: COMMON_VS, fs: NEBULA_BAKE_FS }),
   'bake:abyss': Object.freeze({ vs: COMMON_VS, fs: ABYSS_BAKE_FS }),
@@ -1125,4 +1158,7 @@ export const BACKDROP_LOOK_PROGRAMS = Object.freeze({
   'draw:abyss': Object.freeze({ vs: COMMON_VS, fs: ABYSS_DRAW_FS }),
   'draw:aurora': Object.freeze({ vs: COMMON_VS, fs: AURORA_DRAW_FS }),
   'draw:motes': Object.freeze({ vs: MOTE_VS, fs: MOTE_FS }),
+  'seen:nebula': Object.freeze({ vs: COMMON_VS, fs: seenBy(NEBULA_DRAW_FS) }),
+  'seen:abyss': Object.freeze({ vs: COMMON_VS, fs: seenBy(ABYSS_DRAW_FS) }),
+  'seen:aurora': Object.freeze({ vs: COMMON_VS, fs: seenBy(AURORA_DRAW_FS) }),
 });

@@ -52,7 +52,7 @@ import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../data-sc
 import { selectionLabel, selectionTitle } from './selection.js';
 import { bindDisclosure, buttonClassName } from '../../ui/components/controls.js';
 import { writeShapedText } from '../../ui/components/shape.js';
-import { writeText } from '../../utils/dom-utils.js';
+import { placeItems, writeText } from '../../utils/dom-utils.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { formatCount, formatCountOf, formatRemaining } from '../../../utils/format-units.js';
 import { namedCall, toolRowText, turnFoldOf, workSummaryText } from './work.js';
@@ -163,8 +163,6 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
   const { signal } = controller;
   /** The listeners of the conversation shown (its messages, rows, footers): let go by `reset`. */
   let shown = new AbortController();
-  /** The listeners of the suggestions shown: let go when others are shown. */
-  let chipsShown = new AbortController();
   /** message → its element (user, assistant, note) */
   const elements = new WeakMap();
   /** assistant message → Map(call id → row parts) */
@@ -191,7 +189,6 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
   const chips = doc.createElement('div');
   chips.className = 'agent-chat-suggestions';
   empty.append(emptyText, chips);
-  let shownSuggestions = '';
   const streaming = doc.createElement('div');
   streaming.className = 'agent-msg agent-msg-agent';
   streaming.dataset.streaming = 'true';
@@ -270,7 +267,8 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
   /**
    * A message's, a tool row's or a turn's action: quiet, as every action
    * nested in the log (`buttonClassName`); its listener goes with the
-   * conversation shown (or `owner`).
+   * conversation shown, or with the button itself (`owner` null): a signal
+   * holds what listens by it until it ends, also a button long taken away.
    */
   function smallButton(label, className, title, onClick, owner = shown.signal, variant = 'quiet') {
     const button = doc.createElement('button');
@@ -279,7 +277,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     button.textContent = label;
     button.title = title;
     button.setAttribute('aria-label', title);
-    button.addEventListener('click', () => onClick(button), { signal: owner });
+    button.addEventListener('click', () => onClick(button), owner === null ? {} : { signal: owner });
     return button;
   }
 
@@ -395,7 +393,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     parts.result = result;
     const { state, label } = toolRowText(parts.call, result, { running });
     parts.root.dataset.state = state;
-    if (parts.label.textContent !== label) parts.label.textContent = label;
+    writeText(parts.label, label);
     parts.show.hidden = !(result?.step);
     if (parts.drawn && result !== null && parts.drawnWithout) drawDetails(parts);
   }
@@ -516,7 +514,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     const summary = summaryFor(entry.turn, entry.items[0].message.agent);
     summary.entry = entry;
     const words = workSummaryText(fold.summary, { running: entry.running });
-    if (summary.label.textContent !== words) summary.label.textContent = words;
+    writeText(summary.label, words);
     const expanded = opened.has(entry.turn);
     summary.header.setAttribute('aria-expanded', String(expanded));
     summary.header.setAttribute('aria-controls', entry.items.map(({ parts }) => parts.element.id).join(' '));
@@ -588,11 +586,11 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     parts.steps.setAttribute('aria-label', parts.steps.title);
     parts.steps.disabled = facts.last === null;
     parts.undo.hidden = facts.inTree === 0;
-    parts.undo.textContent = undone ? 'Undone' : 'Undo turn';
+    writeText(parts.undo, undone ? 'Undone' : 'Undo turn');
     parts.undo.disabled = undone || facts.inTree === 0;
     parts.undo.setAttribute('aria-label', undone ? `This turn's ${formatCountOf(facts.inTree, 'step')} are undone` : `Undo this turn's ${formatCountOf(facts.onPath, 'step')}`);
     const sentLine = facts.tokens ? `${facts.sent} This turn: ${facts.tokens}.` : facts.sent;
-    if (parts.sent.textContent !== sentLine) parts.sent.textContent = sentLine;
+    writeText(parts.sent, sentLine);
     return parts.root;
   }
 
@@ -647,7 +645,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     }
     if (status !== null) {
       const words = workingTextOf(status);
-      if (workingText.textContent !== words) workingText.textContent = words;
+      writeText(workingText, words);
       working.dataset.phase = status.phase;
       nodes.push(working);
     }
@@ -661,18 +659,17 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
   }
 
   /**
-   * The empty chat's suggestions, drawn when they change. Apart from the
-   * full draw: a chip outlives the draw that made it, and a closure made in
-   * that draw would keep the conversation drawn then (its messages).
+   * The empty chat's suggestions, a chip each for as long as it is one: they
+   * change by themselves as a dataset opens. Apart from the full draw: a chip
+   * outlives the draw that made it, and a closure made in that draw would
+   * keep the conversation drawn then (its messages).
    */
   function drawSuggestions(suggestions) {
-    const key = suggestions.join('\n');
-    if (key === shownSuggestions) return;
-    shownSuggestions = key;
-    chipsShown.abort();
-    chipsShown = new AbortController();
-    // The empty chat's suggestions are the panel's own choices, not a nested action.
-    chips.replaceChildren(...suggestions.map(text => smallButton(text, 'btn-compact agent-chat-suggestion', `Ask: ${text}`, () => onSuggestion(text), chipsShown.signal, 'secondary')));
+    placeItems(chips, suggestions, {
+      idOf: text => text,
+      // The empty chat's suggestions are the panel's own choices, not a nested action.
+      draw: text => smallButton(text, 'btn-compact agent-chat-suggestion', `Ask: ${text}`, () => onSuggestion(text), null, 'secondary'),
+    });
   }
 
   /** The conversation's messages, tool rows and turn footers, in order (a full draw). */
@@ -776,7 +773,6 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     },
     destroy() {
       shown.abort();
-      chipsShown.abort();
       controller.abort();
       log.replaceChildren();
     },

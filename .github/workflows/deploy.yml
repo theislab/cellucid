@@ -1,4 +1,4 @@
-name: Deploy www.cellucid.com
+name: Deploy app.cellucid.com
 
 # A push puts nothing live. GitHub Pages takes this site from this workflow
 # (Settings > Pages > Source: GitHub Actions), which puts a commit of `main`
@@ -47,7 +47,7 @@ permissions: {}
 # One at a time, in turn: each decides on what the one before it left live, and
 # none replaces another that waits (a commit named by hand is never dropped).
 concurrency:
-  group: deploy-www.cellucid.com
+  group: deploy-app.cellucid.com
   queue: max
 
 jobs:
@@ -156,11 +156,11 @@ jobs:
           COMMIT: ${{ needs.pack.outputs.commit }}
         run: |
           for _ in {1..66}; do
-            if curl --silent --fail --max-time 20 https://www.cellucid.com/deployed.json | grep --quiet --fixed-strings "\"commit\":\"${COMMIT}\""; then
-              echo "::notice title=www.cellucid.com::${COMMIT} is live."
+            if curl --silent --fail --max-time 20 https://app.cellucid.com/deployed.json | grep --quiet --fixed-strings "\"commit\":\"${COMMIT}\""; then
+              echo "::notice title=app.cellucid.com::${COMMIT} is live."
               exit 0
             fi
             sleep 10
           done
-          echo "::error title=www.cellucid.com::The site does not say that it serves ${COMMIT}, 11 minutes after its deployment."
+          echo "::error title=app.cellucid.com::The site does not say that it serves ${COMMIT}, 11 minutes after its deployment."
           exit 1

@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { expectContained, tabWalk } from './helpers/dialog-keys.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import {
@@ -51,39 +52,30 @@ async function yieldPageTask(page) {
   await outlastPageTimers(page, 0);
 }
 
-test('the start\'s window, the highlight page tabs, the analysis dialog and the licence work from the keyboard', async ({
+test('a dialog, the highlight page tabs, the analysis dialog and the licence work from the keyboard', async ({
   page,
   browserName
 }) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
 
-  await test.step("the start's window, called up from the logo, owns the focus, contains Tab and returns it", async () => {
-    await dismissWelcome(page);
-    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-    const modal = page.locator('#welcome-modal');
-    const logo = page.locator('#start-window-open');
-    const carryOn = modal.locator('.start-carry-on');
-    const sessionOpen = await page.locator('#session-section').evaluate(section => section.open);
-
-    // A modal <dialog>: the page behind is inert, and the focus is on what Enter does.
-    for (const close of ['Escape', 'Enter', 'Space']) {
-      await logo.focus();
-      await page.keyboard.press('Enter');
-      await expectWelcomeShown(page);
-      expect(await modal.evaluate(dialog => dialog.matches(':modal'))).toBe(true);
-      await expect(carryOn).toBeFocused();
-      if (close === 'Escape') {
-        const controls = await modal.locator('button:visible, a[href]:visible').count();
-        expectContained(await tabWalk(page, browserName, '#welcome-modal', controls + 1), 'Tab');
-        expectContained(await tabWalk(page, browserName, '#welcome-modal', controls + 1, { shift: true }), 'Shift+Tab');
-      }
-      await page.keyboard.press(close);
-      await expect(modal).toBeHidden();
-      await expect(logo).toBeFocused();
-      expect(await page.locator('#session-section').evaluate(section => section.open)).toBe(sessionOpen);
-    }
-    await openCollapsedPanels(page);
+  await expectStarted(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await openCollapsedPanels(page);
+  await test.step('a dialog called up from its button owns the focus, contains Tab and returns it', async () => {
+    const opener = page.locator('#share-dataset-btn');
+    const dialog = page.locator('dialog[open]');
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    // A modal <dialog>: the page behind is inert.
+    expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true);
+    const controls = await dialog.locator('button:visible, input:visible, textarea:visible, a[href]:visible').count();
+    expectContained(await tabWalk(page, browserName, 'dialog[open]', controls + 1), 'Tab');
+    expectContained(await tabWalk(page, browserName, 'dialog[open]', controls + 1, { shift: true }), 'Shift+Tab');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
     expect(productErrors).toEqual([]);
   });
   await test.step('highlight pages provide complete roving-tab keyboard workflows', async () => {
@@ -371,7 +363,7 @@ test('community profile modal owns focus, requests, timers, and global listeners
     window._author_mode = true;
   });
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -648,7 +640,7 @@ test('ORCID combobox owns bounded superseded search and complete keyboard select
   await page.goto(PREPARED_DATASET_URL, {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -933,7 +925,7 @@ test('ORCID retry, blur, and Escape settlements stay with the focused combobox',
   await page.goto(PREPARED_DATASET_URL, {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -1106,7 +1098,7 @@ test('a community panel built beside the page: its profile dialog, a pending lau
     window._author_mode = true;
   });
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -1501,7 +1493,7 @@ test('community profile Save surfaces teardown failure after exact cleanup', asy
     window._author_mode = true;
   });
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -1577,7 +1569,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
     window._author_mode = true;
   });
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
@@ -1591,6 +1583,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
       return window._cellucidViewer.getGLContext().getError();
     });
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await whenActionsDone(page);
     await expect(page.locator('.legend-item')).toHaveCount(3);
     expect(await readGlErrorAfterFrames()).toBe(0);
 
@@ -1795,7 +1788,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
         { minAnnotators: 2, threshold: 0.5 }
       );
     });
-    expect(await openingVoteHandle.evaluate(element => element.isConnected)).toBe(
+    await expect.poll(() => openingVoteHandle.evaluate(element => element.isConnected)).toBe(
       false
     );
     await page.keyboard.press('Escape');

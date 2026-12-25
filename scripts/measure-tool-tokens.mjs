@@ -86,7 +86,7 @@ const PROVIDERS = Object.freeze({
     sends: '/v1/messages',
     finished: 'event: message_start\ndata: {"type":"message_start","message":{"usage":{}}}\n\n'
       + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{}}\n\n',
-    systemField: 'system',
+    instructions: { of: body => body.system, put: ({ system, ...body }, own) => (own === null ? body : { ...body, system: own }) },
     count: { path: '/v1/messages/count_tokens', notInput: ['max_tokens', 'stream', 'cache_control'], tokensOf: answer => answer.input_tokens },
     fallback: null,
     rateLimit: headers => waitOfReset(headers.get('anthropic-ratelimit-requests-remaining'), Date.parse(headers.get('anthropic-ratelimit-requests-reset') ?? '') - Date.now()),
@@ -98,7 +98,14 @@ const PROVIDERS = Object.freeze({
     lines: ['sol'],
     sends: '/v1/responses',
     finished: 'data: {"type":"response.completed","response":{"usage":{},"output":[]}}\n\n',
-    systemField: 'instructions',
+    // The input's first item, a `developer` message.
+    instructions: {
+      of: ({ input: [first] }) => {
+        if (first?.role !== 'developer') throw new Error('openai.js of this ref does not send its instructions as the first input item, where this script reads them');
+        return first;
+      },
+      put: ({ input, ...body }, own) => ({ ...body, input: [...(own === null ? [] : [own]), ...input.filter(item => item.role !== 'developer')] }),
+    },
     count: { path: '/v1/responses/input_tokens', notInput: ['stream', 'store', 'include', 'max_output_tokens'], tokensOf: answer => answer.input_tokens },
     // The request itself, as short as an answer can be: what OpenAI says the input took.
     fallback: { when: refusal => refusal.status === 404 && refusal.code !== 'model_not_found', body: body => ({ ...body, stream: false, store: false, max_output_tokens: 16 }), tokensOf: answer => answer.usage?.input_tokens },
@@ -329,11 +336,9 @@ async function tokensOfModel({ id, provider, adapter, counter, key, model, chatT
   const catalogTools = connectorTemplate.tools.slice(0, catalog.length);
   const askTool = template.tools.at(-1);
   const sentTools = [...catalogTools, askTool];
-  /** The counted request with `tools` and without instructions; `system` adds instructions. */
-  const bodyWith = (tools, system = null) => {
-    const body = { ...template };
-    delete body[adapter.systemField];
-    if (system !== null) body[adapter.systemField] = system;
+  /** The counted request with `tools` and without instructions; `own` adds instructions, as the request holds them. */
+  const bodyWith = (tools, own = null) => {
+    const body = adapter.instructions.put(template, own);
     if (tools.length === 0) delete body.tools;
     else body.tools = tools;
     return body;
@@ -344,7 +349,7 @@ async function tokensOfModel({ id, provider, adapter, counter, key, model, chatT
     model,
     method: counter.method === 'count' ? 'count endpoint' : 'request usage (max 16 output tokens)',
     headers: Object.keys(chat.request.headers).filter(name => /beta/i.test(name)).map(name => `${name}: ${chat.request.headers[name]}`),
-    settings: Object.fromEntries(Object.entries(template).filter(([name]) => !['model', 'messages', 'input', 'tools', adapter.systemField].includes(name))),
+    settings: Object.fromEntries(Object.entries(template).filter(([name]) => !['model', 'messages', 'input', 'tools', 'system'].includes(name))),
     message: base,
     chatRequest: { tokens: chat.tokens, overMessage: chat.tokens - base },
     connectorRequest: { tokens: connector.tokens, overMessage: connector.tokens - base },
@@ -352,9 +357,9 @@ async function tokensOfModel({ id, provider, adapter, counter, key, model, chatT
   if (counter.method !== 'count') return out;
 
   out.instructions = {
-    chat: await count(bodyWith([], template[adapter.systemField])) - base,
+    chat: await count(bodyWith([], adapter.instructions.of(template))) - base,
   };
-  out.instructions.connector = await count(bodyWith([], connectorTemplate[adapter.systemField])) - base;
+  out.instructions.connector = await count(bodyWith([], adapter.instructions.of(connectorTemplate))) - base;
   const catalogCount = await count(bodyWith(catalogTools)) - base;
   const computeTools = catalogTools.filter(tool => isComputeTool(tool.name));
   out.tools = {

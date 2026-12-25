@@ -522,8 +522,8 @@ test('on handed-over buffers a fold call passes its tiles down the gang and its 
 });
 
 // A gang that waits for a call's finished tiles before the next call never makes the second call's, which the first's
-// wait for here: the case's time bounds that wait.
-test('on handed-over buffers fold calls over tiles apart flow on one after another: each member starts the next before the finished tiles come round, and each hop passes a call in a few groups; a call none of whose bytes cross is two messages a peer', { timeout: 30_000 }, async () => {
+// wait for here: the runner ends the file then, as one that finishes no test.
+test('on handed-over buffers fold calls over tiles apart flow on one after another: each member starts the next before the finished tiles come round, and each hop passes a call in a few groups; a call none of whose bytes cross is two messages a peer', async () => {
   // `toy-fold`'s slices: one fold call after another into the same total, each over columns of its own, as PCA folds
   // block after block of genes. The finished tiles of the first call are kept from member 0 until those of the second
   // reach it: every member, member 0 among them, ran the second call without them.
@@ -1322,7 +1322,7 @@ test('a run that keeps a stream\'s entries names the blocks it kept in no later 
   }
 });
 
-test('a program calls the kernels on a memory of the worker\'s own: its scratch for them lies there, at zero when a run starts whatever an earlier one left, and it runs with them or not at all', () => {
+test('a program calls the kernels on a memory outside its arena: its scratch for them lies there, at zero when a run starts whatever an earlier one left, and it runs with them or not at all', () => {
   // Unit u adds x · y over its three entries, twice: once into scratch the run before may have left a sum in.
   const dot = (change = {}, units = 4) => defineProgram({
     id: `toy-tile-kernels-${units}`,

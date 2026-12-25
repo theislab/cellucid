@@ -33,7 +33,8 @@ function namesOf(findings) {
 test('a module deleted is a name its README gives of nothing, and no longer a module it lists', () => {
   const gone = 'assets/js/formats/io/sync-access.js';
   const tree = new Repository('cellucid', ROOT, FILES.filter(file => file !== gone));
-  const { findings } = missingNames(tree, [MODULES], { others: repositoriesBeside('cellucid'), noFiles: NO_FILES });
+  // Asked of this repository alone: a name that may be of a repository not checked out here is no finding.
+  const { findings } = missingNames(tree, [MODULES], { others: new Map(), noFiles: NO_FILES });
   assert.deepEqual(findings.filter(finding => finding.name === 'sync-access.js').map(finding => finding.what), ['is no file or folder']);
 });
 

@@ -16,13 +16,13 @@ import { expect, test } from './helpers/test.mjs';
 import { openDatasetAsAgent } from './helpers/agent-dataset-open.mjs';
 import { DEVELOPMENT, START, UNLISTED_OPTION, expectSettledOn, observePage, startUrl } from './helpers/dataset-loading.mjs';
 import { SAMPLE_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const LINK = Object.freeze({ url: `${SAMPLE_ORIGIN}/tests/browser/fixtures/catalog/current-ui.h5ad`, name: 'Current UI fixture', cells: 120, select: UNLISTED_OPTION });
 async function start(page) {
   const errors = await observePage(page);
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
   return errors;
 }

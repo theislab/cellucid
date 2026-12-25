@@ -71,7 +71,7 @@ function probeHost(url) {
   let text;
   try {
     text = execFileSync('curl', ['-sS', '-L', '--max-time', '30', '-o', '/dev/null', '-D', '-', '--http2',
-      '-H', 'Origin: https://www.cellucid.com', '-H', 'Range: bytes=0-1023', '-H', 'Accept-Encoding: gzip, deflate, br',
+      '-H', 'Origin: https://app.cellucid.com', '-H', 'Range: bytes=0-1023', '-H', 'Accept-Encoding: gzip, deflate, br',
       '-w', '\n@@ %{http_version} %{http_code} %{time_starttransfer} %{num_redirects}\n', url], { encoding: 'utf8' });
   } catch (error) {
     return { error: String(error.message).split('\n')[0] };
@@ -110,8 +110,8 @@ function probeHost(url) {
 
 // -------------------------------------------------------------- one link
 
-/** The site the app is (`www.cellucid.com`): what a browser names as the origin of its requests. */
-const PAGE_ORIGIN = 'https://www.cellucid.com';
+/** The site the app is (`app.cellucid.com`): what a browser names as the origin of its requests. */
+const PAGE_ORIGIN = 'https://app.cellucid.com';
 
 /** What a browser sends as its name (Node's own is refused by some hosts). */
 const BROWSER_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36';

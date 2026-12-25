@@ -5,7 +5,7 @@ import {
 } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { workerScriptPattern } from './helpers/worker-scripts.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { expectDownloadNamed, watchDownloadNames } from './helpers/downloads.mjs';
 
@@ -94,7 +94,7 @@ test.describe.serial('GLB benchmark runtime publication', () => {
       `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=benchmark-runtime-ci`,
       { waitUntil: 'domcontentloaded' }
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#filter-count')).toHaveText(
       'Showing all 120 cells'
@@ -258,6 +258,8 @@ test.describe.serial('GLB benchmark runtime publication', () => {
         viewContexts: state.viewContexts.size,
         dimension: state.getDimensionLevel(),
         navigationMode: document.getElementById('navigation-mode').value,
+        // The pattern colors its own cells: no field does, and none is cleared.
+        ownColors: new Set(Array.from({ length: state.pointCount }, (_, cell) => state.colorsArray.slice(cell * 4, cell * 4 + 3).join())).size > 1,
         webglError: document
           .getElementById('glcanvas')
           .getContext('webgl2')
@@ -276,6 +278,7 @@ test.describe.serial('GLB benchmark runtime publication', () => {
       viewContexts: 1,
       dimension: 3,
       navigationMode: 'orbit',
+      ownColors: true,
       webglError: 0
     });
 
@@ -351,8 +354,10 @@ test.describe.serial('GLB benchmark runtime publication', () => {
     // The 120-cell demo opened after it (the file path of publication): on, where the device can.
     await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
-    const after = await decided();
-    expect(after.checked).toBe(after.available);
+    await expect.poll(async () => {
+      const { checked, available } = await decided();
+      return checked === available;
+    }).toBe(true);
     expect(browserErrors).toEqual([]);
   });
 });
@@ -397,7 +402,7 @@ const moveView = (page, frames = 60) => page.evaluate(async count => {
 
 test('the readings of a moving view are written a few times a second, and only while the section is open', PROCESS_INTENSIVE, async ({ page }) => {
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   await expect(page.locator('#benchmark-run')).toBeEnabled();
   await page.locator('#benchmark-section > summary').click();

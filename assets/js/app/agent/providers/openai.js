@@ -12,7 +12,10 @@
  * - **A call** is the Responses API (`POST /v1/responses`), streamed, with
  *   `store: false`: OpenAI keeps no copy of the conversation; this tab holds
  *   it. The person's reasoning effort is `reasoning.effort` (none chosen:
- *   the model's own default). A reasoning model's reasoning comes back encrypted (`include:
+ *   the model's own default). The instructions are the input's first item, a
+ *   `developer` message: OpenAI puts the request's `instructions` field behind
+ *   the conversation, where it is never cached and every call pays it in full.
+ *   A reasoning model's reasoning comes back encrypted (`include:
  *   reasoning.encrypted_content`) as `opaque` parts, sent back unchanged so
  *   the model keeps its reasoning between tool calls.
  * - **Strict tool schemas.** A tool is `strict` when its schema can be said
@@ -376,7 +379,7 @@ export function createOpenAIProvider({ fetch: fetchImpl = (input, init) => globa
       return listed
         .filter(model => CHAT_FAMILY.test(model.id) && !NOT_CHAT.test(model.id))
         .filter(model => !(DATED.test(model.id) && ids.has(model.id.replace(DATED, ''))))
-        .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || a.id.localeCompare(b.id))
+        .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || a.id.localeCompare(b.id, 'en'))
         .map(model => Object.freeze({ id: model.id, label: model.id, line: LINE.exec(model.id)?.[1] ?? null, contextTokens: null, outputTokens: null, images: null, efforts: OPENAI_EFFORTS }));
     },
 
@@ -384,8 +387,7 @@ export function createOpenAIProvider({ fetch: fetchImpl = (input, init) => globa
       const schemas = new Map(tools.map(tool => [tool.name, tool.inputSchema]));
       const body = {
         model,
-        instructions: system,
-        input: openaiInputOf(messages),
+        input: [{ role: 'developer', content: [{ type: 'input_text', text: system }] }, ...openaiInputOf(messages)],
         tools: openaiToolsOf(tools),
         stream: true,
         store: false,

@@ -3,6 +3,7 @@ import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from '.
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { lookAt } from './helpers/walk.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 // The sample server answers single-range requests with 206 and allows any
 // origin, as a bucket or a repository's file host does. A link to one of its
@@ -57,7 +58,6 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
   await openCollapsedPanels(page);
 
   await test.step('an .h5ad link opens in place from ?data= with range requests only', async () => {
-    await expect(page.locator('#welcome-modal')).toBeHidden();
     await expect(page.locator('#dataset-name')).toHaveText('current-ui-smoke');
     await expect(page.locator('#dataset-cells')).toHaveText('120');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
@@ -142,6 +142,7 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
     await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(line).toBeHidden();
+    await waitForPageAtRest(page);
     // Its address opened again shows the link's dataset, and the line with it.
     await page.locator('#data-address').fill(FIXTURE);
     await page.locator('#data-address-open-btn').click();
@@ -149,7 +150,7 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
     await expect(line).toBeVisible();
     await waitForPageAtRest(page);
     await page.locator('#data-link-disconnect-btn').click();
-    await expect(page.locator('#notification-center .notification[data-type="success"]').filter({ hasText: 'The link is forgotten.' })).toHaveCount(1);
+    await whenNotified(page, /The link is forgotten\./);
     await expect(line).toBeHidden();
   });
 });
@@ -202,6 +203,7 @@ test('a catalog link opens its default, dataset= picks another, the picker lists
     const samples = page.locator('#dataset-select option[value^="dataset:local-demo:"]');
     await waitForPageAtRest(page);
     await page.locator('#dataset-select').selectOption('__none__');
+    await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
     await expect(page.locator('#dataset-select option[value^="dataset:link:"]')).not.toHaveCount(0);
     await expect(samples).toHaveCount(0);
     await expect(disconnect).toHaveText('Disconnect');

@@ -9,7 +9,7 @@
  * every opening. A visit closed the moment its reads ended keeps all it
  * read (each piece is kept as it arrives): a later visit downloads none of
  * it. A browser that keeps ten thousand other things is asked the same of
- * its storage as one that keeps none, by the page's own walks of what is
+ * its storage as one that keeps none, by the app's own walks of what is
  * kept, and still opens the dataset from what it keeps of it (its real
  * IndexedDB, locks and file system: the catalog of kept data,
  * `data/kept/catalog.js`). Version changes, damage, eviction and
@@ -24,7 +24,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
-import { readsEnded, readsKept, serveVersioned } from './helpers/versioned-host.mjs';
+import { keptPartBytes, readsEnded, readsKept, serveVersioned } from './helpers/versioned-host.mjs';
 
 // A context that keeps an origin-private file system, as an ordinary
 // browser window does (`helpers/test.mjs` `persistentStorage`).
@@ -69,34 +69,14 @@ async function chooseGene(page, name) {
   }, name), { timeout: 60_000 }).toBe(true);
 }
 
+/** The gene's values once every open cell's is in: it is shown as its cells are read, the rest NaN until then. */
 async function geneValues(page) {
-  return page.evaluate(() => {
+  const values = () => page.evaluate(() => {
     const state = window._cellucidState;
     return Array.from(state.varData.fields[state.activeVarFieldIndex].values);
   });
-}
-
-/**
- * The bytes of downloaded parts kept in this browser, or null without an
- * origin-private file system. The app's own listing (`listKeptStores`): it
- * reads the catalog of kept data and no file of a kept directory. A kept
- * file read while its directory goes fails in WebKit, which says so on the
- * page's console ("Failed to load resource: ... WebKitBlobResource error
- * 1": a `File` read after its file or directory was removed; whoever reads
- * one holds its directory, `data/kept/locks.js`; measured:
- * 38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
- */
-async function keptPartBytes(page) {
-  return page.evaluate(async () => {
-    const { TRANSCODED_DIRECTORY, listKeptStores } = await import('/assets/js/data/anndata/transcode/space.js');
-    try {
-      await (await navigator.storage.getDirectory()).getDirectoryHandle(TRANSCODED_DIRECTORY);
-    } catch {
-      return null;
-    }
-    const kept = await listKeptStores();
-    return kept.filter(item => item.kind === 'parts').reduce((bytes, item) => bytes + item.saves, 0);
-  });
+  await expect.poll(async () => (await values()).filter(Number.isNaN).length, { timeout: 60_000 }).toBe(0);
+  return values();
 }
 
 test('a later visit downloads nothing it read before: the open, the embedding and two genes', async ({ page }) => {
@@ -128,7 +108,7 @@ test('a later visit downloads nothing it read before: the open, the embedding an
     return;
   }
   // What the first visit downloaded is kept, once its reads went quiet.
-  await readsKept(page);
+  await readsKept(page, counter);
   expect(await keptPartBytes(page)).toBeGreaterThan(0);
 
   // A later visit: the page and its reader worker anew, the same storage.
@@ -196,7 +176,9 @@ test('a visit cut short at once keeps what it read: the page closed the moment i
  * collection, everything kept of one file, and whether anything is kept at
  * an address. Counted on the browser's own interfaces while the walks run
  * (its file system, its locks, and its IndexedDB requests of the catalog's
- * database); `ms`: how long each took.
+ * database); `ms`: how long each took. `page` runs no application: one asks
+ * its storage by itself too, whenever what it keeps changes, and that would
+ * be counted with the walks.
  */
 async function keptWalks(page) {
   return page.evaluate(async () => {
@@ -220,6 +202,8 @@ async function keptWalks(page) {
     const ofCatalog = store => store.transaction.db.name === KEPT_DATABASE;
     for (const name of ['get', 'getAll', 'getAllKeys', 'count', 'put', 'delete']) count(IDBObjectStore.prototype, name, `database.${name}`, ofCatalog);
     const catalog = keptCatalog();
+    // Asked once a page, by whichever walk comes first.
+    await catalog.lasts();
     const asked = {};
     const ms = {};
     try {
@@ -289,7 +273,7 @@ async function keepOtherThings(page, count) {
   }, count);
 }
 
-test('a browser that keeps ten thousand other things is asked the same of its storage, and opens a kept dataset with nothing downloaded', async ({ page }) => {
+test('a browser that keeps ten thousand other things is asked the same of its storage, and opens a kept dataset with nothing downloaded', async ({ page, context }) => {
   test.setTimeout(300_000);
   const errors = [];
   page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
@@ -307,11 +291,11 @@ test('a browser that keeps ten thousand other things is asked the same of its st
   await openCollapsedPanels(page);
   await chooseGene(page, 'g5');
   const g5 = await geneValues(page);
-  await readsKept(page);
+  await readsKept(page, counter);
   expect(await keptPartBytes(page)).toBeGreaterThan(0);
   // The page's own idle collection has run (its first, in this profile, ends by recording
-  // when it compared the storage's names with the catalog), and the Stored row shows what
-  // is kept now: nothing more is asked of the storage unless a walk below asks it.
+  // when it compared the storage's names with the catalog), so no walk below compares them,
+  // and the Stored row shows what is kept now.
   await keptCollected(page);
   await expect.poll(() => page.evaluate(async () => {
     const { listKeptStores } = await import('/assets/js/data/anndata/transcode/space.js');
@@ -322,9 +306,17 @@ test('a browser that keeps ten thousand other things is asked the same of its st
     return document.getElementById('kept-stores-text').textContent === now ? 'shown' : now;
   }), { timeout: 60_000 }).toBe('shown');
 
-  const few = await keptWalks(page);
-  await keepOtherThings(page, 10_000);
-  const many = await keptWalks(page);
+  const walker = await context.newPage();
+  await walker.goto('/robots.txt');
+  // What the app still writes is an intent of the catalog, for which the idle walk asks who holds it.
+  await expect.poll(() => walker.evaluate(async () => {
+    const { keptCatalog } = await import('/assets/js/data/kept/catalog.js');
+    return (await keptCatalog().pending()).length;
+  }), { message: 'nothing is being written as the walks are counted' }).toBe(0);
+  const few = await keptWalks(walker);
+  await keepOtherThings(walker, 10_000);
+  const many = await keptWalks(walker);
+  await closePageWithApplicationRetirement(walker);
   test.info().annotations.push({ type: 'kept walks', description: `with this dataset alone ${JSON.stringify(few.ms)} ms; with 10,000 other things kept ${JSON.stringify(many.ms)} ms; asked ${JSON.stringify(many.asked)}` });
   expect(many.asked, 'the same calls with ten thousand things kept as with one').toEqual(few.asked);
   expect(Object.keys(many.asked.listing).filter(name => name.startsWith('files.')), 'the listing opens no file').toEqual([]);

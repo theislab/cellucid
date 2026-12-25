@@ -381,8 +381,10 @@ test.describe('agent chat', () => {
     const toggle = page.locator('#agent-chat-toggle');
     await expect(toggle).toBeVisible();
     const bar = await page.locator('#phone-sheet-bar').boundingBox();
-    const toggleBox = await toggle.boundingBox();
-    expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(bar.y);
+    await expect.poll(async () => {
+      const { y, height } = await toggle.boundingBox();
+      return y + height;
+    }).toBeLessThanOrEqual(bar.y);
 
     // The smallest phone, with the settings open and the notice of what is sent unread: both share the screen, the
     // notice from its first line, and what is cut of either scrolls.
@@ -390,18 +392,18 @@ test.describe('agent chat', () => {
     await toggle.click();
     await expect(page.locator('#agent-chat-settings')).toBeVisible();
     await expect(page.locator('#agent-presence .agent-notice')).toBeVisible();
-    const shared = await page.evaluate(() => {
+    // The two take their places over a few frames: how much room each has is published as it opens.
+    await expect.poll(() => page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const lost = selector => { const at = document.querySelector(selector); return getComputedStyle(at).overflowY === 'auto' ? 0 : at.scrollHeight - at.clientHeight; };
+      const chat = box('#agent-chat-panel');
       return {
-        noticeTop: box('#agent-presence .agent-notice').top, chatTop: box('#agent-chat-panel').top, chatBottom: box('#agent-chat-panel').bottom,
-        noticeEnd: box('#agent-presence').bottom, bar: box('#phone-sheet-bar').top, lost: [lost('#agent-presence'), lost('#agent-chat-panel'), lost('#agent-chat-settings')],
+        noticeOnScreen: box('#agent-presence .agent-notice').top >= 0,
+        noticeAboveChat: box('#agent-presence').bottom <= chat.top + 0.5,
+        chatAboveBar: chat.bottom <= box('#phone-sheet-bar').top,
+        lost: [lost('#agent-presence'), lost('#agent-chat-panel'), lost('#agent-chat-settings')],
       };
-    });
-    expect(shared.noticeTop).toBeGreaterThanOrEqual(0);
-    expect(shared.noticeEnd).toBeLessThanOrEqual(shared.chatTop + 0.5);
-    expect(shared.chatBottom).toBeLessThanOrEqual(shared.bar);
-    expect(shared.lost).toEqual([0, 0, 0]);
+    })).toEqual({ noticeOnScreen: true, noticeAboveChat: true, chatAboveBar: true, lost: [0, 0, 0] });
     await page.locator('#agent-presence .agent-notice-done').click();
     await page.locator('#agent-chat-collapse').click();
     await page.setViewportSize({ width: 390, height: 844 });

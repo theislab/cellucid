@@ -486,10 +486,11 @@ test('OpenAI: the request keeps nothing at OpenAI, asks for encrypted reasoning,
   assert.deepEqual(request.headers, { 'content-type': 'application/json', authorization: 'Bearer sk-x' });
   assert.equal(request.body.store, false);
   assert.equal(request.body.stream, true);
-  assert.equal(request.body.instructions, 'Be brief.');
+  assert.equal('instructions' in request.body, false, 'OpenAI never caches the instructions field');
   assert.deepEqual(request.body.include, ['reasoning.encrypted_content']);
   assert.equal(request.body.tools.length, TOOLS.length);
   assert.deepEqual(request.body.input, [
+    { role: 'developer', content: [{ type: 'input_text', text: 'Be brief.' }] },
     { role: 'user', content: [{ type: 'input_text', text: 'Color by cell type' }] },
     { type: 'reasoning', id: 'rs_1', encrypted_content: 'enc' },
     { role: 'assistant', content: 'Looking.' },
@@ -636,7 +637,7 @@ test('the page offers the scripted model only on a development host with a scrip
   try {
     assert.deepEqual(providersForPage({ win: { [AGENT_SCRIPT_GLOBAL]: script } }).map(provider => provider.id), ['anthropic', 'openai', 'scripted']);
     assert.deepEqual(providersForPage({ win: {} }).map(provider => provider.id), ['anthropic', 'openai']);
-    globalThis.window = { location: { hostname: 'www.cellucid.com', protocol: 'https:' } };
+    globalThis.window = { location: { hostname: 'app.cellucid.com', protocol: 'https:' } };
     assert.deepEqual(providersForPage({ win: { [AGENT_SCRIPT_GLOBAL]: script } }).map(provider => provider.id), ['anthropic', 'openai']);
   } finally {
     globalThis.window = previous;

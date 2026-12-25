@@ -39,6 +39,7 @@
 
 import { isCancellation, onAbort } from './abort.js';
 import { createDeadline } from './deadline.js';
+import { measureOf } from './machine.js';
 
 /** What the open of a database another tab holds open fails with (`code`): close that tab. */
 export const STORAGE_BLOCKED = 'storage-blocked';
@@ -57,6 +58,9 @@ export const STORAGE_SILENT = 'storage-silent';
  * disk before it does (measured: 23_decisions_partial_reading.md).
  */
 export const ANSWER_WITHIN_MS = 5000;
+
+/** `ANSWER_WITHIN_MS`, or what the machine is held at (`utils/machine.js`, `storageAnswerMs`). */
+export const answerWithinMs = () => measureOf('storageAnswerMs', () => ANSWER_WITHIN_MS);
 
 /**
  * A failure that says what to do, with the `code` its kind is told apart by.
@@ -169,7 +173,7 @@ export function indexedDbConnection(factory, databaseName, version, upgrade, { a
     told.then(over, over);
     /** @type {Promise<IDBDatabase>} */
     const made = new Promise((resolve, reject) => {
-      const answer = createDeadline(ANSWER_WITHIN_MS, after === undefined ? {} : { after });
+      const answer = createDeadline(answerWithinMs(), after === undefined ? {} : { after });
       /** @type {'waiting'|'silent'|'failed'|'open'} */
       let state = 'waiting';
       const fail = error => {

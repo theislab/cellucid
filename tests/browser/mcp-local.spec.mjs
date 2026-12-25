@@ -49,7 +49,7 @@ import { APP_ORIGIN } from './helpers/origins.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { fieldNotShown, observeProductErrors, resultJson } from './helpers/agent-chat.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
+import { endInterpreter, viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const PYTHON = viewerInterpreter('CELLUCID_PYTHON');
 const PYTHON_SOURCE = path.join(
@@ -147,6 +147,8 @@ function start(args, env, { console = false } = {}) {
   return {
     child,
     stderr: () => stderr,
+    /** Close its stdin, on which it ends; whether it did by itself. */
+    close: () => endInterpreter(child, { said: () => stderr, ask: () => child.stdin.end() }),
     send: message => child.stdin.write(`${JSON.stringify(message)}\n`),
     next(match = () => true, timeout = 60_000) {
       const index = messages.findIndex(match);
@@ -176,9 +178,10 @@ test('an agent app drives a notebook viewer through cellucid mcp: steps, Undo tu
     CELLUCID_AGENTS_DIR: agents,
     PYTHONPATH: [PYTHON_SOURCE, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
   };
-  // The viewer serves this checkout's app (its asset inventory, as www.cellucid.com publishes it).
+  // The viewer serves this checkout's app (its asset inventory, as app.cellucid.com publishes it).
   const host = start(['-c', HOST, APP_ORIGIN, path.join(agents, 'web')], env, { console: true });
   let app = null;
+  let ended;
   try {
     const { url } = await host.next(() => true, 120_000);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -290,13 +293,11 @@ test('an agent app drives a notebook viewer through cellucid mcp: steps, Undo tu
     expect(await cautionsOf('leiden')).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
-    // Both end when their stdin closes (the app ends cellucid mcp; the host stops its viewer).
-    const ended = child => (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));
-    app?.child.stdin.end();
-    host.child.stdin.end();
-    await Promise.all([app === null ? null : ended(app.child), ended(host.child)]);
+    // The app ends cellucid mcp; the host stops its viewer.
+    ended = await Promise.all([app, host].filter(each => each !== null).map(each => each.close()));
     rmSync(agents, { recursive: true, force: true });
   }
+  expect(ended, 'the server and the notebook end when they are closed').toEqual([true, true]);
 });
 
 test('labels pushed from the notebook are what an agent app\'s compute_paga groups by, and the session applied brings the graph back by them, as they are called now', async ({ page }) => {
@@ -310,6 +311,7 @@ test('labels pushed from the notebook are what an agent app\'s compute_paga grou
   };
   const host = start(['-c', HOST, APP_ORIGIN, path.join(agents, 'web')], env, { console: true });
   let app = null;
+  let ended;
   try {
     const { url } = await host.next(() => true, 120_000);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -344,12 +346,10 @@ test('labels pushed from the notebook are what an agent app\'s compute_paga grou
     });
     expect(errors).toEqual([]);
   } finally {
-    const ended = child => (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));
-    app?.child.stdin.end();
-    host.child.stdin.end();
-    await Promise.all([app === null ? null : ended(app.child), ended(host.child)]);
+    ended = await Promise.all([app, host].filter(each => each !== null).map(each => each.close()));
     rmSync(agents, { recursive: true, force: true });
   }
+  expect(ended, 'the server and the notebook end when they are closed').toEqual([true, true]);
 });
 
 test('cellucid mcp --open serves a file in a viewer of its own and drives it; the viewer stops with it', async ({ page }) => {
@@ -364,6 +364,7 @@ test('cellucid mcp --open serves a file in a viewer of its own and drives it; th
   const file = fileURLToPath(new URL('./fixtures/catalog/current-ui.h5ad', import.meta.url));
   // Its viewer serves on a port the system picks, as the notebook side's does: a fixed one (8765, or the next free)
   // is taken by another run's viewer on this machine once this one stops, and would answer for it below.
+  let ended;
   const app = start(['-m', 'cellucid', 'mcp', '--open', file, '--port', '0', '--no-browser', '--web-source-url', APP_ORIGIN, '--web-cache-dir', path.join(agents, 'web')], env);
   let url = null;
   try {
@@ -400,11 +401,11 @@ test('cellucid mcp --open serves a file in a viewer of its own and drives it; th
     await expect(page.locator('#agent-presence .agent-activity[data-agent="Cursor"]')).toContainText('Cursor (local)');
     expect(errors).toEqual([]);
   } finally {
-    app.child.stdin.end();
     // The app closed the server: the viewer it opened stops, and its page says so.
-    await (app.child.exitCode !== null ? Promise.resolve() : new Promise(resolve => app.child.once('exit', resolve)));
+    ended = await app.close();
     rmSync(agents, { recursive: true, force: true });
   }
+  expect(ended, 'the server ends when its app closes it').toBe(true);
   // Its server answers no more.
   const health = `${new URL(url).origin}/_cellucid/health`;
   await expect(fetch(health)).rejects.toThrow();

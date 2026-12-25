@@ -18,6 +18,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { BROWSER_FEATURES } from '../assets/js/app/startup-failure.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SOURCES = path.join(ROOT, 'assets/js');
@@ -38,7 +39,7 @@ function sourceFiles(dir = SOURCES) {
 }
 
 const files = sourceFiles().map(full => ({
-  name: path.relative(SOURCES, full).split(path.sep).join('/'),
+  name: relativePath(SOURCES, full),
   text: readFileSync(full, 'utf8'),
 }));
 

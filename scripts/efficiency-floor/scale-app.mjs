@@ -48,6 +48,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserLaunchOptions, requireHardwareRenderer } from '../lib/browser-launch.mjs';
+import { relativePath } from '../lib/relative-path.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = path.resolve(HERE, '..', '..');
@@ -111,7 +112,7 @@ const storeServer = createServer((request, response) => {
   servedRequests++;
   if (request.method === 'HEAD') { response.end(); return; }
   servedBytes += end - start + 1;
-  if (requestLog !== null) appendFileSync(requestLog, `${JSON.stringify({ file: path.relative(path.dirname(store), file), start, end: end + 1, t: Math.round(performance.now()) })}\n`);
+  if (requestLog !== null) appendFileSync(requestLog, `${JSON.stringify({ file: relativePath(path.dirname(store), file), start, end: end + 1, t: Math.round(performance.now()) })}\n`);
   createReadStream(file, { start, end }).pipe(response);
 });
 await new Promise(resolve => storeServer.listen(storePort, '127.0.0.1', resolve));
@@ -617,8 +618,6 @@ try {
   await step('open', async () => {
     if (pick) {
       await page.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
-      await page.locator('#welcome-modal').waitFor({ state: 'visible' });
-      await page.keyboard.press('Escape');
       await page.waitForFunction(() => document.documentElement.dataset.startupPhase === 'ready', null, { timeout: 120_000 });
       const folder = statSync(store).isDirectory() && !store.endsWith('.zarr.zip');
       const input = page.locator(folder ? '#user-data-folder-input' : '#user-data-file-input');

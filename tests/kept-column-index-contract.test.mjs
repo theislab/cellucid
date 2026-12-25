@@ -404,7 +404,7 @@ test('a run is kept in pieces of a few milliseconds of the reader thread\'s work
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
   const nRows = 10_000;
-  const nCols = 64;
+  const nCols = 128;
   const values = Float32Array.from({ length: nRows * nCols }, (_, i) => (i * 7919) % 1009);
   const bytes = new Uint8Array(values.buffer);
   // On this clock, making and writing a piece costs a millisecond for every RATE bytes of it.
@@ -433,9 +433,11 @@ test('a run is kept in pieces of a few milliseconds of the reader thread\'s work
     file: FILE, environment: disk.environment, yieldControl: async () => { turns++; },
   }));
   assert.notEqual(directory, null, 'kept');
-  // The first piece is a guess; every one after it is what the work measured makes in INDEX_SLICE_MS.
+  // The first piece is a guess, here eight times too large; by halves, every one after is soon what the work measured makes in
+  // INDEX_SLICE_MS.
   assert.ok(asked.length > 10, `${asked.length} pieces`);
-  assert.deepEqual([...new Set(asked.slice(1))], [RATE * INDEX_SLICE_MS]);
+  assert.deepEqual(asked.slice(0, 3), [8, 4, 2].map(times => times * RATE * INDEX_SLICE_MS));
+  assert.deepEqual([...new Set(asked.slice(3))], [RATE * INDEX_SLICE_MS]);
   assert.ok(turns >= asked.length, 'the reader takes its other work after each piece');
   // What is kept is the array, and each gene's checksum is its own bytes', whatever the pieces were.
   const [run] = await findKeptRuns(group, { nRows, nCols, fileRows: (start, end) => Uint32Array.from({ length: end - start }, (_, i) => start + i), pointers: null, label: 'X' }, { environment: disk.environment });
@@ -444,6 +446,48 @@ test('a run is kept in pieces of a few milliseconds of the reader thread\'s work
   const geneBytes = nRows * 4;
   assert.deepEqual([...run.kept.checks.values], Array.from({ length: nCols }, (_, c) => checksumOf(bytes.subarray(c * geneBytes, (c + 1) * geneBytes), 0)));
   run.kept.release();
+});
+
+/** By how a disk answers: the milliseconds the `n`th piece waits for it, the bytes it takes a millisecond, and the most pieces 8 MiB take then. */
+const LATE_ANSWERS = {
+  'as late each time': { waits: () => 400, rate: 65_536, most: 12 },
+  'late each time, by turns more and less': { waits: n => (n % 3 === 0 ? 550 : 250), rate: 65_536, most: 12 },
+  'late now and then': { waits: n => (n % 5 === 0 ? 500 : 0), rate: 65_536, most: 90 },
+  'late every other time, and never at once': { waits: n => (n % 2 === 0 ? 400 : 0.5), rate: 1_048_576, most: 32 },
+  'late two times in three, and never at once': { waits: n => (n % 3 === 0 ? 0.5 : 400), rate: 1_048_576, most: 32 },
+};
+
+for (const [how, { waits, rate, most }] of Object.entries(LATE_ANSWERS)) test(`a run is not kept in ever smaller pieces, each of which holds the reader for an answer of the disk, where the disk answers ${how}`, async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const nCols = 64;
+  const nnz = 2 * 1024 * 1024;
+  let now = 0;
+  const pieces = [];
+  /** An array whose pieces take this clock's time: their bytes', and the wait for the disk. */
+  const array = (name, type, values) => {
+    const bytes = new Uint8Array(values.buffer);
+    return {
+      name, type, length: values.length,
+      * pieces(nextBytes) {
+        for (let at = 0; at < bytes.length;) {
+          const end = Math.min(bytes.length, at + nextBytes());
+          pieces.push(end - at);
+          if (pieces.length > most) throw new Error('Too many pieces.');
+          now += (end - at) / rate + waits(pieces.length);
+          yield bytes.subarray(at, end);
+          at = end;
+        }
+      },
+    };
+  };
+  // The first array is a few bytes: how long they take says nothing of a whole piece.
+  const columnStart = Float64Array.from({ length: nCols + 1 }, (_, c) => c * nnz / nCols);
+  const parts = { layout: 'structure', nRows: nnz / nCols, nCols, nnz, columnStart, arrays: [array('columnStart', 'f64', columnStart), array('positions', 'u32', new Uint32Array(nnz))] };
+  const group = keptIndexGroup({ file: FILE, element: 'X', shape: [parts.nRows, nCols], order: orderKey(null, false) });
+  const directory = await onClock(() => now, () => keepRun(group, { start: 0, fileRows: null, rowPointers: null, parts }, { file: FILE, environment: disk.environment }));
+  assert.ok(pieces.length <= most, `more than ${most} pieces: ${pieces.slice(0, 8).join(', ')}… bytes`);
+  assert.notEqual(directory, null, 'kept');
 });
 
 test('csr over a slow link: the values bought with the first gene are kept with the index; a later opening reads no byte of the matrix', async t => {

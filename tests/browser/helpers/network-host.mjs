@@ -11,6 +11,8 @@
 import http from 'node:http';
 import { networkInterfaces } from 'node:os';
 
+import { listenForBrowsers } from './free-port.mjs';
+
 /** This machine's addresses on its networks (IPv4), loopback left out. @returns {string[]} */
 export function networkAddresses() {
   return Object.values(networkInterfaces()).flat().filter(each => !each.internal && each.family === 'IPv4').map(each => each.address);
@@ -31,17 +33,18 @@ const PAGE = Buffer.from('<!doctype html><html><title>Sign in to the network</ti
 /**
  * Serve files as a public host does: byte ranges, a version (`ETag`), readable by other websites. Stop it with `stop`.
  *
- * @returns {Promise<{host: string, origin: string, asked: number, broken: string[], put: (path: string, bytes: Uint8Array, version?: string) => string,
+ * @returns {Promise<{host: string, origin: string, asked: number, broken: string[], sent: Array<[string, number, number]>, put: (path: string, bytes: Uint8Array, version?: string) => string,
  *   breakAnswers: (fault: {how: string, n?: number, times?: number, about?: string}|null) => void,
  *   fallSilent: () => void, answerAgain: () => void, stop: () => Promise<void>}>}
- *   `asked`: the requests that came; `broken`: the paths whose answer broke; `put`: the address of the file from now
+ *   `asked`: the requests that came; `broken`: the paths whose answer broke; `sent`: the ranges sent whole, as `[path, start, end)`
+ *   (`versioned-host.mjs` `readsKept`); `put`: the address of the file from now
  *   on; `breakAnswers`: the `n`-th answer from now on, of the paths that hold `about`, breaks as `how` says, and
  *   `times - 1` after it; `fallSilent`: no request is answered from then on; `answerAgain`: as a host started again,
  *   which ends the connections left waiting
  */
 export async function startNetworkHost() {
   const files = new Map();
-  const served = { asked: 0, broken: [] };
+  const served = { asked: 0, broken: [], /** @type {Array<[string, number, number]>} */ sent: [] };
   let fault = null;
   /** How the answer to a request for `path` breaks, or null. */
   const fateOf = path => {
@@ -91,11 +94,13 @@ export async function startNetworkHost() {
     else if (how === 'cut') response.write(body.subarray(0, body.length >> 1), () => request.socket.destroy());
     else if (how === 'stalled') response.write(body.subarray(0, body.length >> 1));
     else if (how === 'changed') response.end(body.map((byte, at) => (at === body.length >> 1 ? byte ^ 0xff : byte)));
-    else response.end(body);
+    else {
+      served.sent.push([path, start, end + 1]);
+      response.end(body);
+    }
   });
   const [address] = networkAddresses();
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, address, resolve));
-  const host = `${address}:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`;
+  const host = `${address}:${await listenForBrowsers(server, address)}`;
   const breakAnswers = next => {
     if (next !== null && !WIRE_FAULTS.includes(next.how)) throw new TypeError(`An answer breaks as one of WIRE_FAULTS, not ${JSON.stringify(next.how)}.`);
     fault = next === null ? null : { n: 1, times: 1, about: '', ...next, seen: 0 };

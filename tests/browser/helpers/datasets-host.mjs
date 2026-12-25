@@ -19,6 +19,7 @@ import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import { absentSibling, siblingsRequired } from '../../../scripts/shared-files.mjs';
+import { listenForBrowsers } from './free-port.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DATASETS = path.join(process.env.CELLUCID_DATASETS_ROOT ?? path.resolve(HERE, '../../../../cellucid-datasets'), 'anndata');
@@ -50,7 +51,7 @@ export const SAMPLES = Object.freeze({
  * (`playwright --list`, the contracts that read the suites) loads every spec
  * file and runs none of them, and needs no sample checked out. Otherwise the
  * skip is decided as the file loads, so a test skipped for an absent sample
- * weighs nothing in Playwright's sharding.
+ * weighs nothing where Playwright shares the tests out (`--shard`).
  *
  * @param {{skip: (condition: boolean | (() => boolean), reason: string) => void, info: () => unknown}} test - Playwright's `test`
  * @param {keyof typeof SAMPLES} id
@@ -153,7 +154,8 @@ export async function serveDatasets({ held = [] } = {}) {
     else pipeline(createReadStream(file, { start, end }), response, () => {});
   });
   server.on('connection', socket => { /** @type {any} */ (socket).servedId = ++sockets; });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(Object.assign(server, { servedBetween: (from, to) => servedBetween(served, from, to) }))));
+  await listenForBrowsers(server);
+  return Object.assign(server, { servedBetween: (from, to) => servedBetween(served, from, to) });
 }
 
 /**

@@ -16,7 +16,7 @@ import { escapeHtml, unescapeHtml } from '../../utils/dom-utils.js';
 import { cutToRoom, linesWithin } from './text-measure.js';
 
 /** Left free at each end of a title, in px. */
-const END_GAP = 2;
+export const END_GAP = 2;
 
 /**
  * The titles of a layout's axes, by axis, as it gives them to Plotly (HTML
@@ -49,7 +49,7 @@ export function titlesUpdate(titles) {
 }
 
 /** `title` on one line where `room` px hold it, else on two, each at most that long. */
-function linesOf(title, font, room) {
+export function linesOf(title, font, room) {
   const [first, ...rest] = linesWithin(title, font, room);
   const lines = rest.length === 0 ? [first] : [first, title.slice(first.length).trim()];
   return lines.map(line => cutToRoom(line, font, room));

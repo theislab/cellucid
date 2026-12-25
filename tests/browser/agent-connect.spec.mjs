@@ -20,13 +20,17 @@
  * - A tool call through the relay runs as the agent: a dataset opened by
  *   name, a refusal naming what exists, a picture of the view and one of a
  *   plot, each as image content with the card's metadata.
+ * - Of two apps that ask, a press answers the one it began on.
  * - A phone's width: the panel and the dialog fit without scrolling sideways.
  */
 import { expect, test } from './helpers/test.mjs';
 import { NONE, START, TRAJECTORY, expectSettledOn, observePage, startUrl } from './helpers/dataset-loading.mjs';
-import { callUpStart, dismissWelcome } from './helpers/welcome.mjs';
+import { startOver, expectStarted } from './helpers/start.mjs';
 import { installClipboard } from './helpers/clipboard.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
+import { answerByKey, tabKey, whenQuestionDrawn } from './helpers/dialog-keys.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
+import { fingerAcross, middleOf, nextFrames, pressAcross } from './helpers/press-across.mjs';
 import { SECRET_KEY, callTool, playRelay, received } from './helpers/relay-play.mjs';
 import { resultJson } from './helpers/agent-chat.mjs';
 import { plainText } from '../../assets/js/app/agent/bridge/mcp-content.js';
@@ -39,7 +43,7 @@ const UNKNOWN_APP = Object.freeze({
 const status = page => page.locator('#agent-connect-status');
 const dialog = page => page.locator('#agent-approval-dialog');
 
-test('the approval link: its code leaves the address, Allow connects, Manage… removes it, Forget ends all', async ({ page }) => {
+test('the approval link: its code leaves the address, Allow connects, Manage… removes it, Forget ends all', async ({ page, browserName }) => {
   const errors = await observePage(page);
   const relay = await playRelay(page);
   await page.goto(`${startUrl()}#cellucid_connect=ABCD-EFGH`, { waitUntil: 'domcontentloaded' });
@@ -53,8 +57,12 @@ test('the approval link: its code leaves the address, Allow connects, Manage… 
   await expect(page.locator('#agent-approval-warnings li')).toHaveText([
     'Allow only if you asked Claude to connect just now, never for a link someone sent you.',
   ]);
-  // Deny comes first in the focus order.
+  // It opens on its words, Deny next: Enter, pressed as it comes, answers nothing.
+  await expect(page.locator('#agent-approval-who')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press(tabKey(browserName));
   await expect(page.locator('#agent-approval-deny')).toBeFocused();
+  await expect(dialog(page)).toBeVisible();
   const claim = await received(relay, 'claim');
   expect(claim.code).toBe('ABCDEFGH');
   // Claiming paired the browser: its tab secret is kept, and named the pairing in the claim.
@@ -65,23 +73,18 @@ test('the approval link: its code leaves the address, Allow connects, Manage… 
   await page.locator('#agent-approval-allow').click();
   expect(await received(relay, 'decide')).toMatchObject({ code: 'ABCDEFGH', allow: true });
   await expect(dialog(page)).toBeHidden();
-  await expect(page.locator('#notification-center')).toContainText('Claude is connected. Go back to Claude to continue.');
+  await whenNotified(page, /Claude is connected\. Go back to Claude to continue\./);
   await expect(status(page)).toHaveText('Claude connected');
   await expect(status(page)).toHaveAttribute('data-tone', 'success');
   await expect(page.locator('#agents-section')).toHaveJSProperty('open', true);
-  // Opened to approve a connection: no welcome over it.
-  await expect(page.locator('#welcome-modal')).toBeHidden();
   await expectSettledOn(page, START);
   // The relay hears which dataset the tab shows.
   await received(relay, 'state', message => message.dataset === START.name);
   // Starting over closes the dataset and leaves the connection, which hears that none is shown.
-  await callUpStart(page);
   const sent = relay.sent.length;
-  await page.locator('#welcome-modal .start-over').click();
+  await startOver(page);
   await expect(page.locator('#dataset-name')).toHaveText(NONE.name);
   await expect.poll(() => relay.sent.slice(sent).findLast(message => message.type === 'state')?.dataset).toBeNull();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#welcome-modal')).toBeHidden();
   await expect(status(page)).toHaveText('Claude connected');
 
   await page.locator('#agent-connections-open-btn').click();
@@ -100,7 +103,7 @@ test('the approval link: its code leaves the address, Allow connects, Manage… 
   await expect(page.locator('#agent-forget-no')).toBeFocused();
   await page.locator('#agent-forget-yes').click();
   await received(relay, 'forget');
-  await expect(page.locator('#notification-center')).toContainText('This browser was forgotten: every agent connection made through it has ended.');
+  await whenNotified(page, /This browser was forgotten: every agent connection made through it has ended\./);
   await page.keyboard.press('Escape');
   await expect(status(page)).toHaveText('Not connected yet');
   expect(await page.evaluate(key => localStorage.getItem(key), SECRET_KEY)).toBeNull();
@@ -111,7 +114,7 @@ test('a typed code: a wrong one is said, a typed one warns, Deny and closing the
   const errors = await observePage(page);
   const relay = await playRelay(page, { client: UNKNOWN_APP });
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
   // Never paired: nothing is dialled until the person connects.
   await expect(status(page)).toHaveText('Not connected yet');
@@ -140,7 +143,7 @@ test('a typed code: a wrong one is said, a typed one warns, Deny and closing the
   await page.locator('#agent-approval-deny').click();
   expect(await received(relay, 'decide')).toMatchObject({ code: 'ABCDEFG0', allow: false });
   await expect(dialog(page)).toBeHidden();
-  await expect(page.locator('#notification-center')).toContainText('An app on this computer was not connected.');
+  await whenNotified(page, /An app on this computer was not connected\./);
   await expect(status(page)).toHaveText('Ready · no agent yet');
 
   // A code the relay does not know: one short line, the relay's sentence in a notification.
@@ -168,12 +171,72 @@ test('a typed code: a wrong one is said, a typed one warns, Deny and closing the
   expect(errors).toEqual([]);
 });
 
+test('of two apps that ask, a press answers the one it began on: not the next, let go over it, nor with the same key pressed again', async ({ page, browserName }) => {
+  const errors = await observePage(page);
+  await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
+  await expectStarted(page);
+  await expectSettledOn(page, START);
+  await page.evaluate(async () => {
+    const { createApprovalDialog } = await import('/assets/js/app/agent/connect/approval-dialog.js');
+    const part = name => document.getElementById(`agent-approval-${name}`);
+    const parts = ['dialog', 'title', 'who', 'where', 'warnings', 'code', 'status', 'allow', 'deny'];
+    window.__answers = [];
+    window.__approvals = createApprovalDialog(Object.fromEntries(parts.map(name => [name, part(name)])), {
+      decide: async (code, allow) => { window.__answers.push(`${code} ${allow ? 'allowed' : 'denied'}`); }, decided() {}, failed() {},
+    });
+  });
+  const asked = codes => page.evaluate(list => {
+    for (const code of list) window.__approvals.ask({ code, display: code, via: 'typed', client: { agent: 'Claude', name: 'Claude', host: 'claude.ai', redirectHost: 'claude.ai', loopback: false, known: true } });
+  }, codes);
+  const gone = code => page.evaluate(which => window.__approvals.expire(which), code);
+  const answers = () => page.evaluate(() => window.__answers);
+  const code = page.locator('#agent-approval-code');
+  const allow = page.locator('#agent-approval-allow');
+
+  // The first expires under the press; the second stands there when it is let go.
+  await asked(['FIRST', 'SECOND']);
+  await pressAcross(page, allow, () => gone('FIRST'));
+  await expect(code).toHaveText('SECOND');
+  if (browserName === 'chromium') {
+    await gone('SECOND');
+    await expect(dialog(page)).toBeHidden();
+    await asked(['FIRST', 'SECOND']);
+    await fingerAcross(page, await middleOf(allow), () => gone('FIRST'));
+    await expect(code).toHaveText('SECOND');
+  }
+  await nextFrames(page);
+  expect(await answers()).toEqual([]);
+  await expect(dialog(page)).toBeVisible();
+
+  // Enter twice, and held: the first alone is answered.
+  await asked(['THIRD', 'FOURTH']);
+  await whenQuestionDrawn(dialog(page));
+  await allow.focus();
+  await page.keyboard.press('Enter');
+  await expect(code).toHaveText('THIRD');
+  await whenQuestionDrawn(dialog(page));
+  await page.keyboard.press('Enter');
+  await allow.focus();
+  await page.keyboard.down('Enter');
+  await expect(code).toHaveText('FOURTH');
+  await whenQuestionDrawn(dialog(page));
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await nextFrames(page);
+  expect(await answers()).toEqual(['SECOND allowed', 'THIRD allowed']);
+  await expect(dialog(page)).toBeVisible();
+  await answerByKey(allow);
+  await expect.poll(answers).toEqual(['SECOND allowed', 'THIRD allowed', 'FOURTH allowed']);
+  await expect(dialog(page)).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('the app a person has: one press, one question, chosen again on the next visit until another app connects', async ({ page }) => {
   const errors = await observePage(page);
   await playRelay(page);
   await page.addInitScript(installClipboard);
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
   await page.locator('#agents-section > summary').click();
   const app = page.locator('#agent-app');
@@ -186,7 +249,7 @@ test('the app a person has: one press, one question, chosen again on the next vi
   await expect(page.locator('#agent-app-open')).toHaveAttribute('href', /^claude-cli:/);
   await page.locator('#agent-app-copy').click();
   await expect(page.locator('#agent-app-next')).toHaveText('Copied: paste it in Claude Code.');
-  expect((await page.evaluate(() => window.__copied))[0]).toContain('https://www.cellucid.com/setup.md');
+  expect((await page.evaluate(() => window.__copied))[0]).toContain('https://app.cellucid.com/setup.md');
   // A sample is open, no file of the person's: the question names none.
   await expect(page.locator('#agent-app-question')).toHaveValue('Using Cellucid, analyze my file.');
   await page.locator('#agent-app-question-copy').click();
@@ -211,21 +274,25 @@ test('the app a person has: one press, one question, chosen again on the next vi
 
 test('the status line follows the link: offline and retrying, then back by itself', async ({ page }) => {
   const errors = await observePage(page);
-  const relay = await playRelay(page, { refuseFirst: 2 });
+  // The relay is down until it has been seen to be: between two tries the line may say Offline for a moment only.
+  const relay = await playRelay(page, { refuseFirst: Number.POSITIVE_INFINITY });
   // A browser paired on an earlier visit connects at once.
   await page.addInitScript(key => localStorage.setItem(key, 'A'.repeat(43)), SECRET_KEY);
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(status(page)).toHaveText(/^Offline · retrying (in ~\d+ s|now)$/);
   await expect(status(page)).toHaveAttribute('data-tone', 'warning');
+  relay.refused = 0;
   await expect(status(page)).toHaveText('Ready · no agent yet');
-  expect(relay.opened).toBe(3);
+  expect(relay.opened).toBeGreaterThan(1);
   await expectSettledOn(page, START);
   // The relay redeployed while connected: its sockets close (1012, service restart); the tab comes back by itself.
+  relay.refused = Number.POSITIVE_INFINITY;
   relay.sockets.at(-1).close({ code: 1012, reason: 'service restart' });
   await expect(status(page)).toHaveText(/^Offline · retrying/);
+  relay.refused = 0;
   await expect(status(page)).toHaveText('Ready · no agent yet');
-  expect(relay.opened).toBe(4);
+  expect(relay.sockets).toHaveLength(2);
   expect(errors).toEqual([]);
 });
 
@@ -234,7 +301,7 @@ test('a tool call through the relay runs as the agent: a dataset opened by name,
   const relay = await playRelay(page);
   await page.addInitScript(key => localStorage.setItem(key, 'B'.repeat(43)), SECRET_KEY);
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
   await expect(status(page)).toHaveText('Ready · no agent yet');
 

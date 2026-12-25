@@ -195,6 +195,70 @@ test('a request is not stalled while the link delivers bytes to other requests',
   assert.ok(time.now() >= 2500, 'the waiting request was silent for longer than the stall timeout');
 });
 
+/** A host whose body is `count` pieces, all there at once, then its end, or (`stops`) nothing more; and whether it was let go. */
+function streamingHost(count, { stops = false } = {}) {
+  const host = { asked: 0, letGo: false };
+  host.fetch = async (_url, init) => {
+    host.asked += 1;
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < count; i++) controller.enqueue(Uint8Array.of(i));
+        if (!stops) controller.close();
+        else init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
+      },
+      cancel() { host.letGo = true; },
+    }), { status: 200 });
+  };
+  return host;
+}
+
+test('a streamed body is silent only while a piece of it is waited for, never while its taker is busy with the last one', async () => {
+  const time = virtualTime();
+  const streamed = async (host, busyMs) => {
+    const clock = new ResponseClock({ clock: time.now, after: time.after });
+    const { pieces } = await fetchOnce('https://host.test/whole', {}, { fetchImpl: host.fetch, clock, stream: true, hosts: createHostBook({ now: time.now, after: time.after }) });
+    const taken = [];
+    const began = time.now();
+    // Storage made ready before the first piece, then written to: each takes far longer than a host may be silent.
+    await time.sleep(busyMs);
+    let failure = null;
+    try {
+      for await (const piece of pieces) {
+        taken.push(...piece);
+        await time.sleep(busyMs);
+      }
+    } catch (error) {
+      failure = error;
+    }
+    return { taken, failure, tookMs: time.now() - began };
+  };
+  const slow = 60_000;
+  const whole = await streamed(streamingHost(3), slow);
+  assert.equal(whole.failure, null);
+  assert.deepEqual(whole.taken, [0, 1, 2]);
+  assert.equal(whole.tookMs, 4 * slow);
+
+  // A host that does stop is found, its silence counted from when more was waited for.
+  const stopped = await streamed(streamingHost(2, { stops: true }), slow);
+  assert.deepEqual(stopped.taken, [0, 1]);
+  assert.equal(stopped.failure?.code, BYTE_SOURCE_FAILURES.STALLED);
+  assert.equal(stopped.failure.details.phase, 'body');
+  assert.ok(stopped.failure.details.silentMs < slow, `silent for ${stopped.failure.details.silentMs} ms, the taker's own time not counted`);
+});
+
+test('a streamed body left before its first piece, or after it, lets its host go', async () => {
+  for (const taken of [0, 1]) {
+    const time = virtualTime();
+    const host = streamingHost(2, { stops: true });
+    const clock = new ResponseClock({ clock: time.now, after: time.after });
+    const { pieces } = await fetchOnce('https://host.test/left', {}, { fetchImpl: host.fetch, clock, stream: true, hosts: createHostBook({ now: time.now, after: time.after }) });
+    for (let i = 0; i < taken; i++) await pieces.next();
+    await pieces.return();
+    assert.equal(host.letGo, true, `${taken} taken`);
+    assert.deepEqual(await pieces.next(), { done: true, value: undefined });
+  }
+});
+
 test('an answer that reached the page by the end of the stall timeout is taken, not aborted and asked again', async () => {
   // The answer and the stall watch's last look are due at the same instant,
   // the look first: as on a page whose thread was busy past the timeout while

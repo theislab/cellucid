@@ -15,9 +15,9 @@
  */
 
 /** The day the prices below stood on the providers' pages. */
-const PRICES_AS_OF = '2026-12-23';
+const PRICES_AS_OF = '2026-12-25';
 
-/** That day in words ("December 23, 2026"). */
+/** That day in words ("December 25, 2026"). */
 export function pricesDay() {
   return new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(PRICES_AS_OF));
 }

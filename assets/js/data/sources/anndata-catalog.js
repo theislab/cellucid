@@ -89,7 +89,7 @@ import {
 } from '../anndata-cellucid-metadata.js';
 import { describeRemoteFile } from './remote-file.js';
 import { getProviderRegistry } from './registry.js';
-import { UncheckedCopy, askOrCopy, copyAccess, openingOrCopy } from '../link-copy.js';
+import { COPY_UNREAD, UncheckedCopy, askOrCopy, copyAccess, openingOrCopy } from '../link-copy.js';
 import { keepDatasetList, keepsAnyOf, keptDatasetList } from '../kept/link-copies.js';
 import { releaseSourceAccessesOf } from './access.js';
 import { storeIdentityOf } from './store-identity.js';
@@ -366,7 +366,7 @@ export async function fetchAnnDataCatalog(baseUrl, sourceType, signal, { askOnce
     ask: asked => read(asked, askOnce),
     async copy({ why, asking }) {
       const kept = await keptDatasetList(url);
-      if (kept === null) return null;
+      if (!kept) return kept;
       const catalog = validateAnnDataCatalog(kept.list, baseUrl, sourceType);
       // Read again once for every dataset that asks for it, first by the request still under way.
       const again = new SharedWorks({ keep: true });
@@ -639,11 +639,16 @@ export class AnnDataCatalog {
     // downloads it whole, once (`whole-download.js`), saying so up front.
     if (!listing) return { source: { file: await wholeEntry(resource, entry, { signal, opening, transferKeyOf }) }, keep };
     const kept = await keptCopyOf(resource, { format: entry.form.format });
-    if (kept !== null) return { source: { file: kept }, keep };
+    if (kept) return { source: { file: kept }, keep };
     releaseSourceAccessesOf({ file: resource });
+    const onlyWhole = `${resource.compression === undefined ? `${new URL(entry.url).host} serves ${entry.path}` : `${entry.path} can be read`} ` +
+      `only whole (${downloadReason(resource, 'its host')})`;
+    // A storage that says nothing has not said that nothing is kept: no download is advised for it.
+    if (kept === undefined) {
+      throw explainedFailure(`${onlyWhole}. ${COPY_UNREAD}`, 'link-copy-unread', this._sourceType, { datasetId: entry.id, url: entry.url });
+    }
     throw explainedFailure(
-      `${resource.compression === undefined ? `${new URL(entry.url).host} serves ${entry.path}` : `${entry.path} can be read`} ` +
-      `only whole (${downloadReason(resource, 'its host')}), so the ` +
+      `${onlyWhole}, so the ` +
       `catalog cannot read what it holds without downloading all of it (${formatBytes(resource.size)}). Open the ` +
       `file by its own link, which downloads it once and keeps it, or host the catalog where parts of files are ` +
       'served (GitHub, Zenodo, Hugging Face, a static web server).',
@@ -669,7 +674,7 @@ export class AnnDataCatalog {
       host,
       checkedAt: list.checkedAt,
       why: list.why,
-      held: await keepsAnyOf(storeIdentityOf(store)),
+      held: () => keepsAnyOf(storeIdentityOf(store)),
       ask: async signal => {
         const now = (await list.ask(signal)).datasets.find(({ id }) => id === entry.id);
         if (now === undefined) {

@@ -20,7 +20,7 @@ import path from 'node:path';
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { openZarrFolder } from './helpers/dataset-drop.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { keptStoreDirectories, workersKeepFiles } from './helpers/origin-storage.mjs';
 
@@ -62,7 +62,7 @@ async function writeFolder(directory) {
 
 async function start(page) {
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
 }
@@ -103,18 +103,16 @@ function shownGene(page) {
  * tells of: the matrix passes among them (`matrix.mtx: genes of N cells`).
  */
 async function recordReadActivities(page) {
-  await page.evaluate(async () => {
-    const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
+  await page.evaluate(() => {
     window.__readActivities = new Map();
-    getReadActivityLog().subscribe(activity => window.__readActivities.set(activity.id, activity));
+    window._cellucidReads.subscribe(activity => window.__readActivities.set(activity.id, activity));
   });
 }
 
 /** The passes over the matrix the page was told of. */
 function matrixPasses(page) {
-  return page.evaluate(async () => {
-    const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
-    getReadActivityLog().flush();
+  return page.evaluate(() => {
+    window._cellucidReads.flush();
     return [...window.__readActivities.values()].map(({ label }) => label).filter(label => /^matrix\.mtx: genes of /.test(label));
   });
 }

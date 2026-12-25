@@ -16,6 +16,7 @@ import { toCleanString, exceedsCodePointLimit } from '../../../../utils/clean-st
 import { createDomId } from '../../../utils/dom-id.js';
 import { cancel, cancelled, onAbort } from '../../../../utils/abort.js';
 import { ContractError, failureDetails, failureSentence, sayFailure } from '../../../../utils/errors.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { focusField } from '../../core/focus-field.js';
 import {
   createModalFocusKey,
@@ -302,10 +303,10 @@ export function buildVotingDetail({
     formBox.setAttribute('aria-busy', busy ? 'true' : 'false');
     for (const entry of searchButtons) {
       entry.button.disabled = !canInteract || busy;
-      entry.button.textContent =
+      writeText(entry.button,
         busy && entry.button === ownerButton
           ? 'Searching…'
-          : entry.idleText;
+          : entry.idleText);
     }
   };
   const removeSearchPanel = () => {

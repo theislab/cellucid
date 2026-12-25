@@ -14,6 +14,8 @@ import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { relativePath } from '../../scripts/lib/relative-path.mjs';
+
 function modulesBelow(folder) {
   const found = [];
   for (const name of readdirSync(folder).sort()) {
@@ -39,7 +41,7 @@ for (const module of modules) {
     linked += 1;
   } catch (error) {
     if (isLinkFailure(error)) {
-      failures.push({ module: path.relative(folder, module), message: String(error.message) });
+      failures.push({ module: relativePath(folder, module), message: String(error.message) });
     } else {
       linked += 1;
     }

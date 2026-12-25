@@ -28,6 +28,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 const SCANNED = ['data', 'formats', 'workers'];
 
@@ -334,7 +336,7 @@ test('every typed array sized by the dataset is made by allocateTypedArray', asy
   const used = new Set();
   for (const dir of SCANNED) {
     for (const file of await sources(path.join(ROOT, dir))) {
-      const relative = path.relative(ROOT, file).split(path.sep).join('/');
+      const relative = relativePath(ROOT, file);
       const allowed = ALLOWED.find(entry => entry.file === relative);
       for (const site of unboundedAllocations(await readFile(file, 'utf8'))) {
         if (allowed?.allocations.includes(site.allocation)) used.add(`${relative}: ${site.allocation}`);

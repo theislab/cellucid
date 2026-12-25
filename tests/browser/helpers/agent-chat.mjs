@@ -8,7 +8,7 @@
 import { asLists } from '../../../assets/js/app/agent/bridge/result-tables.js';
 import { expect } from './test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './origins.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { waitForHistory } from './state-history.mjs';
 
 /** What a tool result holds: the JSON between its data tags (`relay-protocol.js` `RESULT_DATA_TAGS`), its tables as lists (`result-tables.js`). */
@@ -68,7 +68,7 @@ export async function releaseHold(page, name) {
 
 export async function openAgentDataset(page) {
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
 }

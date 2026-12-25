@@ -21,6 +21,7 @@
 import { FIGURE_EXPORT_SETTING_RANGES } from '../../../exports/figure/session-settings.js';
 import { formatMm } from '../../../exports/figure/figure-size.js';
 import { onAbort } from '../../../../utils/abort.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { LETTER_PT, PAGE_FONT, PANEL_GAP_MM, ROUNDING_MM, TEXT_LINE, TEXT_PT, markOf, panelsOf, placeUnder, placesToMove, rowsWithMoved, sharesWithBorder } from '../../../figure-page/page.js';
 import { createEmptyState, createDecimalInput, createIconButton, ICONS, readDecimalInput, writeDecimalInput } from '../../components/controls.js';
 import { shapeMarkup } from '../../components/shape.js';
@@ -241,7 +242,7 @@ export function createFigurePageSheet({ figurePage, act, documentRef, signal }) 
   }
 
   /** A text written on the sheet: a panel's (`id`), or a new one's under the last row (null). */
-  function writeText(id) {
+  function editText(id) {
     const panel = id === null ? null : panelsOf(figurePage.value()).find(each => each.id === id);
     const area = /** @type {HTMLTextAreaElement} */ (make('textarea', 'figure-page-writing'));
     area.value = panel?.text ?? '';
@@ -293,11 +294,11 @@ export function createFigurePageSheet({ figurePage, act, documentRef, signal }) 
     const tools = make('div', 'figure-page-tools', item);
     const grip = createRowGrip(documentRef, 'panel', panel.title);
     const change = text
-      ? createIconButton({ label: 'Write the text', icon: ICONS.rename, onClick: () => writeText(id) })
+      ? createIconButton({ label: 'Write the text', icon: ICONS.rename, onClick: () => editText(id) })
       : createIconButton({ label: 'Draw again', icon: shapeMarkup('refresh'), className: 'figure-page-again', onClick: () => { void act('figure.panel.set', { panel: id, draw: true }); } });
     const remove = createIconButton({ label: 'Take off the page', icon: ICONS.delete, tone: 'danger', onClick: () => { void act('figure.panel.remove', { panel: id }); } });
     tools.append(grip, change, remove);
-    if (text) item.addEventListener('dblclick', () => writeText(id), { signal });
+    if (text) item.addEventListener('dblclick', () => editText(id), { signal });
 
     item.addEventListener('pointerdown', event => {
       const on = /** @type {Element} */ (event.target);
@@ -351,7 +352,7 @@ export function createFigurePageSheet({ figurePage, act, documentRef, signal }) 
       entry.body.style.fontSize = px(TEXT_PT * MM_PER_PT);
       entry.body.style.lineHeight = String(TEXT_LINE);
       const lines = (at.lines ?? []).join('\n');
-      if (entry.body.textContent !== lines) entry.body.textContent = lines;
+      writeText(entry.body, lines);
       entry.change.setAttribute('aria-label', `Write ${words}`);
       return;
     }
@@ -487,7 +488,7 @@ export function createFigurePageSheet({ figurePage, act, documentRef, signal }) 
   return {
     root,
     draw,
-    writeText,
+    editText,
     /** Which panels are out of date, and why. @param {Map<string, string[]>} next */
     setChanges(next) {
       changes = next;

@@ -11,6 +11,12 @@
  * compiling from the bytes is no slower than from the stream in Chromium,
  * Firefox and WebKit (developer doc 21, the decoders' module).
  *
+ * It is made with the constructor, on the thread that asked: a worker that
+ * waits for `WebAssembly.compile` can sleep on once it is compiled, since an
+ * engine may lose the wake-up, and a read then stands still until something
+ * else is sent to that worker (developer doc 21, no promise of the engine's
+ * compiler is waited for). The constructor takes these modules no longer.
+ *
  * A `file:` address (Node: the tests, the measuring scripts) is read from
  * disk.
  *
@@ -32,7 +38,7 @@ export async function compileWasmModule(url, options) {
   if (url.protocol === 'file:') {
     const { readFileSync } = globalThis.process.getBuiltinModule('node:fs');
     const { fileURLToPath } = globalThis.process.getBuiltinModule('node:url');
-    return WebAssembly.compile(readFileSync(fileURLToPath(url)));
+    return new WebAssembly.Module(readFileSync(fileURLToPath(url)));
   }
-  return WebAssembly.compile(await pageFileBytes(url, options));
+  return new WebAssembly.Module(await pageFileBytes(url, options));
 }

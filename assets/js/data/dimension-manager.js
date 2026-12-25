@@ -1,5 +1,5 @@
 /**
- * Dimension Manager - the layout registry of the cellucid viewer.
+ * Dimension Manager - the layout registry of the Cellucid viewer.
  *
  * A *layout* is one embedding the viewer can place cells with: an exact
  * `layoutKey`, its dimension (1, 2 or 3), and where its coordinates come from.

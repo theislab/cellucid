@@ -53,6 +53,7 @@ import { drawnLegendModel, drawsMissing } from './utils/drawn-legend.js';
 import { figureHighlightLegend } from './utils/highlight-legend.js';
 import { figurePaperRenderState, ownFigurePaper } from './utils/figure-ink.js';
 import { legendEntries } from './components/legend-builder.js';
+import { yieldToFrame } from '../../../../utils/next-frame.js';
 import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
 import { createSlicedYield, finishStepsInSlices } from '../../../analysis/shared/concurrency-utils.js';
 import { measureCellsSteps, unionCellsFrames } from './utils/cells-frame.js';
@@ -382,18 +383,12 @@ function singleViewFrame(payload, laid) {
  * @param {{planFor: (viewId: string) => Promise<import('./components/paga-figure.js').FigurePagaGraph|null>}} options.pagaOverlay -
  *   the PAGA graph's controls (`ui/modules/paga-overlay-controls.js`): each
  *   view's plan as the screen draws it
- * @param {() => Promise<void>} [options.vectorFieldDrawn] - once the vector
- *   field's draw under way has ended (`ui/modules/velocity-overlay-controls.js`
- *   `whenDrawn`); left out by a page that draws none
- * @param {() => void} [options.settleSmoke] - build the smoke cloud on screen
- *   again now when what it is made of changed (`ui/modules/render-controls.js`);
- *   left out by a page that draws none
  * @param {import('../../../../data/data-source-manager.js').DataSourceManager | null} [options.dataSourceManager]
  * @param {() => string|null} [options.shownDatasetName] - the name the
  *   Dataset box shows (`dataset-card.js` `shownName`): an open dataset's, or
  *   synthetic cells' (which no source holds); a figure's file is named by it
  */
-export function createFigureExportEngine({ state, viewer, pagaOverlay, vectorFieldDrawn = async () => {}, settleSmoke = () => {}, dataSourceManager = null, shownDatasetName = () => null }) {
+export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourceManager = null, shownDatasetName = () => null }) {
   if (typeof pagaOverlay?.planFor !== 'function') {
     throw new TypeError('Figure export draws the PAGA graph the screen draws: it needs the PAGA controls (planFor).');
   }
@@ -855,9 +850,6 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, vectorFie
     const fields = new Map();
     const shown = readShownVectorFieldOverlay(typeof document === 'undefined' ? null : document);
     if (shown === null) return fields;
-    // Another embedding, a section turned over: the screen draws the field again once it is read there.
-    await awaitFigureExportAbortable(signal, vectorFieldDrawn());
-    throwIfFigureExportAborted(signal);
     const field = state.getAvailableVectorFields().find(each => each.id === shown.fieldId);
     if (field === undefined) {
       throw new Error(`Figure export cannot find the vector field "${shown.fieldId}" the overlay shows.`);
@@ -1125,11 +1117,17 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, vectorFie
 
     // What has to be read is read first: the vector field each panel shows
     // (the reader's arrays are shared and fixed for these cells), then the
-    // PAGA graph each draws, as the screen draws it.
-    const readOverlays = () => readBesideViews(() => viewsNow().views.map(view => view.id), async viewIds => ({
-      vectorFields: await readFigureVectorFields(viewIds, signal),
-      pagaGraphs: await readFigurePagaGraphs(viewIds, signal),
-    }), signal);
+    // PAGA graph each draws, as the screen draws it. Last, what lies
+    // behind the cells and is made of them beside the frames: the background's
+    // shadow and tints, and the color of a tissue's images under them.
+    const readOverlays = () => readBesideViews(() => viewsNow().views.map(view => view.id), async viewIds => {
+      const read = {
+        vectorFields: await readFigureVectorFields(viewIds, signal),
+        pagaGraphs: await readFigurePagaGraphs(viewIds, signal),
+      };
+      while (viewIds.some(viewId => viewer.isBackdropBehind(viewId))) await awaitFigureExportAbortable(signal, yieldToFrame());
+      return read;
+    }, signal);
     let overlays = await readOverlays();
     while (!overlays.current()) overlays = await readOverlays();
     // Nothing waits from here until every view is copied: the figure is of
@@ -1159,7 +1157,6 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, vectorFie
     const ownedCopies = newOwnedCopies();
     // The smoke cloud, shown in one view and in place of all else it draws of
     // its cells: no overlay and no highlighted cell is drawn with it.
-    settleSmoke();
     const smoke = figureSmokeOf(viewer);
     const selection = smoke === null ? figureSelection(signal) : NOTHING_HIGHLIGHTED;
     const payloadViews = [];
@@ -1713,7 +1710,6 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, vectorFie
     const vid = assertFigureExportViewId(viewId);
     const { requestPlotPointsAlone } = await loadAppCode(() => import('./renderers/plot-points.js'));
     return whileSmokeHolds(() => takeViewsWhole(() => {
-      settleSmoke();
       const smoke = figureSmokeOf(viewer);
       const selection = smoke === null ? figureSelection(signal) : NOTHING_HIGHLIGHTED;
       const view = getViewSnapshot(

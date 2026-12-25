@@ -2,16 +2,16 @@
  * The notification stack stands on the bottom edge, so a card leaving would let
  * every card above it fall by its height: a person pressing one card's Dismiss
  * as a card below it leaves would have the button move from under the pointer
- * before the release, and the click would land on the plot behind. While the
- * pointer is
- * over the stack a card that leaves keeps its place, the earlier-messages
- * control under the stack waits, and the stack keeps its width (it is as wide
- * as its widest card, so a wider card arriving would move every card's
- * buttons sideways); once the pointer leaves, the stack closes up
- * (`notification-center.js` `_holdStackUnderPointer`). A card sliding in
- * reaches past the stack's edge, and the stack is clipped, never scrolled, so
- * bringing a control into view does not move the cards sideways either
- * (`components/_notifications.css`).
+ * before the release, and the click would land on the plot behind. So would a
+ * card above a job that ends, by the row of that job's Cancel. While the
+ * pointer is over the stack a card that leaves keeps its place, one that
+ * changes stays at least as tall, the earlier-messages control under the stack
+ * waits, and the stack keeps its width (it is as wide as its widest card, so a
+ * wider card arriving would move every card's buttons sideways); once the
+ * pointer leaves, the stack closes up (`notification-center.js`
+ * `_holdStackUnderPointer`). A card sliding in reaches past the stack's edge,
+ * and the stack is clipped, never scrolled, so bringing a control into view
+ * does not move the cards sideways either (`components/_notifications.css`).
  *
  * Over an open dialog the cards live inside it, or they would be inert, and
  * stand beside its card, never over it: right of it, left, below or above.
@@ -26,24 +26,21 @@ import { expect, test } from './helpers/test.mjs';
 import { openDatasetAsAgent } from './helpers/agent-dataset-open.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { dismissWelcome, publishSite, shownWelcome, visitSite } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const APP_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&acceptance=notification-stack-under-pointer`;
 
-async function openQuietApp(page) {
-  await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+async function openQuietApp(page, url = APP_URL) {
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await expectStarted(page);
   await waitForPageAtRest(page);
   await clearStack(page);
 }
 
-/** Dismiss every card, clear the earlier messages, and take the pointer off the stack: nothing is left in it. */
+/** Clear every notice and take the pointer off the stack: nothing is left in it, no place kept either. */
 async function clearStack(page) {
-  await page.evaluate(async () => {
-    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-    getNotificationCenter().dismissAll();
-    /** @type {HTMLButtonElement|null} */ (document.querySelector('#notification-center .notification-overflow-clear'))?.click();
-  });
+  await clearNotices(page);
   await page.mouse.move(5, 5);
   await expect(page.locator('#notification-center > *')).toHaveCount(0);
 }
@@ -54,6 +51,18 @@ function showCards(page, messages) {
     const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
     return list.map(message => getNotificationCenter().info(message, { duration: 0 }));
   }, messages);
+}
+
+/**
+ * Show a card that leaves by itself after `duration` ms, and wait until it has. That it stood there is read in the turn
+ * that shows it: its time can be over before the page is asked again.
+ */
+async function comesAndGoes(page, message, duration) {
+  expect(await page.evaluate(async ([text, ms]) => {
+    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+    return document.getElementById(getNotificationCenter().info(text, { duration: ms })) !== null;
+  }, [message, duration])).toBe(true);
+  await expect(card(page, message)).toHaveCount(0);
 }
 
 function dismissCard(page, id) {
@@ -79,7 +88,7 @@ async function centreOf(locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
 }
 
-test('cards under the pointer stay where they are: one pressed while another leaves or a wider one arrives, one brought into view while another slides in, the gaps of the stack, and the earlier-messages control', async ({ page }) => {
+test('cards under the pointer stay where they are: one pressed while another leaves, a job below it ends or a wider one arrives, one brought into view while another slides in, the gaps of the stack, and the earlier-messages control', async ({ page }) => {
   await openQuietApp(page);
 
   await test.step('a card leaving below the pointer does not move the card being pressed', async () => {
@@ -99,6 +108,38 @@ test('cards under the pointer stay where they are: one pressed while another lea
     // The press and the release met on the same button, so it was a click.
     await expect(card(page, 'Upper card')).toHaveCount(0);
     await expect(card(page, 'Middle card')).toHaveCount(1);
+  });
+
+  await test.step('a job ending below the pointer, its Cancel gone with it, does not move the Cancel being pressed', async () => {
+    for (const end of ['complete', 'fail', 'cancelled']) {
+      await clearStack(page);
+      await page.evaluate(async () => {
+        const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+        window.__lowerJob = getNotificationCenter().loading('Lower job', { onCancel: () => {} });
+        window.__upperJobCancels = 0;
+        getNotificationCenter().loading('Upper job', { onCancel: () => { window.__upperJobCancels += 1; } });
+      });
+      const lower = card(page, 'Lower job');
+      const cancel = card(page, 'Upper job').locator('[data-role="cancel"]');
+      await settled(card(page, 'Upper job'));
+      const tall = (await centreOf(lower)).box.height;
+
+      const before = await centreOf(cancel);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      await page.evaluate(async how => {
+        const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+        getNotificationCenter()[how](window.__lowerJob, 'What came of the lower job.');
+      }, end);
+      await expect(lower.locator('[data-role="cancel"]')).toHaveCount(0);
+      expect((await centreOf(cancel)).box, `the pressed Cancel stayed under the pointer: ${end}`).toEqual(before.box);
+      await page.mouse.up();
+      expect(await page.evaluate(() => window.__upperJobCancels), end).toBe(1);
+
+      // Off the stack, a job that has ended is as tall as what it says.
+      await page.mouse.move(5, 5, { steps: 4 });
+      await expect.poll(async () => (await centreOf(lower)).box.height).toBeLessThan(tall);
+    }
   });
 
   await test.step('a wider card arriving does not move the button being pressed sideways', async () => {
@@ -210,13 +251,7 @@ test('cards under the pointer stay where they are: one pressed while another lea
       await showCards(page, ['Card 1', 'Card 2', 'Card 3', 'Card 4', 'Card 5', 'Card 6']);
       await page.locator(`#notification-center .notification-overflow-${pressed}`).click();
       await page.mouse.move(5, 5, { steps: 4 });
-      const brief = `After ${pressed}`;
-      await page.evaluate(async message => {
-        const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-        getNotificationCenter().info(message, { duration: 1000 });
-      }, brief);
-      await settled(card(page, brief));
-      await expect(card(page, brief)).toHaveCount(0);
+      await comesAndGoes(page, `After ${pressed}`, 1000);
     }
   });
 });
@@ -328,7 +363,7 @@ test('over an open dialog the cards stand beside it, follow it and the window, a
     await expect.poll(shown).toEqual([]);
     await expect(line).toBeVisible();
     await expect(line).toHaveText(/\b4\b.*\b1 failed\b/);
-    expect(await besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
 
     await line.click();
     await expect(card(page, 'Export failed')).toBeVisible();
@@ -360,6 +395,9 @@ test('over an open dialog the cards stand beside it, follow it and the window, a
     // The larger window has room for the card folded until now, so the cards have been placed in it once that one shows.
     await expect(card(page, 'Card 1')).toBeVisible();
     await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+    // The two cards put away before have gone and none eases in: the stack closes up only then.
+    for (const gone of ['Export failed', 'Card 5']) await expect(card(page, gone)).toHaveCount(0);
+    await cardsAtRest(page);
     const pointed = card(page, 'Card 2');
     const before = await centreOf(pointed);
     await page.mouse.move(before.x, before.y);
@@ -381,12 +419,7 @@ test('over an open dialog the cards stand beside it, follow it and the window, a
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await page.mouse.move(5, 5);
-    await page.evaluate(async () => {
-      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-      getNotificationCenter().info('Gone by itself', { duration: 200 });
-    });
-    await expect(card(page, 'Gone by itself')).toHaveCount(1);
-    await expect(card(page, 'Gone by itself')).toHaveCount(0);
+    await comesAndGoes(page, 'Gone by itself', 200);
     await expect.poll(async () => {
       const { right, bottom } = await stackInsets(page);
       return { right, bottom };
@@ -433,20 +466,23 @@ test('over a dialog that fills a phone, the cards and an agent\'s question are e
   await expect(card(page, 'Card 1')).toBeVisible();
 });
 
-test('over the start\'s window the cards stand beside its card, and on a phone it fills they are one line under it', async ({ page }) => {
-  // A dialog drawn as a layer over the whole window: its card is what the cards stand beside, and in a window
+test('over a dialog drawn as a layer the cards stand beside its card, and on a phone it fills they are one line under it', async ({ page }) => {
+  // The GitHub sync dialog covers the whole window: its card is what the cards stand beside, and in a window
   // 1100 px wide it reaches where they stand without a dialog.
+  await openQuietApp(page, `${APP_URL}&dataset=current-ui`);
   await page.setViewportSize({ width: 1100, height: 800 });
-  await publishSite(page, { listed: 14 });
-  await visitSite(page);
-  await expect(shownWelcome(page).locator('.start-sample-row[data-sample-id]')).toHaveCount(14);
+  await page.locator('#community-annotation-section > summary').click();
+  await page.locator('#community-annotation-section').getByRole('button', { name: 'Connect repo', exact: true }).click();
+  const layer = page.locator('dialog.dialog-layer[open]');
+  await expect(layer).toBeVisible();
   await showCards(page, [long('Card 1'), long('Card 2'), long('Card 3')]);
   await settled(card(page, 'Card 3'));
-  await expect.poll(() => besideDialog(page, '#welcome-modal .welcome-content')).toEqual({ over: [], outside: [] });
+  const sheet = 'dialog.dialog-layer[open] .community-annotation-modal';
+  await expect.poll(() => besideDialog(page, sheet)).toEqual({ over: [], outside: [] });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.notification-overflow-toggle')).toBeVisible();
-  await expect.poll(() => besideDialog(page, '#welcome-modal .welcome-content')).toEqual({ over: [], outside: [] });
+  await expect.poll(() => besideDialog(page, sheet)).toEqual({ over: [], outside: [] });
   await page.keyboard.press('Escape');
-  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await expect(layer).toHaveCount(0);
   await expect(card(page, 'Card 3')).toBeVisible();
 });

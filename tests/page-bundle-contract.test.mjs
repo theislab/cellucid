@@ -21,6 +21,7 @@ import {
   buildPageBundle,
   externalImports,
   stalePageFiles,
+  startCuts,
 } from '../scripts/build-page-bundle.mjs';
 import { contentTypeForAssetPath, renderPageBoot } from '../scripts/generate-web-asset-inventory.mjs';
 import { createHash } from 'node:crypto';
@@ -60,9 +61,42 @@ test('the boot script names the bundle entry and every file it imports at startu
     }
   }
   assert.deepEqual([...reached].sort(), built.preload);
-  const onDemand = [...code(built.entry).matchAll(/import\("\.\/([^"]+)"\)/g)].map(match => `${PAGE_DIR}/${match[1]}`);
-  assert.ok(onDemand.length > 0, 'the entry imports parts on demand');
-  for (const path of onDemand) assert.ok(built.files.has(path), path);
+  const start = [built.entry, ...built.preload];
+  const onDemand = start.flatMap(path => [...code(path).matchAll(/import\("\.\/([^"]+)"\)/g)].map(match => `${PAGE_DIR}/${match[1]}`));
+  assert.ok(onDemand.length > 0, 'the start imports parts on demand');
+  for (const path of onDemand) assert.ok(built.files.has(path) && !start.includes(path), path);
+});
+
+test('the start is a few files, none of which holds a large part of it', () => {
+  // Every file is one more answer, compile and link before the first view, and a file is compiled by one thread: the
+  // build divides the start (`startCuts`) however many parts share its modules.
+  const sizes = [built.entry, ...built.preload].map(path => built.files.get(path).length);
+  const whole = sizes.reduce((sum, size) => sum + size, 0);
+  assert.ok(sizes.length <= 24, `the start is ${sizes.length} files`);
+  assert.ok(Math.max(...sizes) <= whole / 3, `the largest file of the start holds ${Math.max(...sizes)} of its ${whole} bytes`);
+  // Nothing is written that no page asks for: every file is the start's or reached from it on demand.
+  const code = path => built.files.get(path).toString('utf8');
+  const asked = new Set([built.entry]);
+  for (const path of asked) for (const [, name] of code(path).matchAll(/"\.\/([\w.-]+\.js)"/g)) if (built.files.has(`${PAGE_DIR}/${name}`)) asked.add(`${PAGE_DIR}/${name}`);
+  assert.deepEqual([...built.files.keys()].filter(path => path.endsWith('.js') && !asked.has(path)), []);
+});
+
+test('a start is divided where that leaves it cheapest, and alike whatever order its modules are given in', () => {
+  // An entry over two modules of one size and one they share. Cut at one of the two and at the shared one, each stands in
+  // a file of its own and the entry goes with the other; cut at both, the entry's few bytes would be a fourth file.
+  const graph = names => ({
+    inputs: Object.fromEntries(names.map(name => [name, {
+      imports: ({ [PAGE_ENTRY]: ['a.js', 'b.js'], 'a.js': ['shared.js'], 'b.js': ['shared.js', 'small.js'] }[name] ?? [])
+        .map(path => ({ path, kind: 'import-statement' })),
+    }])),
+    outputs: { 'page.js': { inputs: { [PAGE_ENTRY]: { bytesInOutput: 10 }, 'a.js': { bytesInOutput: 1_000_000 }, 'b.js': { bytesInOutput: 1_000_000 }, 'shared.js': { bytesInOutput: 900_000 }, 'small.js': { bytesInOutput: 100 } } } },
+  });
+  const names = [PAGE_ENTRY, 'a.js', 'b.js', 'shared.js', 'small.js'];
+  const cuts = startCuts(/** @type {any} */ (graph(names)));
+  assert.deepEqual(cuts, ['a.js', 'shared.js']);
+  assert.deepEqual(startCuts(/** @type {any} */ (graph([...names].reverse()))), cuts);
+  // One module alone cannot be divided.
+  assert.deepEqual(startCuts(/** @type {any} */ ({ inputs: { [PAGE_ENTRY]: { imports: [] } }, outputs: {} })), []);
 });
 
 test('a bundle file is named by its content and maps back to the shipped sources', async () => {

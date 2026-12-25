@@ -1,7 +1,8 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
 
@@ -37,8 +38,8 @@ test('a module that fails to download says so instead of starting forever', asyn
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('data-failure', 'code');
   await expect(failure).toHaveAttribute('data-code-failure', 'download');
-  await expect(failure.locator('.welcome-title')).toHaveText('Cellucid could not load');
-  await expect(failure.locator('.welcome-details-text')).toContainText('did not download');
+  await expect(failure.locator('.brand-title')).toHaveText('Cellucid could not load');
+  await expect(failure.locator('.brand-details-text')).toContainText('did not download');
   await expect(failure.getByRole('link', { name: 'Try again' })).toBeVisible();
   await expect(failure).toBeFocused();
   // No module ran, and the head's classic scripts still took the connect code and the sign-in's answer out of the
@@ -68,12 +69,14 @@ test('a module that fails to download says so instead of starting forever', asyn
 });
 
 const ANALYSIS_CODE = '**/assets/js/app/analysis/comparison-module.js?v=*';
+const ENGINE_CODE = '**/assets/js/app/compute/engine.js?v=*';
 const ENTRY_CODE = '**/assets/js/app/main.js?v=*';
 const ANALYSIS_FAILED = 'The analysis tools could not load';
 
 /**
  * Hold every request for `pattern` until `release()` fails it, as a
- * connection that drops would: `requested` resolves with the first one's URL.
+ * connection that drops would, or `answer()` lets it through: `requested`
+ * resolves with the first one's URL.
  */
 async function holdCode(page, pattern) {
   const held = [];
@@ -89,6 +92,10 @@ async function holdCode(page, pattern) {
       // A request the leaving page stopped itself (WebKit) is handled already.
       await Promise.all(held.splice(0).map(route => route.abort('connectionfailed').catch(() => {})));
       // Later requests (the next page's) load.
+      await page.unroute(pattern);
+    },
+    async answer() {
+      await Promise.all(held.splice(0).map(route => route.continue().catch(() => {})));
       await page.unroute(pattern);
     },
   };
@@ -137,15 +144,43 @@ test('analysis tools that do not load say so', async ({ page }) => {
   expect(errors.filter(text => text.includes(ANALYSIS_FAILED))).toHaveLength(1);
 });
 
+test('the page says that the code it loads behind its first view has arrived once all of it has, Compute\'s engine as well as the analysis tools', async ({ page }) => {
+  const errors = consoleErrors(page);
+  const engine = await holdCode(page, ENGINE_CODE);
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await engine.requested;
+  await page.waitForFunction(() => window._comparisonModule !== undefined);
+  await expect(page.locator('html')).not.toHaveAttribute('data-code-arrived', /.*/);
+  await engine.answer();
+  await whenStartupCodeLoaded(page);
+  expect(errors).toEqual([]);
+});
+
+/**
+ * Wait until the page hears the end of each worker it runs (`workers/worker-script.js` `watchEnd`): each holds its lock,
+ * which Chromium grants once its storage answers, and the thread that started it waits for that lock.
+ */
+async function whenWorkersWatched(page) {
+  await expect.poll(async () => {
+    const waited = await page.evaluate(async () => {
+      const { held, pending } = await navigator.locks.query();
+      const names = locks => locks.map(({ name }) => name).filter(name => name.startsWith('cellucid-worker/'));
+      return names(pending).filter(name => names(held).includes(name)).length;
+    });
+    return page.workers().length - waited;
+  }).toBe(0);
+}
+
 test('a file reader that ends without a word is noticed: the next read starts a new one, which shows the gene', async ({ page }) => {
   const errors = consoleErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   const script = WORKER_SCRIPTS.get('annDataReaderWorker').source;
   const readers = () => page.workers().filter(worker => new URL(worker.url()).pathname === script);
   await expect.poll(() => readers().length).toBeGreaterThan(0);
+  await whenWorkersWatched(page);
   // Each ends as the browser may end a worker for memory: no event reaches the page.
   await Promise.all(readers().map(async reader => {
     const ended = new Promise(resolve => reader.once('close', resolve));
@@ -186,6 +221,7 @@ test('a pool worker that ends without a word is noticed: nothing waits on it, an
   });
   const members = () => page.workers().filter(worker => /\/pool-worker\./.test(new URL(worker.url()).pathname));
   await expect.poll(() => members().length).toBeGreaterThan(0);
+  await whenWorkersWatched(page);
   await Promise.all(members().map(async member => {
     const ended = new Promise(resolve => member.once('close', resolve));
     await member.evaluate(() => self.close()).catch(() => {});
@@ -262,6 +298,55 @@ for (const [what, pattern, started] of CASES) {
     }
   });
 }
+
+// A sign-in at another site leaves two entries of one address in the tab. Back from the second to the first loads the page
+// in Chromium and Firefox; WebKit keeps the page that stands there and stops for good what it still loads. What stood at
+// the first entry does not matter, so it is a page of a line: each test opens the app once before Back and once after.
+// The page asks the server about its build before it says that a load failed. That answer comes here just as WebKit has told
+// the page of the Back, and before the reload the page answers it with has begun: from the Back on the page knows that it goes.
+for (const [part, code] of [['the start\'s own code', ENTRY_CODE], ['the analysis tools', ANALYSIS_CODE], ['a module the analysis tools import', /\/assets\/js\/app\/analysis\/stats\/multi-variable-analysis\.js\?v=/], ['Compute\'s engine', ENGINE_CODE]]) {
+  test(`Back to the page's own address while ${part} is on its way brings all of the page's code`, async ({ page }) => {
+    const errors = consoleErrors(page);
+    await page.addInitScript(() => {
+      const { fetch } = window;
+      // A task after every listener of the page has heard of the Back.
+      const told = new Promise(resolve => { window.addEventListener('popstate', () => setTimeout(resolve, 0), { capture: true }); });
+      window.fetch = (input, options) => (input === window.location.pathname && options?.cache === 'no-store'
+        ? told.then(() => ({ ok: true, text: async () => document.querySelector('meta[name="cellucid-web-build-id"]').outerHTML }))
+        : fetch(input, options));
+    });
+    const address = `${DATASET_URL}#view=2`;
+    await page.route(url => url.pathname === '/', route => route.fulfill({ contentType: 'text/html', body: 'Left for elsewhere.' }), { times: 1 });
+    await page.route('https://elsewhere.invalid/**', route => route.fulfill({
+      contentType: 'text/html', body: '<script>location.replace(new URLSearchParams(location.search).get("back"))</script>',
+    }));
+    const held = await holdCode(page, code);
+    await page.goto(address);
+    await page.evaluate(() => location.assign(`https://elsewhere.invalid/?${new URLSearchParams({ back: location.href })}`));
+    await held.requested;
+    await page.goBack({ waitUntil: 'commit' });
+    await held.answer();
+    await whenStartupCodeLoaded(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    expect(errors).toEqual([]);
+  });
+}
+
+test('a page shown again from the back/forward cache before its code was in is loaded anew; one that has it stays as it is', async ({ page }) => {
+  const shownAgain = () => page.evaluate(() => { window.sameDocument = true; window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  const held = await holdCode(page, ANALYSIS_CODE);
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await held.requested;
+  const anew = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
+  await shownAgain();
+  await anew;
+  await held.answer();
+  await whenStartupCodeLoaded(page);
+  expect(await page.evaluate(() => window.sameDocument)).toBeUndefined();
+  await shownAgain();
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  expect(await page.evaluate(() => window.sameDocument)).toBe(true);
+});
 
 // A worker's script is a load the page's leaving stops too (`workers/worker-script.js` `startWorker`): WebKit fails
 // a worker still loading its code as the navigation starts, while the page it leaves still runs.

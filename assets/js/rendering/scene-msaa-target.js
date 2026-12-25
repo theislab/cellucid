@@ -261,9 +261,14 @@ export function createSceneMsaaTarget(gl) {
       return available;
     },
 
-    /** Whether the scene is currently being drawn multisampled. */
+    /**
+     * Whether the scene is drawn multisampled: true from the moment it is
+     * switched on, though the target is made only in the next frame. A page out
+     * of sight draws none, and what is made of the view there (a figure) is
+     * drawn as the view will be.
+     */
     isEnabled() {
-      return usable() && framebuffer !== null;
+      return usable();
     },
 
     /**

@@ -17,7 +17,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { UNREAD_ALPHA_BYTE } from '../../assets/js/rendering/alpha-visibility.js';
 
@@ -31,7 +31,7 @@ const LEVEL = 10;
 
 async function loadAtlas(page) {
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await loadSyntheticDataset(page, { pointCount: POINT_COUNT, pattern: 'atlas' });
 }
 
@@ -47,7 +47,11 @@ function compareDraws(page) {
     });
     const capture = async fromStore => {
       viewer.setHighlightStoreDrawing(fromStore);
-      await frames(8);
+      // Frames until the change made is drawn: the viewer clears its
+      // invalidation when it draws the frame that shows it.
+      do {
+        await frames(1);
+      } while (viewer.getFrameScheduleState().invalidated);
       const width = gl.drawingBufferWidth;
       const height = gl.drawingBufferHeight;
       const pixels = new Uint8Array(width * height * 4);

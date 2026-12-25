@@ -17,6 +17,16 @@
 // the chunks it imports at startup (`renderPageBoot`), so a deployed page
 // asks for all of them at once while the document is still arriving.
 //
+// How the start is divided. Left to itself, esbuild gives every set of
+// on-demand parts that share a module of the start a file of its own: tens of
+// small files, each asked for, compiled and linked before the first view, and
+// more with every part that is moved behind it. A part loaded on demand is only
+// ever asked for by a page whose start has run, so each such part names the
+// entry here (`partsNameTheEntry`): the start is then one group, whoever else
+// uses its modules. As one file it would be compiled by one thread while the
+// processor's others wait, so the build divides it again, into a few files none
+// of which holds a large part of it (`startCuts`).
+//
 // What is the same in both: the code. esbuild keeps the modules' evaluation
 // order and, with `keepNames`, every function and class name a message
 // prints. What a bundle cannot hold is a module that names a file by its own
@@ -33,7 +43,7 @@
 
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, unlink } from 'node:fs/promises';
-import { join, posix, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 
 import { SHIPPED_MODULE_ROOTS, WORKER_SCRIPTS_PATH, codeOf } from './build-worker-bundles.mjs';
 
@@ -73,6 +83,13 @@ export const PAGE_EXTERNALS = Object.freeze([
   'assets/js/app/asset-url.js',
 ]);
 
+/**
+ * What one more file of the start costs, in bytes of code: each is one more
+ * answer, compile and link before the first view (developer docs 38, "How the
+ * start is divided").
+ */
+const START_FILE_COST = 80_000;
+
 const MODULE_VERSION_LENGTH = 12;
 
 function versionOf(bytes) {
@@ -111,9 +128,20 @@ export async function buildPageBundle({ rootDir, externalBytes = new Map() }) {
       }
     }
   }
-  const result = await esbuild.build({
+  const pageExternals = {
+    name: 'cellucid-page-externals',
+    setup(build) {
+      build.onResolve({ filter: /\.js$/ }, args => {
+        if (args.kind === 'entry-point') return undefined;
+        const path = resolve(args.resolveDir, args.path);
+        return externals.has(path) ? { path: externals.get(path), external: true } : undefined;
+      });
+    },
+  };
+  /** @param {string[]} entryPoints @param {import('esbuild').Plugin[]} [plugins] */
+  const bundle = (entryPoints, plugins = []) => esbuild.build({
     absWorkingDir: exactRoot,
-    entryPoints: [PAGE_ENTRY],
+    entryPoints,
     bundle: true,
     splitting: true,
     format: 'esm',
@@ -130,17 +158,12 @@ export async function buildPageBundle({ rootDir, externalBytes = new Map() }) {
     write: false,
     metafile: true,
     logLevel: 'silent',
-    plugins: [{
-      name: 'cellucid-page-externals',
-      setup(build) {
-        build.onResolve({ filter: /\.js$/ }, args => {
-          if (args.kind === 'entry-point') return undefined;
-          const path = resolve(args.resolveDir, args.path);
-          return externals.has(path) ? { path: externals.get(path), external: true } : undefined;
-        });
-      },
-    }],
+    plugins: [pageExternals, ...plugins],
   });
+  // Once to read the graph and what each module weighs in it, then divided.
+  const { metafile: graph } = await bundle([PAGE_ENTRY]);
+  const cuts = startCuts(graph);
+  const result = await bundle([PAGE_ENTRY, ...cuts], [partsNameTheEntry({ rootDir: exactRoot, graph })]);
   if (result.warnings.length > 0 || result.errors.length > 0) {
     const messages = await esbuild.formatMessages(
       [...result.errors, ...result.warnings],
@@ -161,15 +184,20 @@ export async function buildPageBundle({ rootDir, externalBytes = new Map() }) {
       ), { code: 'page-input-import-meta' });
     }
   }
+  const outputs = result.metafile.outputs;
+  // A cut's own file only hands its exports on, and nothing asks for it: its code is in the start's files.
+  const unasked = new Set(Object.keys(outputs)
+    .filter(path => cuts.includes(outputs[path].entryPoint ?? ''))
+    .flatMap(path => [path, `${path}.map`]));
   const files = new Map();
   for (const file of result.outputFiles) {
     const path = posix.relative(exactRoot.split('\\').join('/'), file.path.split('\\').join('/'));
+    if (unasked.has(path)) continue;
     if (!PAGE_BUNDLE_FILE.test(posix.basename(path)) || posix.dirname(path) !== PAGE_DIR) {
       throw Object.assign(new Error(`The page bundle wrote ${path}, which is not a page bundle file name.`), { code: 'page-bundle-file-name' });
     }
     files.set(path, Buffer.from(file.contents));
   }
-  const outputs = result.metafile.outputs;
   const entry = Object.keys(outputs).find(path => outputs[path].entryPoint === PAGE_ENTRY);
   const preload = new Set();
   const pending = [entry];
@@ -182,6 +210,110 @@ export async function buildPageBundle({ rootDir, externalBytes = new Map() }) {
     }
   }
   return { files, entry, preload: [...preload].sort(), inputs };
+}
+
+/** The modules `path` imports before it runs, in a metafile's `inputs`. */
+const importsAtStart = (inputs, path) => inputs[path].imports
+  .filter(({ kind, path: imported }) => kind === 'import-statement' && imported in inputs)
+  .map(({ path: imported }) => imported);
+
+/** `path` and every module that is loaded with it, in a metafile's `inputs`. */
+export function loadedWith(inputs, path) {
+  const reached = new Set([path]);
+  for (const module of reached) for (const imported of importsAtStart(inputs, module)) reached.add(imported);
+  return reached;
+}
+
+/**
+ * Every module the app imports on demand names the entry too, as its last
+ * import: a page that asks for it has run the entry, so nothing is loaded or
+ * run by it, and esbuild sees that whatever the start holds is there already.
+ * One the start holds itself does not: whatever loads it would load the entry.
+ *
+ * @param {{ rootDir: string, graph: import('esbuild').Metafile }} options
+ * @returns {import('esbuild').Plugin}
+ */
+function partsNameTheEntry({ rootDir, graph }) {
+  const start = loadedWith(graph.inputs, PAGE_ENTRY);
+  const parts = new Set(Object.values(graph.inputs).flatMap(({ imports }) => imports)
+    .filter(({ kind, path }) => kind === 'dynamic-import' && path in graph.inputs && !start.has(path))
+    .map(({ path }) => join(rootDir, ...path.split('/'))));
+  const entry = join(rootDir, ...PAGE_ENTRY.split('/'));
+  return {
+    name: 'cellucid-parts-name-the-entry',
+    setup(build) {
+      build.onLoad({ filter: /\.js$/ }, async ({ path }) => {
+        if (!parts.has(path)) return undefined;
+        const from = posix.relative(dirname(path).split('\\').join('/'), entry.split('\\').join('/'));
+        return { contents: `${await readFile(path, 'utf8')}\nimport ${JSON.stringify(from.startsWith('.') ? from : `./${from}`)};\n`, loader: 'js' };
+      });
+    },
+  };
+}
+
+/**
+ * The modules of the start to divide it at. As further entries of the build
+ * each parts the modules it loads from the rest, so the start's files are the
+ * sets of modules the same cuts load. Chosen one at a time, each the one that
+ * leaves the start cheapest, until no further one makes it cheaper. A division
+ * costs the root of its files' squared sizes, least where they are even, and a
+ * price for every file.
+ *
+ * @param {Pick<import('esbuild').Metafile, 'inputs'|'outputs'>} graph
+ * @returns {string[]}
+ */
+export function startCuts({ inputs, outputs }) {
+  const bytes = new Map();
+  for (const output of Object.values(outputs)) {
+    for (const [path, { bytesInOutput }] of Object.entries(output.inputs)) bytes.set(path, (bytes.get(path) ?? 0) + bytesInOutput);
+  }
+  // In the order of their names, so that two cuts of one price give one choice on every machine.
+  const start = [...loadedWith(inputs, PAGE_ENTRY)].sort();
+  const place = new Map(start.map((path, index) => [path, index]));
+  const candidates = start.filter(path => path !== PAGE_ENTRY)
+    .map(path => ({ path, loads: [...loadedWith(inputs, path)].map(module => place.get(module)) }));
+  /** The file each module is in, so far. */
+  let files = start.map(() => 0);
+  const cuts = [];
+  let least = Infinity;
+  for (;;) {
+    const whole = [];
+    for (const [index, file] of files.entries()) {
+      whole[file] ??= { size: 0, modules: 0 };
+      whole[file].size += bytes.get(start[index]) ?? 0;
+      whole[file].modules += 1;
+    }
+    let best = null;
+    for (const { path, loads } of candidates) {
+      const taken = whole.map(() => ({ size: 0, modules: 0 }));
+      for (const index of loads) {
+        taken[files[index]].size += bytes.get(start[index]) ?? 0;
+        taken[files[index]].modules += 1;
+      }
+      let squares = 0;
+      let count = 0;
+      for (const [file, { size, modules }] of whole.entries()) {
+        const parts = [taken[file], { size: size - taken[file].size, modules: modules - taken[file].modules }];
+        for (const part of parts.filter(each => each.modules > 0)) {
+          squares += part.size ** 2;
+          count += 1;
+        }
+      }
+      const cost = Math.sqrt(squares) + START_FILE_COST * count;
+      if (cost < least) {
+        least = cost;
+        best = { path, loads: new Set(loads) };
+      }
+    }
+    if (best === null) return cuts;
+    cuts.push(best.path);
+    const numbers = new Map();
+    files = files.map((file, index) => {
+      const group = `${file} ${best.loads.has(index)}`;
+      if (!numbers.has(group)) numbers.set(group, numbers.size);
+      return numbers.get(group);
+    });
+  }
 }
 
 /**

@@ -68,7 +68,6 @@ import { initAgents } from '../../agent/index.js';
 import { encodeFigure } from '../../agent/chat/figure-image.js';
 import { figureBackground } from '../../agent/chat/figures.js';
 import { bytesOfBase64 } from '../../../utils/byte-text.js';
-import { formatOpenCells } from '../../../utils/format-units.js';
 import { createBranchComparison } from '../modules/state/compare.js';
 import { datasetFactsOf } from '../modules/state/dataset-facts.js';
 import { cellucidCitationReader } from '../../citation.js';
@@ -984,10 +983,8 @@ export function initUI({
     state,
     viewer,
     dom: dom.figureExport,
-    // A figure draws the PAGA graph (`planFor`) and the vector field the screen draws, and the smoke cloud of the cells shown now.
+    // A figure draws the PAGA graph (`planFor`) and the vector field the screen draws.
     pagaOverlay,
-    vectorFieldDrawn: velocityOverlayControls.whenDrawn,
-    settleSmoke: renderControls.settleSmoke,
     dataSourceManager,
     // Titled and named by what the Dataset box names (a dataset, or synthetic cells).
     shownDatasetName: datasetControls.shownDatasetName,
@@ -1444,20 +1441,13 @@ export function initUI({
       refreshSubsamplingSummary();
     },
     loadStartupDataset: datasetControls.loadStartupDataset,
-    // What the start's window does once the page's controls exist (`onboarding/start-window.js`).
+    // What the start does once the page's controls exist (`onboarding/start.js`).
     startParts: myDatasets === null ? null : {
-      shown: () => {
-        const metadata = dataSourceManager.getCurrentMetadata();
-        if (metadata === null) return null;
-        const cells = dataSourceManager.getSource(dataSourceManager.getCurrentSourceType())?.getAnnDataSource?.(metadata.id)?.getCellSubset?.() ?? null;
-        const all = cells?.nObs ?? metadata.stats.n_cells;
-        return { id: dataSourceManager.getCurrentIdentityId(), name: datasetControls.shownDatasetName(), facts: formatOpenCells(cells?.kept?.length ?? all, all) };
-      },
+      shown: () => (dataSourceManager.getCurrentMetadata() === null ? null : { id: dataSourceManager.getCurrentIdentityId() }),
       openRecent: myDatasets.open,
       followRecent: myDatasets.follow,
       openAllRecent: () => myDatasets.openAll(),
       openSample: (id, name) => datasetControls.openDatasetSource({ kind: 'sample', dataset: id }, { name }),
-      pickLocal: datasetControls.pickLocal,
       openLocalPick: datasetControls.openLocalPick,
       closeDataset: datasetControls.closeDataset,
     },

@@ -9,6 +9,7 @@ import { showConfirmDialog } from '../components/confirm-dialog.js';
 import { fitNames } from '../components/name-list.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { FieldSource } from '../../utils/field-constants.js';
+import { placeItems, writeText } from '../../utils/dom-utils.js';
 import { validateFieldKey } from '../../../data/field-key.js';
 import { ICONS, createButton, createDisclosure, createIconButton } from '../components/controls.js';
 import { markElement } from '../components/control-mark.js';
@@ -235,6 +236,9 @@ export function initDeletedFieldsPanel(options) {
     return element;
   }
 
+  /** What `buildPanel` made, while a field can be restored. */
+  let panel = null;
+
   function renderDeletedFieldsSection() {
     assertAlive();
     closeTransientInteractions();
@@ -243,15 +247,28 @@ export function initDeletedFieldsPanel(options) {
     if (total === 0) {
       deletedFieldsSection.hidden = true;
       deletedFieldsSection.replaceChildren();
+      panel = null;
       return;
     }
 
     deletedFieldsSection.hidden = false;
+    const count = formatCountOf(total, 'restorable item');
+    panel ??= buildPanel(count);
+    writeText(panel.count, count);
+    placeItems(panel.list, [
+      ...rowsOf('Obs', deleted.obs, FieldSource.OBS),
+      ...rowsOf('Genes', deleted.var, FieldSource.VAR)
+    ], { idOf: JSON.stringify, draw: item => (item.heading === undefined ? drawRow(item) : createText('h3', 'section-title', item.heading)) });
+    panel.names = fitNames(panel.list.querySelectorAll('.deleted-field-name'), panel.names);
+  }
+
+  /** The section's disclosure, `count` beside its name, with its list: they stand while a field can be restored. */
+  function buildPanel(count) {
     const wrapper = ownerDocument.createElement('div');
     wrapper.className = 'disclosure-list deleted-fields-wrapper';
     const disclosure = createDisclosure({
       title: 'Deleted fields',
-      description: `${formatCountOf(total, 'restorable item')}`,
+      description: count,
       tip: 'deleted-fields',
       expanded: readPanelOpen(deletedFieldsSection),
       onToggle: expanded => {
@@ -264,69 +281,55 @@ export function initDeletedFieldsPanel(options) {
     list.id = 'deleted-fields-list';
     disclosure.content.appendChild(list);
     wrapper.appendChild(disclosure.root);
-
-    function addGroup(title, entries, source) {
-      if (entries.length === 0) return;
-      list.appendChild(createText('h3', 'section-title', title));
-      // Several rows of one name (a field deleted, another renamed to its
-      // name and deleted too): each row's actions name its own by its place
-      // among them (`which`), as the list shows them.
-      const ofName = new Map();
-      for (const { field } of entries) ofName.set(field.key, (ofName.get(field.key) ?? 0) + 1);
-      const seen = new Map();
-      for (const { field, index } of entries) {
-        const place = (seen.get(field.key) ?? 0) + 1;
-        seen.set(field.key, place);
-        const which = ofName.get(field.key) > 1 ? String(place) : null;
-        const row = ownerDocument.createElement('div');
-        row.className = 'deleted-field-row';
-        const name = createText('span', 'deleted-field-name', field.key);
-        // Rows of one name are told apart by their place, the `which` their actions name.
-        const mark = joinMarks([which === null ? null : { text: `${which} of ${ofName.get(field.key)}` }, renamedMark(field)]);
-        const buttons = ownerDocument.createElement('div');
-        buttons.className = 'deleted-field-actions';
-        // A row of the list: its actions are quiet, Restore the main one.
-        const restoreButton = createButton({
-          label: 'Restore',
-          variant: 'quiet-primary',
-          ariaLabel: `Restore ${field.key}`
-        });
-        restoreButton.dataset.action = 'restore-field';
-        restoreButton.dataset.source = source;
-        restoreButton.dataset.index = String(index);
-        // A bin, as every delete of the sidebar's rows: the row's width is
-        // its name's (a worded button left "S_s…").
-        const purgeButton = createIconButton({
-          label: `Delete ${field.key} for good…`,
-          icon: ICONS.delete,
-          tone: 'danger'
-        });
-        purgeButton.dataset.action = 'purge-field';
-        purgeButton.dataset.source = source;
-        purgeButton.dataset.index = String(index);
-        if (which !== null) {
-          restoreButton.dataset.which = which;
-          purgeButton.dataset.which = which;
-        }
-        if (index === -1) {
-          const userDefinedId = requireIdentifier(
-            field._userDefinedId,
-            'Deleted virtual field identifier'
-          );
-          restoreButton.dataset.userDefinedId = userDefinedId;
-          purgeButton.dataset.userDefinedId = userDefinedId;
-        }
-        buttons.appendChild(restoreButton);
-        buttons.appendChild(purgeButton);
-        row.append(name, ...(mark === null ? [] : [markElement(mark, ownerDocument)]), buttons);
-        list.appendChild(row);
-      }
-    }
-
-    addGroup('Obs', deleted.obs, FieldSource.OBS);
-    addGroup('Genes', deleted.var, FieldSource.VAR);
     deletedFieldsSection.replaceChildren(wrapper);
-    fitNames(list.querySelectorAll('.deleted-field-name'));
+    return { list, count: disclosure.header.querySelector('.disclosure-desc'), names: null };
+  }
+
+  /**
+   * A heading and a row for each of `entries`: all a row says and all its
+   * buttons act on, so a row whose field stays the same stays itself.
+   */
+  function rowsOf(heading, entries, source) {
+    if (entries.length === 0) return [];
+    // Several rows of one name (a field deleted, another renamed to its
+    // name and deleted too): each row's actions name its own by its place
+    // among them (`which`), as the list shows them.
+    const ofName = new Map();
+    for (const { field } of entries) ofName.set(field.key, (ofName.get(field.key) ?? 0) + 1);
+    const seen = new Map();
+    return [{ heading }, ...entries.map(({ field, index }) => {
+      const place = (seen.get(field.key) ?? 0) + 1;
+      seen.set(field.key, place);
+      const which = ofName.get(field.key) > 1 ? String(place) : null;
+      return {
+        key: field.key,
+        // Rows of one name are told apart by their place, the `which` their actions name.
+        mark: joinMarks([which === null ? null : { text: `${which} of ${ofName.get(field.key)}` }, renamedMark(field)]),
+        acts: {
+          source,
+          index: String(index),
+          ...(which === null ? {} : { which }),
+          ...(index !== -1 ? {} : { userDefinedId: requireIdentifier(field._userDefinedId, 'Deleted virtual field identifier') })
+        }
+      };
+    })];
+  }
+
+  function drawRow({ key, mark, acts }) {
+    const row = ownerDocument.createElement('div');
+    row.className = 'deleted-field-row';
+    const buttons = ownerDocument.createElement('div');
+    buttons.className = 'deleted-field-actions';
+    // A row of the list: its actions are quiet, Restore the main one.
+    const restoreButton = createButton({ label: 'Restore', variant: 'quiet-primary', ariaLabel: `Restore ${key}` });
+    Object.assign(restoreButton.dataset, { action: 'restore-field' }, acts);
+    // A bin, as every delete of the sidebar's rows: the row's width is
+    // its name's (a worded button left "S_s…").
+    const purgeButton = createIconButton({ label: `Delete ${key} for good…`, icon: ICONS.delete, tone: 'danger' });
+    Object.assign(purgeButton.dataset, { action: 'purge-field' }, acts);
+    buttons.append(restoreButton, purgeButton);
+    row.append(createText('span', 'deleted-field-name', key), ...(mark === null ? [] : [markElement(mark, ownerDocument)]), buttons);
+    return row;
   }
 
   function readAction(button) {

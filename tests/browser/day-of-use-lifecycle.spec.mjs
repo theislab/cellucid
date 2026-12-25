@@ -14,8 +14,8 @@
  * holding exactly what the round before it on that dataset ended with.
  *
  * What is counted, after a forced garbage collection and with every
- * notification dismissed and every idle worker retired
- * (`workers/idle-retirement.js`):
+ * notification dismissed, the earlier messages cleared and every idle worker
+ * retired (`workers/idle-retirement.js`):
  * - every listener the app's code added and has not removed, by the target's
  *   kind (a detached element is its own kind), the event and the line of
  *   `assets/js` that added it;
@@ -28,6 +28,8 @@
  *   programs, shaders, vertex arrays, contexts), canvases and Resize/Mutation
  *   observers (`Runtime.queryObjects`), and the WebGL objects again by the
  *   line of `assets/js` that made them;
+ * - the elements no longer in the page that a `ResizeObserver` still watches,
+ *   by the line that made it;
  * - the listeners on `window` and `document`, by event (DevTools' own view).
  *
  * A difference names what grew and where it was made: the first thing to
@@ -38,10 +40,11 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { encodedAppUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { ANALYSIS_MODES } from '../../assets/js/app/analysis/options/analysis-modes.js';
 import { installScriptedModel, openChat, queueReplies, say } from './helpers/agent-chat.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const START_URL =
   `/?sampleCatalog=${encodedAppUrl('/tests/browser/fixtures/demo-catalog/')}`
@@ -67,7 +70,9 @@ const OBJECT_KINDS = Object.freeze([
  * and has not released: listeners (by target kind, event, capture and the
  * `assets/js` line that added them), `AbortController`s (by the line that
  * made them) and intervals. Targets and controllers are held weakly, so the
- * count never keeps anything alive.
+ * count keeps none of them alive. A listener by a signal is counted, and held
+ * with what it reaches, until the signal ends or it is removed: Firefox holds
+ * its element for as long, though Chromium, where this runs, lets it go.
  */
 function installLifecycleCensus() {
   const appLine = () => {
@@ -118,22 +123,34 @@ function installLifecycleCensus() {
       controllers.add({ ref: new WeakRef(this), line: appLine() });
     }
   };
-  // Observers by the line that made them, watching (observe() called, not
-  // disconnected) or idle: a leak names its own source, not only a count.
+  // Observers by the line that made them and what each watches (observe()
+  // called, not disconnected) or idle: a leak names its own source, not only
+  // a count.
+  // What a ResizeObserver watches it holds here for as long as it is held, as
+  // Firefox does and Chromium, where this runs, does not: an element taken
+  // away that is still watched is a leak there.
   const observers = new Set();
   for (const name of ['MutationObserver', 'ResizeObserver']) {
     const Native = window[name];
     window[name] = class extends Native {
       constructor(callback) {
         super(callback);
-        this.__census = { ref: new WeakRef(this), line: appLine(), kind: name, watching: false };
+        this.__census = { ref: new WeakRef(this), line: appLine(), kind: name, watching: false, watched: '' };
         observers.add(this.__census);
       }
-      observe(...args) {
+      watched = new Set();
+      observe(target, ...args) {
+        if (name === 'ResizeObserver') this.watched.add(target);
         this.__census.watching = true;
-        return super.observe(...args);
+        this.__census.watched = target.className || target.id || target.nodeName;
+        return super.observe(target, ...args);
+      }
+      unobserve(target) {
+        this.watched.delete(target);
+        return super.unobserve(target);
       }
       disconnect() {
+        this.watched.clear();
         this.__census.watching = false;
         return super.disconnect();
       }
@@ -199,12 +216,18 @@ function installLifecycleCensus() {
     }
     const watching = {};
     for (const entry of observers) {
-      if (entry.ref.deref() === undefined) {
+      const observer = entry.ref.deref();
+      if (observer === undefined) {
         observers.delete(entry);
         continue;
       }
-      const name = `${entry.kind} ${entry.watching ? 'watching' : 'idle'} ${entry.line}`;
+      const name = `${entry.kind} ${entry.watching ? `watching ${entry.watched}` : 'idle'} ${entry.line}`;
       watching[name] = (watching[name] ?? 0) + 1;
+      for (const element of observer.watched) {
+        if (element.isConnected) continue;
+        const gone = `${entry.kind} still watching what was taken away ${entry.line}`;
+        watching[gone] = (watching[gone] ?? 0) + 1;
+      }
     }
     const gl = {};
     for (const entry of glObjects) {
@@ -342,17 +365,17 @@ async function playRound(page, round) {
 
 async function census(page, cdp) {
   // Notifications and idle workers go by their own clocks; both are ended
-  // here so that only what an owner kept is counted.
+  // here so that only what an owner kept is counted. So is the log of the
+  // earlier messages, whose line stands under the cards from the first card
+  // that left early to make room: how many cards stand at once, and so in
+  // which round there is a first one, is the machine's speed against the
+  // cards' own timers.
+  await clearNotices(page);
   await page.evaluate(async () => {
-    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-    getNotificationCenter().dismissAll();
     const { retireIdleWorkers } = await import('/assets/js/workers/idle-retirement.js');
     retireIdleWorkers();
   });
-  await expect.poll(() => page.evaluate(async () => {
-    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
-    return getNotificationCenter().notifications.size;
-  })).toBe(0);
+  await expect(page.locator('.notification-center > *')).toHaveCount(0);
   // Every pool's idle workers end (`terminate`, told to the page by each
   // worker's close); the open dataset's reader stays, and the cache of the
   // bytes fetched from its host.
@@ -408,7 +431,7 @@ test('a day of use leaves nothing behind: the same round twice ends holding exac
   await page.addInitScript(installLifecycleCensus);
   await page.addInitScript(installScriptedModel);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForPageAtRest(page);
   // The smallest smoke cloud: the round looks at it, not at its detail.
   await dispatch(page, 'setting.set', { setting: 'smoke-grid', value: 0 });

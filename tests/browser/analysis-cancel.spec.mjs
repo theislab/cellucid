@@ -12,12 +12,13 @@
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { setSimulatedGpu } from './helpers/device.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { clickSaveSession } from './helpers/session-buttons.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 const DATASET = 'analysis-cancel';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-cancel/');
@@ -143,7 +144,7 @@ async function openWithPages(page, mode) {
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   return openWithPagesOpen(page, mode);
@@ -228,7 +229,8 @@ test('marker genes: Cancel from the notification stops discovery, keeps nothing,
   await expect(notification).toHaveCount(1);
   await notification.locator('[data-role="cancel"]').click();
   await expect(line).toHaveText(/^Canceled after /);
-  await expect(notification.locator('.job-card-line')).toHaveText(/^Canceled after /);
+  // The card says it too, for the few seconds it stays.
+  await whenNotified(page, /Marker genes.*Canceled after /);
   await expect(notification.locator('[data-role="cancel"]')).toHaveCount(0);
   await expect(run).toBeEnabled();
   await expect(panel.locator('.js-plotly-plot')).toHaveCount(0);
@@ -257,7 +259,7 @@ test('Run stays where it is while the page turns level of detail on and off by i
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, {
     waitUntil: 'domcontentloaded',
   });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   const panel = await openWithPagesOpen(page, 'differential');
@@ -266,14 +268,30 @@ test('Run stays where it is while the page turns level of detail on and off by i
   // view and the panel's opening included): nothing turned on yet.
   await waitForPageAtRest(page);
   expect(await page.locator('#hp-lod-enabled').isChecked()).toBe(false);
-  // From here, where Run is and what the counts say, every frame.
+  // From here, where Run is and what the counts say, every frame. Run's place is from the end of Session, whose rows
+  // of what this browser keeps change when its storage answers, seconds later on a slow disk: the sidebar then scrolls
+  // by whole pixels to hold the place, and a line is no whole number of them high.
   await page.evaluate(() => {
     const run = document.querySelector('#analysis-panel-differential .analysis-run-btn');
     const count = document.getElementById('highlight-count');
     const header = count.parentElement;
-    const record = window.__runPlaces = { tops: new Set(), counts: new Set(), lod: new Set(), headers: new Set() };
+    const session = document.getElementById('session-section');
+    const place = () => Math.round((run.getBoundingClientRect().top - session.getBoundingClientRect().bottom) * 100) / 100;
+    const record = window.__runPlaces = { tops: new Set(), moves: [], counts: new Set(), lod: new Set(), headers: new Set() };
+    // The height of each part between the two, so that a move says what made it.
+    const between = [...run.closest('.sidebar-scroll').querySelectorAll('[id], .control-group, .control-block, .status-line')]
+      .filter(element => !session.contains(element) && !element.contains(run) && !element.contains(session)
+        && (element.compareDocumentPosition(run) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+    const heights = () => between.map(element => element.getBoundingClientRect().height);
+    let before = null;
     const tick = () => {
-      record.tops.add(Math.round(run.getBoundingClientRect().top * 10) / 10);
+      const top = place();
+      if (!record.tops.has(top)) {
+        const now = heights();
+        if (before !== null) record.moves.push({ top, changed: between.flatMap((element, at) => (now[at] === before[at] ? [] : [[element.id || element.className, before[at], now[at]]])) });
+        before = now;
+      }
+      record.tops.add(top);
       record.headers.add(Math.round(header.getBoundingClientRect().height * 10) / 10);
       record.counts.add(count.textContent);
       record.lod.add(document.getElementById('hp-lod-enabled').checked);
@@ -290,6 +308,7 @@ test('Run stays where it is while the page turns level of detail on and off by i
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const places = await page.evaluate(() => ({
     tops: [...window.__runPlaces.tops],
+    moves: window.__runPlaces.moves,
     counts: [...window.__runPlaces.counts],
     lod: [...window.__runPlaces.lod],
     headers: [...window.__runPlaces.headers],
@@ -300,7 +319,7 @@ test('Run stays where it is while the page turns level of detail on and off by i
   // The count's header kept its height (its line wraps nowhere), and Run
   // stayed put: every panel is open, the force-level row among them.
   expect(places.headers).toHaveLength(1);
-  expect(places.tops).toHaveLength(1);
+  expect(places.tops, `Run moved: ${JSON.stringify(places.moves)}`).toHaveLength(1);
   expect(errors).toEqual([]);
 });
 
@@ -310,7 +329,7 @@ test('a replay of a saved history: Cancel on its card stops it, and the card say
   await serveDataset(page, hold);
   const open = async () => {
     await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await waitForHistory(page, { dataset: 'Analysis cancel fixture' });
   };
@@ -336,7 +355,7 @@ test('a replay of a saved history: Cancel on its card stops it, and the card say
   await expect.poll(() => hold.held).toBeGreaterThan(0);
   const card = page.locator('.notification', { hasText: 'Replay ' });
   await card.locator('[data-role="cancel"]').click();
-  await expect(card.locator('.job-card-line')).toHaveText(/^Canceled, \d+ of \d+ steps applied$/);
+  await whenNotified(page, /Canceled, \d+ of \d+ steps applied/);
   await expect(card.locator('[data-role="cancel"]')).toHaveCount(0);
   await expect(page.locator('.notification[data-type="error"]')).toHaveCount(0);
   releaseReads(hold);

@@ -27,7 +27,7 @@ import { expect, test } from './helpers/test.mjs';
 import { labelProgramsBySource, recordSubmissions } from './helpers/gl-submissions.mjs';
 import { isHostedMacosFirefox } from './helpers/hosted-gl.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
@@ -228,7 +228,7 @@ for (const pattern of ['atlas', 'flatumap']) {
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.addInitScript(labelProgramsBySource);
     await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
 
     // One segment: the default for this size.

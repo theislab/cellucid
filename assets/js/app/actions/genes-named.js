@@ -13,7 +13,7 @@
  * gene's takes its place; several genes' is refused where one gene is
  * wanted, with those there are, and stays as it is in a list, whose result
  * says it as not found. Where the common names cannot be read, the action is
- * told of its gene as ever.
+ * told of its gene as ever, and its answer, a refusal too, says so.
  *
  * @module app/actions/genes-named
  */
@@ -36,21 +36,25 @@ export function shownGenes(state) {
   return { names, identities: geneIdentities(state.varData) };
 }
 
+/** What a caller is told of a name no gene here has while the common names cannot be read: it may be a gene's all the same. */
+const UNREAD = 'The common names of genes could not be read, so a gene is found here only by a name the dataset has for it.';
+
 /**
  * The common names of the genes shown, saying to the person what is
- * downloaded for a caller they do not watch; null where there are none, or
- * they cannot be read.
+ * downloaded for a caller they do not watch: `names`, null where there are
+ * none, or they cannot be read; `unread`, the sentence that says the latter to
+ * the caller, else null.
  *
  * @param {ReturnType<typeof shownGenes>} genes
  * @param {{signal: AbortSignal|null, read?: typeof readCommonNames}} options
  */
 export async function commonNamesForCaller(genes, { signal, read = readCommonNames }) {
   try {
-    return await read(genes, { signal, onDownload: said => { notices.info(readingNamesText(said), { category: 'data' }); } });
+    return { names: await read(genes, { signal, onDownload: said => { notices.info(readingNamesText(said), { category: 'data' }); } }), unread: null };
   } catch (error) {
     if (isCancellation(error)) throw error;
     console.warn('[genes] The common names of genes could not be read:', error);
-    return null;
+    return { names: null, unread: UNREAD };
   }
 }
 
@@ -87,8 +91,8 @@ export function createGeneNamer({ state, read = readCommonNames }) {
     const features = new Set((state.featuresAmong?.(unnamed) ?? []).map(({ asked }) => asked));
     const unknown = new Set(unnamed.filter(name => !features.has(name)));
     if (unknown.size === 0) return null;
-    const names = await commonNamesForCaller(genes, { signal, read });
-    if (names === null) return null;
+    const { names, unread } = await commonNamesForCaller(genes, { signal, read });
+    if (names === null) return unread === null ? null : { params, said: [unread] };
 
     /** @type {Map<string, string>} */
     const geneOf = new Map();

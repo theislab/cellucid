@@ -201,7 +201,7 @@ test('a worker failure is said as what it is: the worker\'s own error, or code t
 
 test('code that could not be loaded is explained by asking for the worker\'s script again', async () => {
   const { explainWorkerFailure, noteWorkerScript } = await import('../assets/js/workers/worker-failure.js');
-  const script = 'https://www.cellucid.com/assets/workers/spatial-tree-worker.0123456789ab.js#handed=%7B%7D';
+  const script = 'https://app.cellucid.com/assets/workers/spatial-tree-worker.0123456789ab.js#handed=%7B%7D';
   const asked = [];
   const answering = answer => ({
     navigator: { onLine: true },
@@ -217,7 +217,7 @@ test('code that could not be loaded is explained by asking for the worker\'s scr
   // The address without what the worker was handed, never from a cache.
   assert.equal(await explainWorkerFailure(worker, loadFailure, answering({ status: 404, type: 'text/plain' })),
     `its code could not be loaded: the server answered 404 for ${name}`);
-  assert.deepEqual(asked[0], [`https://www.cellucid.com${name}`, 'no-store']);
+  assert.deepEqual(asked[0], [`https://app.cellucid.com${name}`, 'no-store']);
   assert.equal(await explainWorkerFailure(worker, loadFailure, answering(new TypeError('Failed to fetch'))),
     `its code could not be loaded: ${name} could not be fetched (Failed to fetch)`);
   assert.equal(await explainWorkerFailure(worker, loadFailure, answering({ status: 200, type: 'text/html; charset=utf-8' })),

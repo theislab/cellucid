@@ -1700,6 +1700,11 @@
   line-height: var(--leading-normal);
 }
 
+/* Written in place while the details stay (`computed-list.js` `writeRelying`), laid out as lines of theirs. */
+.compute-result-relying {
+  display: contents;
+}
+
 /* A reference's lines are code (a `code` element), as long as their arguments: they break where they must and are
    never cut off. */
 .compute-reference-line {

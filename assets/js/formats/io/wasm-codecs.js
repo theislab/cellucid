@@ -109,7 +109,7 @@ function unavailable(cause) {
 }
 
 async function compile() {
-  if (typeof globalThis.WebAssembly?.compile !== 'function') throw unavailable(null);
+  if (typeof globalThis.WebAssembly?.Module !== 'function') throw unavailable(null);
   try {
     // Fetched as a dataset's bytes are: a silent request is made again, then fails naming the file (`wasm-module.js`).
     return await compileWasmModule(codecsWasm());

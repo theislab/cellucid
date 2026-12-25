@@ -32,7 +32,7 @@ import { armSelection, readyForGesture } from './helpers/selection-gesture.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { lookAt } from './helpers/walk.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { JOIN_END_PX } from '../../assets/js/app/compute/ui/gestures/join.js';
 
 const SPEC = 'compute-own-fields';
@@ -203,7 +203,7 @@ test.describe('a field of the person\'s own through Compute, on Pancreas', () =>
         const bytes = await readFile(await (await download).path());
         const other = await context.newPage();
         await other.goto(page.url(), { waitUntil: 'domcontentloaded' });
-        await dismissWelcome(other);
+        await expectStarted(other);
         await expect.poll(() => other.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 120_000 }).toBe(CELLS);
         await waitForHistory(other);
         await whenActionsDone(other);

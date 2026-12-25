@@ -43,11 +43,12 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openDataMapping, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
 import { openRow } from './helpers/compute-workflow.mjs';
-import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
+import { clickLoadSession, clickSaveSession, whenSessionWhole } from './helpers/session-buttons.mjs';
 import { sessionManifest } from './helpers/session-files.mjs';
 import { altDraw, armSelection } from './helpers/selection-gesture.mjs';
 import { historyFacts } from './helpers/state-history.mjs';
 import { lookAt } from './helpers/walk.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 const CD3 = { source: 'var', key: 'prot:CD3_TotalSeqB' };
 
@@ -128,8 +129,10 @@ test('a person finds a gene and its protein in one search, sees them side by sid
     const chooserPromise = other.waitForEvent('filechooser');
     await clickLoadSession(other);
     await (await chooserPromise).setFiles({ name: 'proteins.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
-    await expect.poll(() => other.evaluate(() => window._cellucidState.getActiveField()?.key ?? null), { timeout: 60_000 }).toBe('CD3E');
+    // The coloring is back before the filter is: both are read once the session is whole.
+    await whenSessionWhole(other);
     await settled(other);
+    expect(await other.evaluate(() => window._cellucidState.getActiveField()?.key ?? null)).toBe('CD3E');
     expect(await other.locator('#active-filters-container').innerText()).toContain(CD3.key);
     expect(await other.evaluate(() => window._cellucidState.getFilteredCount().shown)).toBe(above);
   } finally {
@@ -199,7 +202,9 @@ test('genes and proteins stand in one dot plot, each on a color scale and above 
   await input.fill('CD3');
   await choices.filter({ hasText: 'CD3_TotalSeqB · prot' }).click();
   await input.fill('CD19_TotalSeqB');
+  await expect(choices.filter({ hasText: 'CD19_TotalSeqB · prot' })).toBeVisible();
   await input.press('Escape');
+  await expect(choices.filter({ hasText: 'CD19_TotalSeqB · prot' })).toBeHidden();
   await input.press('Enter');
   await expect.poll(chips).toEqual(expect.arrayContaining(['CD3E', CD3.key, 'prot:CD19_TotalSeqB']));
   for (const gene of ['MS4A1', 'LYZ', 'NKG7']) {
@@ -226,6 +231,7 @@ test('genes and proteins stand in one dot plot, each on a color scale and above 
   await expect(modal.locator('.js-plotly-plot .cbtitle')).toHaveCount(2);
   await lookAt(page, testInfo, 'dotplot-expanded', { subject: '.analysis-modal.open', box: '.analysis-modal.open', widths: 'as-is' });
   await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
   expect(await act(page, 'analysis.dotplot.set', { options: { proteinColorMap: 'Viridis' } })).not.toHaveProperty('refused');
   await expect.poll(async () => (await settledPlot()).maps).toEqual(['Reds', 'Viridis']);
   expect(await act(page, 'analysis.dotplot.set', { options: { proteinCutoff: 1, proteinColorMap: 'Blues' } })).not.toHaveProperty('refused');
@@ -350,7 +356,7 @@ test('the raw droplets in the folder normalize the proteins (DSB), which are the
   await prepare.getByRole('button', { name: /^Run/ }).click();
   await expect.poll(async () => Object.values((await historyFacts(page)).labels).at(-1)).toMatch(/^Normalized proteins by DSB/);
   await settled(page);
-  await expect(page.locator('#notification-center .notification', { hasText: 'DSB' }).last()).toContainText('Choose DSB in a protein\'s legend to see its values');
+  await whenNotified(page, /Choose DSB in a protein's legend to see its values/);
   await look(page, testInfo, 'dsb-made', 'prepare');
 
   // From the result: its values take the place of the counts for the proteins alone.
@@ -465,10 +471,10 @@ test('one press joins the RNA and the proteins in one graph, the proteins\' comp
   await expect(row.getByRole('combobox', { name: 'Protein space' }).locator('option').first()).toHaveText('Automatic: computes one');
   await look(page, testInfo, 'joined-form', 'neighbors');
   await row.getByRole('button', { name: /^Run/ }).click();
-  const said = page.locator('#notification-center .notification', { hasText: 'Weighted neighbors' }).filter({ hasText: /RNA leads in \d+ cells, protein in \d+/ });
-  await expect(said).toBeVisible();
+  const said = await whenNotified(page, /RNA leads in \d+ cells, protein in \d+/);
+  expect(said).toContain('Weighted neighbors');
+  expect(said).toContain('The next UMAP and clusters read wnn_connectivities. RNA leads in');
   await settled(page);
-  await expect(said).toContainText('The next UMAP and clusters read wnn_connectivities. RNA leads in');
   await expect(row.getByRole('combobox', { name: 'Protein space' }).locator('option').first()).toHaveText('Automatic: X_pca');
   await look(page, testInfo, 'joined-made', 'neighbors');
   expect(Object.values((await historyFacts(page)).labels).slice(-2)).toEqual(['PCA: 28 components', expect.stringMatching(/^Weighted neighbors/)]);
@@ -518,7 +524,7 @@ test('hashtags are named where a panel has none by name; the cells are then colo
   const singlets = CELLS - cells.Doublet - cells.Negative;
   expect(singlets).toBeGreaterThan(CELLS / 2);
   const said = `${singlets} singlets · ${cells.Doublet} doublets · ${cells.Negative} negative`;
-  await expect(page.locator('#notification-center .notification', { hasText: 'Hashtag samples' })).toContainText(said);
+  expect(await whenNotified(page, new RegExp(said))).toContain('Hashtag samples');
 
   const legend = page.locator('#legend');
   for (const name of ['Doublet', 'Negative']) {

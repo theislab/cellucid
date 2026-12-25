@@ -42,6 +42,7 @@
 import { NO_VALUE, endlessText, formatSignificant } from '../../../utils/format-units.js';
 import { ContractError } from '../../../utils/errors.js';
 import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { createShape } from './shape.js';
 
 /** Rows made at a time: a screenful many times over, and a few milliseconds of work. */
@@ -205,7 +206,7 @@ export function createResultTable({ label, columns, rows, sortable = true, tone,
         if (muted?.(row, column.key) === true) cell.dataset.settling = '';
         else delete cell.dataset.settling;
       }
-      if (cell.textContent !== said) cell.textContent = said;
+      writeText(cell, said);
     });
   }
 

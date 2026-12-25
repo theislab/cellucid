@@ -49,9 +49,9 @@
  *   others; its partner lies
  *   past every other buffer its step holds (the step's **tail**), and each
  *   member holds there only the parts its own units write (`windows`), so
- *   members' arenas differ in length by their tails alone (`arenas`) and
- *   every other buffer lies at the same bytes in each. A tail lives its
- *   step, as state does, so a later step lays its own buffers over it. Byte ranges are of
+ *   members' arenas differ in length by their tails (`arenas`), and by the
+ *   room for the kernels' warm-up in one of them; every other buffer lies
+ *   at the same bytes in each. A tail lives its step, as state does, so a later step lays its own buffers over it. Byte ranges are of
  *   the whole layout (`at`), the partner at its whole length in the tail, in
  *   every member: they are what a member's writes are told in and what
  *   travels (`member.js` turns those of a pair into its own bytes). On
@@ -77,6 +77,15 @@
  *   output's do: byte ranges of the layout.
  * - **A member's arena** on handed-over buffers holds the steps the member
  *   runs in: as long as the longest of them, not as the chain's longest.
+ * - **The kernels' warm-up** (`member.js` `warmKernels`) has `WARM_BYTES` of
+ *   its own past every buffer of the chain, in the arena of the member that
+ *   runs it, a WebAssembly step's last (`warm`).
+ * - **The gang's kernels' scratch.** What the kernels of a JavaScript program
+ *   point into (`../program.js` `Program.tileKernels`) lies outside the
+ *   arena. On shared memory that is one memory for the gang, a slot a
+ *   member, as large as the chain's largest step asks (`kernels`): member 0
+ *   makes it with the arena, so no member makes a memory while others wait
+ *   for it (`scratch.js`).
  * - What a unit may write (`phase.writes`) is turned into byte ranges of the
  *   arena here (`unitWrites`): the form the write guard checks and the form
  *   in which workers that share no memory hand each other what they wrote.
@@ -105,6 +114,9 @@ export const ARENA_PAGE_BYTES = 65536;
  * the maximum their 32-bit module declares for the memory it imports.
  */
 export const MEMORY32_BYTES = 65535 * ARENA_PAGE_BYTES;
+
+/** The bytes the kernels' warm-up lays its problems out in (`member.js` `warmKernels`): what both warm-ups take, and more. */
+export const WARM_BYTES = 2 ** 18;
 
 /** The most pages any 32-bit WebAssembly memory holds (2^32 bytes), whoever imports it. */
 const NARROW_MEMORY_PAGES = 65536;
@@ -151,6 +163,10 @@ const aligned = bytes => Math.ceil(bytes / ALIGN_BYTES) * ALIGN_BYTES;
  * @property {Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>} held - The step's buffers held by rows,
  *   in no arena but the first member's, where it collects an output (none on shared memory, in one thread or on one
  *   worker); of a linked input, `at`: where the output it reads lies
+ * @property {number|null} warm - Where in its last member's arena the kernels' warm-up has its `WARM_BYTES`; null for a
+ *   step that warms none
+ * @property {{each: number, bytes: number}|null} kernels - Shared memory: the memory the gang's kernels' scratch lies
+ *   in, whole and each member's slot of it, the same in every step; null where no step of the chain has any
  */
 
 /**
@@ -205,7 +221,20 @@ const aligned = bytes => Math.ceil(bytes / ALIGN_BYTES) * ALIGN_BYTES;
  *   which lie in no arena (`held.js` `heldOfChain`)
  * @property {ReadonlyArray<string>} [gathered] - Its owned state its plan gathers on the first member (`../program.js`
  *   `gatheredOf`): handed over, the first member holds each whole
+ * @property {boolean} [warms] - Whether its last member warms the kernels (`warmsKernels`)
+ * @property {number} [kernelBytes] - What a member's kernels' scratch takes of a memory outside the arena, in whole
+ *   pages (`scratch.js` `kernelScratchBytes`)
  */
+
+/**
+ * Whether the last member of a step's gang warms the kernels (`member.js`
+ * `warmKernels`): of a WebAssembly program, on two members or more.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {number} members
+ * @returns {boolean}
+ */
+export const warmsKernels = (program, members) => program.wasm && members > 1;
 
 /**
  * The layout of a chain of steps in one arena.
@@ -447,12 +476,21 @@ export function chainLayout(steps, { handed = false } = {}) {
       if (arenas !== null) for (let m = 0; m < members; m++) arenas[m] = Math.max(arenas[m], own[m]);
       return Object.freeze(windows);
     });
+    // Past all of that, the kernels' warm-up: on shared memory in the one arena, handed over in its member's.
+    const ends = arenas ?? [bytes];
+    const warmed = steps.map(({ warms = false, members = 1 }) => (warms ? (arenas === null ? 0 : members - 1) : null));
+    const warm = warmed.map(arena => (arena === null ? null : aligned(ends[arena])));
+    for (const arena of new Set(warmed)) if (arena !== null) ends[arena] = aligned(ends[arena]) + WARM_BYTES;
+    if (arenas === null) [bytes] = ends;
     const memberArenas = arenas === null ? null : Object.freeze(arenas);
+    const each = handed ? 0 : Math.max(...steps.map(({ kernelBytes = 0 }) => kernelBytes));
+    const kernels = each === 0 ? null : Object.freeze({ each, bytes: each * gang });
     return {
       bytes,
       arenas: memberArenas,
       steps: layouts.map((layout, at) => Object.freeze({
         bytes, ...layout, at: Object.freeze(layout.at), guarded: Object.freeze(joinedRanges(layout.guarded)), windows: windowsOfSteps[at], arenas: memberArenas,
+        warm: warm[at], kernels,
       })),
     };
   };
@@ -513,13 +551,13 @@ function samePartOf(writerSpecs, written, specs, spec) {
  * @param {Readonly<Record<string, number>>} [streamSlots] - By stream: the blocks its slots hold at once
  * @param {boolean} [streamsInArena] - Whether the slots of the streams it is filled lie in the arena (`ChainStep`)
  * @param {Readonly<Record<string, boolean>>} [outputStreams] - By output stream it writes: whether it is held (`ChainStep`)
- * @param {{handed?: boolean, members?: number, held?: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>, gathered?: ReadonlyArray<string>}} [how] - Handed
+ * @param {{handed?: boolean, members?: number, held?: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>, gathered?: ReadonlyArray<string>, warms?: boolean, kernelBytes?: number}} [how] - Handed
  *   over, on how many members, its buffers held by rows and the owned state its plan gathers (`chainLayout`, `held.js`
- *   `heldOfChain`, `../program.js` `gatheredOf`)
+ *   `heldOfChain`, `../program.js` `gatheredOf`), and what its kernels need beside its buffers (`ChainStep`)
  * @returns {Readonly<Layout>}
  */
-export function layoutOf(specs, scratchSlots, streamSlots = {}, streamsInArena = true, outputStreams = {}, { handed = false, members = 1, held = {}, gathered = [] } = {}) {
-  return chainLayout([{ specs, links: {}, scratchSlots, streamSlots, streamsInArena, outputStreams, members, held, gathered }], { handed }).steps[0];
+export function layoutOf(specs, scratchSlots, streamSlots = {}, streamsInArena = true, outputStreams = {}, { handed = false, members = 1, held = {}, gathered = [], warms = false, kernelBytes = 0 } = {}) {
+  return chainLayout([{ specs, links: {}, scratchSlots, streamSlots, streamsInArena, outputStreams, members, held, gathered, warms, kernelBytes }], { handed }).steps[0];
 }
 
 /**

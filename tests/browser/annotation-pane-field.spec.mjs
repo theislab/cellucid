@@ -14,9 +14,10 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -39,7 +40,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -196,8 +197,10 @@ test("an Alt gesture in an unfocused pane selects by that pane's own field: a ca
     // Confirming commits exactly those cells as an annotation group, named by
     // the pane's category; the group names no field, so nothing in it can
     // point at the focused view's.
+    // The controls go with the press; the group is there once its step is done.
     await page.locator('#annotation-confirm-btn').click();
     await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
+    await whenActionsDone(page);
     const group = await page.evaluate(
       () => {
         const saved = window._cellucidState.getHighlightedGroups().at(-1);

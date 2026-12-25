@@ -46,8 +46,8 @@ export const MEMORY_MAX_BYTES = 2 ** 32;
  * at once: Chromium refuses one past about 125, whatever their size, for
  * each reserves gigabytes of address space; the other engines grant many
  * more. The workers that make one each share them out: the decode pool runs
- * on at most a third as many (`formats/io/decode-pool.js`), a gang makes at
- * most two thirds (`app/worker-pool/kernel-run.js`).
+ * on at most a third as many (`formats/io/decode-pool.js`), a gang without
+ * shared memory makes at most two thirds (`app/worker-pool/kernel-run.js`).
  */
 export const MEMORIES_A_PAGE = 120;
 

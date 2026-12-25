@@ -90,6 +90,21 @@ test('of the velocity overlay\'s frames, those that converge are owed; particles
   assert.equal(disabled.needsOwedFrames(), false);
 });
 
+test('a view is owed its flow until the particles are those its cells and settings make; one off the screen is owed none', () => {
+  const ready = { building: false, dirty: false, ready: true, tableSize: 40, targetCount: 512, generation: 3 };
+  const flowing = { activeParticleCount: 512, readyGeneration: 3 };
+  const owes = options => velocity(options).owesFramesTo('live');
+  for (const spawn of [{ ...ready, ready: false, building: true }, { ...ready, ready: false, dirty: true }, ready]) {
+    assert.equal(owes({ spawns: { live: spawn } }), true);
+    assert.equal(owes({ particles: { live: { ...flowing, readyGeneration: 2 } }, spawns: { live: spawn } }), true, 'the flow of the settings before');
+  }
+  assert.equal(owes({ particles: { live: flowing }, spawns: { live: ready } }), false);
+  assert.equal(owes(), false, 'no field for the layout');
+  assert.equal(owes({ spawns: { live: { ...ready, tableSize: 0 } } }), false, 'nothing visible: no particle comes');
+  assert.equal(owes({ spawns: { live: { ...ready, building: true, targetCount: 0 } } }), false, 'particles off at this level of detail');
+  assert.equal(owes({ presented: ['other'], spawns: { live: { ...ready, building: true } } }), false, 'a view not on screen draws none');
+});
+
 test('the manager asks each enabled overlay', () => {
   const manager = new OverlayManager({});
   const overlay = {
@@ -148,23 +163,27 @@ test('the viewer names an overlay\'s owed frames before every other animation, a
   const answers = {};
   const harness = await viewerWithOverlay(t, answers);
   const { viewer } = harness;
+  const cause = () => {
+    const { animationCause, animationNeverEnds } = viewer.getFrameScheduleState();
+    return [animationCause, animationNeverEnds];
+  };
   // Enabled with no field for the layout: nothing moves, and the scene settles.
   for (let frame = 0; frame < 50 && harness.frame() > 0; frame++);
-  assert.equal(viewer.getFrameScheduleState().animationCause, null);
+  assert.deepEqual(cause(), [null, false]);
   assert.equal(harness.frames.size, 0, 'the loop asks for no frame');
   // Particles flowing: frames without end, an ambient cause the pacer paces.
   answers.needsContinuousFrames = true;
-  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay-flow');
+  assert.deepEqual(cause(), ['overlay-flow', true]);
   // With highlights pulsing too (drawn once), the flow comes first: both are ambient.
   harness.highlightEvery(5);
   harness.frame();
-  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay-flow');
+  assert.deepEqual(cause(), ['overlay-flow', true]);
   // A table being built is owed its frames: it comes before any of them.
   answers.needsOwedFrames = true;
-  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay');
+  assert.deepEqual(cause(), ['overlay', false]);
   answers.needsOwedFrames = false;
   answers.needsContinuousFrames = false;
-  assert.equal(viewer.getFrameScheduleState().animationCause, 'highlight');
+  assert.deepEqual(cause(), ['highlight', true]);
 });
 
 /** Whether each of the next `frames` frames that draw the pane draws its cells. */

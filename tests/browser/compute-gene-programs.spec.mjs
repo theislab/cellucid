@@ -33,8 +33,10 @@ import { runForItsResult } from './helpers/analysis-run.mjs';
 import { CLUSTERING_CELLS } from './helpers/compute-first-class.mjs';
 import { act, expectPriced, headStep, look, openRows } from './helpers/compute-rows.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 import { resultLine } from './helpers/result-line.mjs';
 import { expect, test } from './helpers/test.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 /** Counts of 60 genes in three planted groups of cells. */
 const COUNTS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compute-clustering-first-class.h5ad');
@@ -59,7 +61,9 @@ test('gene programs are found, color the cells, are read by any field, and at se
   await enrichment.getByRole('combobox', { name: 'Of', exact: true }).selectOption('programs');
   await expect(asks).toContainText('Run Gene programs first');
   await look(page, testInfo, 'enrichment-first', 'enrichment');
-  await asks.getByRole('button', { name: 'Open Gene programs' }).click();
+  // What the browser's storage keeps meanwhile refreshes the row: a press held over it still acts.
+  await pressAcross(page, asks.getByRole('button', { name: 'Open Gene programs' }),
+    () => page.evaluate(() => window._comparisonModule.getUI('enrichment')._libraryFilesChanged()));
   await expect(scores.getByRole('combobox', { name: 'Method', exact: true })).toHaveValue('gene-programs');
   await expect(scores.locator('.compute-run')).toBeFocused();
   await expect(number).toHaveValue('10');
@@ -78,6 +82,7 @@ test('gene programs are found, color the cells, are read by any field, and at se
   await expect(tip.locator('.compute-status-why')).toContainText('ask for fewer programs');
   await look(page, testInfo, 'too-many', 'scores', { with: '.info-tooltip:not([hidden])' });
   await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
   await expect(number).toHaveValue('61');
 
   // The line says what most runs take; the most this one may, and what only it shows, are behind the (i).
@@ -88,10 +93,12 @@ test('gene programs are found, color the cells, are read by any field, and at se
   await expect(tip.locator('.compute-status-steps')).toContainText(/, at most about .+: how many rounds its starts need shows only as it runs/);
   await look(page, testInfo, 'priced', 'scores', { with: '.info-tooltip:not([hidden])' });
   await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
   await scores.locator('.compute-run').click();
   await idle(page);
   await expect.poll(() => coloredBy(page)).toBe('X_cnmf_k3[Program 1]');
-  await expect(page.locator('#notification-center .notification').filter({ hasText: /3 programs, stability/ })).toBeVisible();
+  // Its card goes by itself after some seconds: what it said is read from the page's record.
+  await whenNotified(page, /3 programs, stability/);
 
   // What was found, by the cell types: where one stands out, and by another field with nothing run.
   await header('computed').click();
@@ -117,6 +124,7 @@ test('gene programs are found, color the cells, are read by any field, and at se
   await expect(expanded.locator('table tbody tr')).toHaveCount(3);
   await look(page, testInfo, 'expanded', 'computed', { with: '.analysis-modal' });
   await page.keyboard.press('Escape');
+  await expect(expanded).toBeHidden();
 
   // Which sets each program's genes gather in: a column a program.
   await header('enrichment').click();
@@ -133,7 +141,7 @@ test('gene programs are found, color the cells, are read by any field, and at se
   await expect(sets).toContainText(/Program\s*1/);
   await look(page, testInfo, 'enrichment-result', 'enrichment');
   await header('computed').click();
-  if (await three.locator('.compute-result-header').getAttribute('aria-expanded') !== 'true') await three.locator('.compute-result-header').click();
+  await expect(three.locator('.compute-result-header')).toHaveAttribute('aria-expanded', 'true');
 
   // Named where its genes are read, and called so everywhere.
   await three.getByRole('button', { name: 'Name Program 1' }).click();

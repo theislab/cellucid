@@ -11,15 +11,15 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: '580adbd781dc4508',
+  store: '8009558fffe910d2',
   /** Gene indexes. */
-  index: 'd5c98aa795f92c27',
+  index: 'bba0022e0ff27f6f',
   /** Files downloaded whole. */
   download: 'bdccb0cd930d2361',
   /** The downloaded parts of files. */
   parts: '1508dd80be1b316e',
   /** Computed results, as they are laid out. */
-  computed: 'b8093376ba601ae3',
+  computed: '1b1af0bfc85d51eb',
   /** What the method arrange-sections computes. */
   'compute:arrange-sections': '31678c291b1634ab',
   /** What the method batch-mixing computes. */
@@ -129,7 +129,7 @@ export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** What the analysis differential computes. */
   'compute:differential': '4b95b0044be3f7c5',
   /** What the analysis enrichment computes. */
-  'compute:enrichment': '98d339ffdbbb9659',
+  'compute:enrichment': '8149589b4c5ec55c',
   /** What the analysis compare computes. */
   'compute:compare': 'c9763b81affecc06',
   /** What the analysis dotplot computes. */

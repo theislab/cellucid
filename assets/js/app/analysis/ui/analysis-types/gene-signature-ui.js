@@ -237,7 +237,6 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     if (!Array.isArray(pages) || pages.length === 0) return;
     this._pageSelectContainer = document.createElement('div');
     wrapper.appendChild(this._pageSelectContainer);
-    this._pageSelector?.destroy();
     this._pageSelector = new PageSelectorComponent({
       dataLayer: this.dataLayer,
       container: this._pageSelectContainer,

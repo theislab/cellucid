@@ -22,7 +22,8 @@ import { workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { lookAt } from './helpers/walk.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { readsKept } from './helpers/versioned-host.mjs';
 
 // The app's own code comes from the code cache with no network, and what is read of a file is kept across visits.
 test.use({ serviceWorkers: 'allow', persistentStorage: DEPLOYED_APP_ORIGIN });
@@ -47,7 +48,7 @@ async function chooseGene(page, name) {
 /** Open the app anew at what `opens` names, as a visit, with the samples of the host at `origin`. */
 async function visit(page, origin, opens, name) {
   await page.goto(`${DEPLOYED_APP_ORIGIN}/?${new URLSearchParams({ sampleCatalog: `${origin}/samples/`, ...opens })}`, { waitUntil: 'load' });
-  if (opens.dataset !== undefined) await dismissWelcome(page);
+  if (opens.dataset !== undefined) await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(name);
   await openCollapsedPanels(page);
   await waitForPageAtRest(page);
@@ -61,10 +62,6 @@ const appNotKept = page => page.evaluate(async () => {
   const files = await (await fetch(document.querySelector('meta[name="cellucid-offline-files"]').content)).json();
   return [...files.map(path => new URL(path, document.baseURI)).map(({ pathname, search }) => pathname + search), '/'].filter(address => !kept.has(address));
 });
-
-/** What the page read is written: no journal of parts is open any more. */
-const written = page => expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held
-  .map(lock => lock.name).filter(name => name.endsWith('#writing')))).toEqual([]);
 
 test('what was opened before opens with no network, says so in one line, and is checked once the network is back', async ({ page, context }, testInfo) => {
   test.setTimeout(240_000);
@@ -90,12 +87,12 @@ async function walk(page, context, testInfo, server) {
   await test.step('a visit with a network keeps what it read, and the app', async () => {
     await openSample();
     test.skip(!(await workersKeepFiles(page)), 'this browser gives the page no storage a later visit finds');
-    await written(page);
+    await readsKept(page, server);
     await openLink();
     await expect(line).toBeHidden();
     await chooseGene(page, 'G2');
     await expect.poll(() => geneShown(page, 'G2')).toBe(2);
-    await written(page);
+    await readsKept(page, server);
     await expect.poll(() => appNotKept(page)).toEqual([]);
   });
 
@@ -108,6 +105,7 @@ async function walk(page, context, testInfo, server) {
     await page.locator('#dataset-copy-action').click();
     await expect(said.filter({ hasText: 'This computer is offline. This browser\'s copy stays open.' })).toBeVisible();
     await page.locator('#dataset-facts-info-btn').click();
+    await expect(page.locator('#dataset-copy-facts')).toBeVisible();
     await expect(page.locator('#dataset-copy-facts')).toContainText(`This computer is offline, so this browser's copy is open: the version ${host} had`);
     await page.keyboard.press('Escape');
   });

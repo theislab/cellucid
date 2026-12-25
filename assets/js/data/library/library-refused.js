@@ -9,6 +9,8 @@
 export const LIBRARY_REFUSALS = Object.freeze({
   /** It is not in this browser and could not be downloaded. */
   unavailable: 'library-unavailable',
+  /** This browser's storage gives no answer about a person's own file, which is nowhere else. */
+  silent: 'library-storage-silent',
   /** What was downloaded is not the file the library lists. */
   changed: 'library-changed',
   /** The library lists no such entry, version or kind of file. */
@@ -33,7 +35,7 @@ export const LIBRARY_REFUSALS = Object.freeze({
  * @param {any} error
  * @returns {boolean}
  */
-export const isOutOfReach = error => error?.code === LIBRARY_REFUSALS.unavailable;
+export const isOutOfReach = error => error?.code === LIBRARY_REFUSALS.unavailable || error?.code === LIBRARY_REFUSALS.silent;
 
 /** The library's refusal. */
 export class LibraryRefused extends Error {

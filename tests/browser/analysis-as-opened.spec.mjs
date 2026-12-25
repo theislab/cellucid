@@ -32,7 +32,7 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
 import { waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const CELLS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compute-clustering-first-class.h5ad');
 const NAME = 'compute-clustering-first-class';
@@ -72,7 +72,7 @@ const branchShown = page => page.evaluate(() => window._cellucidHistories.curren
 
 const openPage = async page => {
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=analysis-as-opened`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, 120);
   await waitForHistory(page, { dataset: 'Current UI fixture' });

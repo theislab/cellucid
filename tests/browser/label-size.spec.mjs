@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
@@ -61,7 +61,7 @@ async function figureLabelSizes(page, names) {
 
 async function open(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await waitForHistory(page);
 }
@@ -77,6 +77,8 @@ test('the labels on the plot take the size a person sets, in every view, in a fi
   await page.getByRole('checkbox', { name: 'Show labels' }).check();
   await expect(slider).toBeVisible();
   await expect(readout).toHaveText('11 px');
+  const [value, controls] = await Promise.all([readout, page.locator('#centroid-controls')].map(part => part.boundingBox()));
+  expect(value.x + value.width, 'the value stands inside the panel').toBeLessThanOrEqual(controls.x + controls.width);
   await expect.poll(() => sizes(page)).toEqual([11]);
   const names = (await labels(page)).map(label => label.text);
   expect(names.length).toBeGreaterThan(1);
@@ -103,7 +105,7 @@ test('the labels on the plot take the size a person sets, in every view, in a fi
     await expect(slider).toBeVisible();
     await expect(readout).toHaveText('24 px');
     await expect.poll(async () => new Set((await labels(page)).map(label => label.view)).size).toBe(2);
-    expect(await sizes(page)).toEqual([24]);
+    await expect.poll(() => sizes(page)).toEqual([24]);
   });
 
   await test.step('one step, undone and made again; an agent sets the same setting', async () => {
@@ -111,10 +113,10 @@ test('the labels on the plot take the size a person sets, in every view, in a fi
     if (sentences !== null) expect(sentences.some(label => /Label size: 24 px/.test(label))).toBe(true);
     await dispatch(page, 'setting.set', { setting: 'label-size', value: 16 });
     await expect(readout).toHaveText('16 px');
-    expect(await sizes(page)).toEqual([16]);
+    await expect.poll(() => sizes(page)).toEqual([16]);
     await page.evaluate(() => window._cellucidHistories.current().undo());
     await expect(readout).toHaveText('24 px');
-    expect(await sizes(page)).toEqual([24]);
+    await expect.poll(() => sizes(page)).toEqual([24]);
   });
 
   await test.step('a figure keeps it while Auto text is on, and the size given there while it is off', async () => {
@@ -131,6 +133,7 @@ test('the labels on the plot take the size a person sets, in every view, in a fi
     await own.fill('9');
     await own.press('Enter');
     await slider.fill('30');
+    await expect(readout).toHaveText('30 px');
     await expect(own).toHaveValue('9');
     expect(await figureLabelSizes(page, names)).toEqual([12]);
     await page.getByRole('checkbox', { name: 'Auto text (pt)' }).check();

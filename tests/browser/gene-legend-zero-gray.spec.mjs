@@ -1,7 +1,7 @@
 /**
  * Gray for zero (the legend's switch, `DataState.setContinuousZeroGray`):
  * on by default for a gene (`_zeroGrayOn`), which opens on a log scale where it
- * is shown as counts (`_logScaleOn`, the second test, with the legend's
+ * is shown as counts (`_logScaleOn`, with the legend's
  * "raw counts" line and its one-click Normalize + log); on, its zeros are the
  * no-value gray drawn beneath the expressing cells (`BENEATH_ALPHA_BYTE`);
  * off, a gene's 0 is drawn in the color scale's lowest color, opaque, like any
@@ -21,11 +21,12 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { keepCanvasInMemory } from './helpers/canvas-in-memory.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 const DATASET = 'zero-gray';
 const ROOT = appUrl('/tests/browser/fixtures/generated-zero-gray/');
@@ -59,7 +60,8 @@ function zeroLayers(page) {
   }, CELLS);
 }
 
-test('gray for zero and the Session panel\'s sections, each kept as this viewer left it', async ({ page }, testInfo) => {
+/** Open the fixture, its phone sheet up on a narrow window; the errors the page says. */
+async function openFixture(page) {
   const errors = [];
   page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
@@ -72,89 +74,93 @@ test('gray for zero and the Session panel\'s sections, each kept as this viewer 
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, index) => Math.cos(index * 0.37) * 4), columns: 2 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await openPhoneSheet(page);
+  return errors;
+}
 
-  await test.step('the Session panel: Stored above Subsampling and Data mapping, collapsed with a summary, kept as this viewer left them', async () => {
-    // The order of the panel's blocks.
-    const ids = await page.evaluate(() => [...document.querySelectorAll('#session-section > .accordion-content > [id]')].map(node => node.id));
-    // (Save… and Open… of the history are the State panel's: `session-state-controls`.)
-    expect(ids).toEqual(['dataset-facts', 'linked-session', 'open-data-controls', 'kept-stores-line', 'reading-section', 'data-mapping-controls']);
-    // Collapsed, each says what it holds.
-    for (const toggle of ['#reading-toggle', '#data-mapping-toggle']) await expect(page.locator(toggle)).toHaveAttribute('aria-expanded', 'false');
-    await expect(page.locator('#subsample-slider')).toBeHidden();
-    await expect(page.locator('#reading-summary')).toHaveText('100% cells');
-    await expect(page.locator('#data-mapping-summary')).toHaveText(/^1 embedding · /);
-    // Opened, its summary is the content's to say.
-    await page.locator('#reading-toggle').click();
-    await expect(page.locator('#subsample-slider')).toBeVisible();
-    await expect(page.locator('#reading-summary')).toBeHidden();
-    // Kept across a reload in this browser (never in the address).
-    expect(page.url()).not.toContain('reading');
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
-    await waitForDatasetReady(page, CELLS);
-    await openPhoneSheet(page);
-    await expect(page.locator('#reading-toggle')).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.locator('#data-mapping-toggle')).toHaveAttribute('aria-expanded', 'false');
-    // A way to the data mapping (the outlier filter's Choose latent space, the gene names' choice) opens it.
-    await page.evaluate(async () => {
-      const { expandSessionSection } = await import('/assets/js/app/ui/modules/session-sections.js');
-      expandSessionSection(document, 'dataMapping');
-    });
-    await expect(page.locator('#data-mapping-toggle')).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.locator('#data-mapping-disclosure')).toBeVisible();
+test('the Session panel: Stored above Subsampling and Data mapping, collapsed with a summary, kept as this viewer left them', async ({ page }) => {
+  const errors = await openFixture(page);
+  // The order of the panel's blocks.
+  const ids = await page.evaluate(() => [...document.querySelectorAll('#session-section > .accordion-content > [id]')].map(node => node.id));
+  // (Save… and Open… of the history are the State panel's: `session-state-controls`.)
+  expect(ids).toEqual(['dataset-facts', 'linked-session', 'open-data-controls', 'kept-stores-line', 'reading-section', 'data-mapping-controls']);
+  // Collapsed, each says what it holds.
+  for (const toggle of ['#reading-toggle', '#data-mapping-toggle']) await expect(page.locator(toggle)).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#subsample-slider')).toBeHidden();
+  await expect(page.locator('#reading-summary')).toHaveText('100% cells');
+  await expect(page.locator('#data-mapping-summary')).toHaveText(/^1 embedding · /);
+  // Opened, its summary is the content's to say.
+  await page.locator('#reading-toggle').click();
+  await expect(page.locator('#subsample-slider')).toBeVisible();
+  await expect(page.locator('#reading-summary')).toBeHidden();
+  // Kept across a reload in this browser (never in the address).
+  expect(page.url()).not.toContain('reading');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expectStarted(page);
+  await waitForDatasetReady(page, CELLS);
+  await openPhoneSheet(page);
+  await expect(page.locator('#reading-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#data-mapping-toggle')).toHaveAttribute('aria-expanded', 'false');
+  // A way to the data mapping (the outlier filter's Choose latent space, the gene names' choice) opens it.
+  await page.evaluate(async () => {
+    const { expandSessionSection } = await import('/assets/js/app/ui/modules/session-sections.js');
+    expandSessionSection(document, 'dataMapping');
   });
+  await expect(page.locator('#data-mapping-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#data-mapping-disclosure')).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
-  await test.step('gray for zero: on by default, zeros gray beneath, off colors them, offered where no value is negative, saved in the session', async () => {
-    await chooseGene(page, 'COUNTS');
-    const zeroSwitch = page.locator('#legend .legend-zero-gray-switch');
-    await expect(zeroSwitch).toBeVisible();
-    await expect(zeroSwitch).toHaveAttribute('aria-checked', 'true');
-    expect(await zeroLayers(page)).toEqual([254]);
-    // Above Log color scale and Rescale to range, in that order.
-    const order = await page.locator('#legend .switch .switch-label').allTextContents();
-    expect(order.slice(0, 3)).toEqual(['Gray for zero', 'Log color scale', 'Rescale to range']);
-    // No sentence about gray under the color bar.
-    await expect(page.locator('#legend')).not.toContainText('not expressed');
-    // Off: the zeros are colored, opaque.
-    await zeroSwitch.click();
-    await expect(zeroSwitch).toHaveAttribute('aria-checked', 'false');
-    expect(await zeroLayers(page)).toEqual([255]);
-    // On a log scale 0 has no logarithm: gray either way, the switch has nothing to change.
-    await page.locator('#legend .switch', { hasText: 'Log color scale' }).click();
-    await expect(zeroSwitch).toBeDisabled();
-    await page.locator('#legend .switch', { hasText: 'Log color scale' }).click();
-    await expect(zeroSwitch).toBeEnabled();
+test('gray for zero: on by default, zeros gray beneath, off colors them, offered where no value is negative, saved in the session', async ({ page }, testInfo) => {
+  const errors = await openFixture(page);
+  await chooseGene(page, 'COUNTS');
+  const zeroSwitch = page.locator('#legend .legend-zero-gray-switch');
+  await expect(zeroSwitch).toBeVisible();
+  await expect(zeroSwitch).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(() => zeroLayers(page)).toEqual([254]);
+  // Above Log color scale and Rescale to range, in that order.
+  const order = await page.locator('#legend .switch .switch-label').allTextContents();
+  expect(order.slice(0, 3)).toEqual(['Gray for zero', 'Log color scale', 'Rescale to range']);
+  // No sentence about gray under the color bar.
+  await expect(page.locator('#legend')).not.toContainText('not expressed');
+  // Off: the zeros are colored, opaque.
+  await zeroSwitch.click();
+  await expect(zeroSwitch).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(() => zeroLayers(page)).toEqual([255]);
+  // On a log scale 0 has no logarithm: gray either way, the switch has nothing to change.
+  await page.locator('#legend .switch', { hasText: 'Log color scale' }).click();
+  await expect(zeroSwitch).toBeDisabled();
+  await page.locator('#legend .switch', { hasText: 'Log color scale' }).click();
+  await expect(zeroSwitch).toBeEnabled();
 
-    // Scaled data (negative values): 0 is a value, no switch.
-    await chooseGene(page, 'SCALED');
-    await expect(zeroSwitch).toBeHidden();
+  // Scaled data (negative values): 0 is a value, no switch.
+  await chooseGene(page, 'SCALED');
+  await expect(zeroSwitch).toBeHidden();
 
-    // Back to the counts: the switch is the gene's own, still off; saved and restored.
-    await chooseGene(page, 'COUNTS');
-    await expect(zeroSwitch).toHaveAttribute('aria-checked', 'false');
-    const downloadPromise = page.waitForEvent('download');
-    await clickSaveSession(page);
-    const sessionPath = testInfo.outputPath('zero-gray.cellucid-session');
-    await (await downloadPromise).saveAs(sessionPath);
-    const bytes = await readFile(sessionPath);
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
-    await waitForDatasetReady(page, CELLS);
-    await openPhoneSheet(page);
-    const chooserPromise = page.waitForEvent('filechooser');
-    await clickLoadSession(page);
-    await (await chooserPromise).setFiles({ name: 'zero-gray.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
-    await expect.poll(() => page.evaluate(() => {
-      const state = window._cellucidState;
-      return state.activeFieldSource === 'var' ? state.varData.fields[state.activeVarFieldIndex]?._zeroGray ?? null : null;
-    }), { timeout: 60_000 }).toBe(false);
-    await expect(page.locator('#legend .legend-zero-gray-switch')).toHaveAttribute('aria-checked', 'false');
-    expect(await zeroLayers(page)).toEqual([255]);
-    expect(errors).toEqual([]);
-  });
+  // Back to the counts: the switch is the gene's own, still off; saved and restored.
+  await chooseGene(page, 'COUNTS');
+  await expect(zeroSwitch).toHaveAttribute('aria-checked', 'false');
+  const downloadPromise = page.waitForEvent('download');
+  await clickSaveSession(page);
+  const sessionPath = testInfo.outputPath('zero-gray.cellucid-session');
+  await (await downloadPromise).saveAs(sessionPath);
+  const bytes = await readFile(sessionPath);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expectStarted(page);
+  await waitForDatasetReady(page, CELLS);
+  await openPhoneSheet(page);
+  const chooserPromise = page.waitForEvent('filechooser');
+  await clickLoadSession(page);
+  await (await chooserPromise).setFiles({ name: 'zero-gray.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
+  await expect.poll(() => page.evaluate(() => {
+    const state = window._cellucidState;
+    return state.activeFieldSource === 'var' ? state.varData.fields[state.activeVarFieldIndex]?._zeroGray ?? null : null;
+  }), { timeout: 60_000 }).toBe(false);
+  await expect(page.locator('#legend .legend-zero-gray-switch')).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(() => zeroLayers(page)).toEqual([255]);
+  expect(errors).toEqual([]);
 });
 
 test('a gene of counts opens on a log scale with its zeros gray, its legend says raw counts, and Normalize + log is one click when the file names the cells\' totals', async ({ page }) => {
@@ -179,13 +185,13 @@ test('a gene of counts opens on a log scale with its zeros gray, its legend says
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, index) => Math.cos(index * 0.37) * 4), columns: 2 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(root)}&dataset=zero-gray-counts`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await openPhoneSheet(page);
   await chooseGene(page, 'COUNTS');
   const zeroSwitch = page.locator('#legend .legend-zero-gray-switch');
   await expect(zeroSwitch).toHaveAttribute('aria-checked', 'true');
-  expect(await zeroLayers(page)).toEqual([254]);
+  await expect.poll(() => zeroLayers(page)).toEqual([254]);
   const logSwitch = page.getByRole('switch', { name: 'Log color scale' });
   await expect(logSwitch).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('#legend .legend-values-note')).toHaveText('Values: raw counts');
@@ -197,7 +203,18 @@ test('a gene of counts opens on a log scale with its zeros gray, its legend says
   // Normalized and logged, the scale is linear and the zeros are still zeros: gray beneath.
   await expect(logSwitch).toHaveAttribute('aria-checked', 'false');
   await expect(zeroSwitch).toHaveAttribute('aria-checked', 'true');
-  expect(await zeroLayers(page)).toEqual([254]);
+  await expect.poll(() => zeroLayers(page)).toEqual([254]);
+  // Shown raw again elsewhere (an undo, an agent) during a press on the legend: its range follows, and the press acts.
+  const palettes = page.locator('#legend .colorbar-gradient');
+  await pressAcross(page, palettes, async () => {
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('expression.transform.set', { normalize: false, log1p: false });
+    });
+    await expect(page.locator('#legend .legend-values-note')).toHaveText('Values: raw counts');
+    await expect(page.locator('#legend').getByRole('textbox', { name: 'Maximum', exact: true })).toHaveValue('7');
+  });
+  await expect(palettes).toHaveAttribute('aria-expanded', 'true');
   expect(errors).toEqual([]);
 });
 
@@ -214,7 +231,7 @@ test('with gray for zero the scale starts where it stands out from the ground: t
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, index) => (index % 2 === 0 ? Math.floor(index / 6) : (index >> 1) % 3 * 6)), columns: 2 } },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(root)}&dataset=zero-gray-ground`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await openPhoneSheet(page);
   await chooseGene(page, 'COUNTS');
@@ -247,7 +264,7 @@ test('with gray for zero the scale starts where it stands out from the ground: t
   await dispatch('figure-export.set', { background: 'white', download: 'svg', reference_grid: false });
   // On the dark ground the palest red stands out most: the whole scale, on the screen; the white paper has its own start.
   await expect.poll(async () => near((await lowest()).bar, WHOLE)).toBeLessThanOrEqual(2);
-  expect(near((await lowest()).cell, WHOLE)).toBeLessThanOrEqual(2);
+  await expect.poll(async () => near((await lowest()).cell, WHOLE)).toBeLessThanOrEqual(2);
   const onPaper = await figureStart();
   expect(near(onPaper, WHOLE), `the figure's scale starts at ${onPaper}`).toBeGreaterThan(20);
   // Its preview draws the cells as the file will: the zeros in white paper's gray, the others from that start.
@@ -267,11 +284,11 @@ test('with gray for zero the scale starts where it stands out from the ground: t
 
   await dispatch('setting.set', { setting: 'background-select', value: 'white' });
   await expect.poll(async () => near((await lowest()).bar, onPaper), 'the legend\'s bar starts where the figure\'s does').toBeLessThanOrEqual(2);
-  expect(near((await lowest()).cell, onPaper), 'and the cells').toBeLessThanOrEqual(2);
+  await expect.poll(async () => near((await lowest()).cell, onPaper), 'and the cells').toBeLessThanOrEqual(2);
 
   // The zeros drawn in the scale: it is whole again, everywhere.
   await dispatch('color.continuous.zero-gray', { field, enabled: false });
   await expect.poll(async () => near((await lowest()).bar, WHOLE)).toBeLessThanOrEqual(2);
-  expect(near((await lowest()).cell, WHOLE)).toBeLessThanOrEqual(2);
+  await expect.poll(async () => near((await lowest()).cell, WHOLE)).toBeLessThanOrEqual(2);
   expect(near(await figureStart(), WHOLE)).toBeLessThanOrEqual(2);
 });

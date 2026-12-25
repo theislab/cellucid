@@ -68,7 +68,7 @@ const kept = ui => {
   return plain({ ...Object.fromEntries(ui._keptParts().map(part => [part, shown[part]])), title: shown.title, subtitle: shown.subtitle, provenance });
 };
 
-test('a result after a rename is what a run after the rename gives, and again with every name given back', { timeout: 600_000 }, async t => {
+test('a result after a rename is what a run after the rename gives, and again with every name given back', async t => {
   const page = await openAnalysedPage(t);
   page.uiOf('correlation').onPageSelectionChange([page.highlight('Early', Array.from({ length: 60 }, (_, cell) => cell))]);
   const rename = async list => {
@@ -99,7 +99,7 @@ const LOOKS = [
   ...[['cell_type', 'T', '#102030'], ['condition', 'case', '#405060'], ['donor', 'd1', '#708090'], ['pool', 'p2', '#0a0b0c']].map(([field, category, color]) => ['color.category', { field: obs(field), category, color }]),
 ];
 
-test('what a result draws after a new order and new colors is what a run after them draws', { timeout: 600_000 }, async t => {
+test('what a result draws after a new order and new colors is what a run after them draws', async t => {
   const page = await openAnalysedPage(t);
   page.uiOf('correlation').onPageSelectionChange([page.highlight('Early', Array.from({ length: 60 }, (_, cell) => cell))]);
   const drawn = ui => plain(ui._lastResult.data);
@@ -130,7 +130,7 @@ test('what a result draws after a new order and new colors is what a run after t
 /** A column sent from a notebook, a cell's group by its place. */
 const sent = (categories, codeOf) => ['field.push', { key: 'groups', kind: 'categorical', categories, n_obs: 120, cells: null, values: Array.from({ length: 120 }, (_, cell) => codeOf(cell)) }];
 
-test('a group of one\'s own field is known by its cells: given again under another name, or in another place, a result calls it so', { timeout: 600_000 }, async t => {
+test('a group of one\'s own field is known by its cells: given again under another name, or in another place, a result calls it so', async t => {
   const page = await openAnalysedPage(t);
   await page.act(...sent(['T', 'B', 'NK'], cell => cell % 3));
   const runs = [

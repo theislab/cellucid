@@ -73,7 +73,7 @@ export function initOrderCategoriesDialog({ ownerDocument = document, state, act
     if (element === null) throw new TypeError(`The Order categories dialog requires #${id}.`);
     return [key, element];
   }));
-  const owner = wireAppDialog(dom.dialog, { ofDataset: true });
+  const owner = wireAppDialog(dom.dialog, { ofDataset: true, onClose: letGo });
   const controller = new AbortController();
   const { signal } = controller;
   /** The field shown: its key, its categories by name, swatch and cells, and the order the rows stand in. */
@@ -90,6 +90,14 @@ export function initOrderCategoriesDialog({ ownerDocument = document, state, act
     if (dom.text.hidden) return { order: shown.order, unknown: [] };
     const { first, unknown } = categoriesNamed(dom.text.value, shown.names);
     return { order: identity(orderWithFirst(first, shown.order)), unknown };
+  }
+
+  /** The dialog is closed: the field it held and its rows go. */
+  function letGo() {
+    drawn.abort();
+    shown = null;
+    dom.rows.replaceChildren();
+    dom.text.value = '';
   }
 
   function drawStatus() {
@@ -176,21 +184,23 @@ export function initOrderCategoriesDialog({ ownerDocument = document, state, act
   async function apply() {
     const { order, unknown } = orderNow();
     if (busy || unknown.length > 0) return;
+    const opening = owner.opening();
+    const { key } = shown;
     busy = true;
     drawStatus();
     try {
       await actions.dispatch('category.order', {
-        field: { source: 'obs', key: shown.key },
+        field: { source: 'obs', key },
         order: order.every((index, place) => index === place) ? 'default' : order.map(index => shown.names[index]),
       });
-      busy = false;
-      owner.close();
+      opening.close();
     } catch (error) {
-      busy = false;
-      if (shown === null) return;
-      drawStatus();
-      if (error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
-      else reportActionFailure(error, { failure: `The categories of ${quoteName(shown.key)} could not be ordered`, category: 'filter' });
+      if (opening.isShown()) {
+        busy = false;
+        drawStatus();
+      }
+      if (opening.isShown() && error instanceof ActionRefused && !isQuietFailure(error)) dom.status.textContent = failureSentence(error);
+      else reportActionFailure(error, { failure: `The categories of ${quoteName(key)} could not be ordered`, category: 'filter' });
     }
   }
 
@@ -209,12 +219,6 @@ export function initOrderCategoriesDialog({ ownerDocument = document, state, act
   dom.form.addEventListener('submit', event => {
     event.preventDefault();
     void apply();
-  }, { signal });
-  dom.dialog.addEventListener('close', () => {
-    drawn.abort();
-    shown = null;
-    dom.rows.replaceChildren();
-    dom.text.value = '';
   }, { signal });
 
   return {

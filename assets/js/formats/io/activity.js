@@ -61,6 +61,7 @@ import { ContractError } from '../../utils/errors.js';
  * @property {'running'|'done'|'failed'|'cancelled'} status
  * @property {number} requests - Requests made to the file's source
  * @property {number} bytesFetched - Bytes those requests fetched
+ * @property {string[]} from - Where on this computer its bytes came from, in words ("this browser's storage"); none for the file's own
  * @property {number} bytesPlanned - Bytes of the requests planned so far
  * @property {number} bytesExpected - Stored bytes the operation said it will read (0 when it did not say)
  * @property {number|null} bytesTotal - The larger of the two, null while neither is known
@@ -94,7 +95,8 @@ const PACE_HOLDS_WITHIN = 0.25;
  * How fast one kind of work goes, and whether that holds: its later half as
  * fast as the whole. A link that is still speeding up, or a disk that is
  * filling up, has no pace yet; nor has work of which only the first part is
- * done, whose time is also that of getting to it.
+ * done, whose time is also that of getting to it, or none at all (the bytes
+ * of a request that failed are taken back).
  */
 class Pace {
   constructor() {
@@ -111,11 +113,11 @@ class Pace {
     if (this.ms > 1.125 * (this.marks.at(-1)?.ms ?? 0)) this.marks.push({ ms: this.ms, done: this.done });
   }
 
-  /** What is done a millisecond, `ms` after the last was counted; null while that does not hold. */
+  /** What is done a millisecond, `ms` after the last was counted, above 0; null while that does not hold. */
   rate(ms = 0) {
     const spent = this.ms + ms;
     const half = this.marks.findLast(mark => mark.ms <= spent / 2);
-    if (half === undefined || spent < PACE_WATCHED_MS) return null;
+    if (half === undefined || spent < PACE_WATCHED_MS || this.done <= 0) return null;
     const whole = this.done / spent;
     const late = (this.done - half.done) / (spent - half.ms);
     return Math.abs(late - whole) <= PACE_HOLDS_WITHIN * whole ? late : null;
@@ -173,6 +175,8 @@ export class ReadActivity {
     this.bytesFetched = 0;
     /** Bytes read that this machine held already, so no request fetched them (`held`). */
     this.bytesHeld = 0;
+    /** Where its bytes came from, in words, where that is not the file (`readFrom`). @type {Set<string>} */
+    this.places = new Set();
     this.bytesPlanned = 0;
     this.bytesExpected = 0;
     this.cacheHits = 0;
@@ -311,6 +315,11 @@ export class ReadActivity {
     return since;
   }
 
+  /** Bytes of it came from `place`, in words: a computed result's, which are not the file's. */
+  readFrom(place) {
+    this.places.add(place);
+  }
+
   /** Reads answered from the metadata cache. */
   cacheHit(count = 1) {
     this.cacheHits += count;
@@ -401,6 +410,7 @@ export class ReadActivity {
       status: this.status,
       requests: this.requests,
       bytesFetched: this.bytesFetched,
+      from: [...this.places],
       bytesPlanned: this.bytesPlanned,
       bytesExpected: this.bytesExpected,
       bytesTotal,

@@ -16,17 +16,20 @@ import {
   BACKDROP_LOOK_IDS,
   SHADOW_FADE_BAND,
   extractDominantColors,
+  isBackdropLook,
   linearLuminance,
   shapeBackdropTint,
 } from '../assets/js/rendering/backdrops/backdrop-looks.js';
-import { createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
+import { createFakeWebGl2, drawUniforms } from './helpers/fake-webgl2.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 import { BACKDROP_LOOK_PROGRAMS } from '../assets/js/rendering/backdrops/backdrop-look-shaders.js';
+import { SKY_CELLS, SKY_PLACES, skyCellsRead } from '../assets/js/rendering/backdrops/sky-cells.js';
 import { prefersReducedMotion } from '../assets/js/utils/reduced-motion.js';
+import { yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
 import { createBackdropLookRenderer } from '../assets/js/rendering/backdrops/backdrop-look-renderer.js';
 import { createFrameClock } from '../assets/js/rendering/frame-clock.js';
 import { resolveStudioPaneGeometry } from '../assets/js/rendering/studio-backdrop.js';
-import { LOOK_VIEWER_BACKGROUNDS } from '../assets/js/rendering/viewer-backgrounds.js';
+import { LOOK_VIEWER_BACKGROUNDS, VIEWER_BACKGROUNDS } from '../assets/js/rendering/viewer-backgrounds.js';
 import { getCategoryColor } from '../assets/js/data/palettes.js';
 import {
   figureDrawsBackdropLook,
@@ -516,7 +519,7 @@ test('the contact shadow\'s map is centered on the stage and holds the whole sha
 
 /**
  * A viewer with a look, and the raster a figure draws it with on a canvas and
- * a GPU of its own (`own`). `background()` draws one, the look's programs
+ * a GPU of its own (`own`: the last it asked for). `background()` draws one, the look's programs
  * linking and its bakes made on the page's frames and timers.
  */
 async function figureBackgrounds(t) {
@@ -533,20 +536,24 @@ async function figureBackgrounds(t) {
   const createElement = document.createElement;
   document.createElement = tag => {
     const element = createElement(tag);
-    if (tag !== 'canvas' || own !== null) return element;
-    own = { canvas: element, ...createFakeWebGl2(element) };
-    element.getContext = () => own.gl;
+    if (tag !== 'canvas') return element;
+    const { getContext } = element;
+    element.getContext = kind => {
+      if (kind !== 'webgl2') return Reflect.apply(getContext, element, [kind]);
+      own = { canvas: element, ...createFakeWebGl2(element) };
+      return own.gl;
+    };
     return element;
   };
   // The raster keeps its context for the page's life: this page's own.
   const { renderBackdropLookRaster } = await import(`../assets/js/rendering/backdrops/backdrop-look-raster.js?page=${t.name}`);
   const { renderState } = viewer.getPresentedViewState('live');
-  const background = async ({ width = 3000, height = 2000, state = renderState, signal = null } = {}) => {
+  const background = async ({ width = 3000, height = 2000, state = renderState, crop = [1, 1, 0, 0], signal = null } = {}) => {
     let ended = false;
-    const raster = renderBackdropLookRaster({ renderState: state, width, height, ndcTransform: [1, 1, 0, 0], pixelScale: 1, signal })
+    const raster = renderBackdropLookRaster({ renderState: state, width, height, ndcTransform: crop, pixelScale: 1, signal })
       .finally(() => { ended = true; });
     raster.catch(() => {});
-    for (let frame = 0; frame < 200 && !ended; frame++) {
+    for (let frame = 0; frame < 2000 && !ended; frame++) {
       harness.frame();
       await harness.tasks();
     }
@@ -591,14 +598,94 @@ test('a figure\'s background whose look cannot be made is refused in words, neve
     return Reflect.apply(drawArrays, gl, args);
   };
   await assert.rejects(background({ state: aurora }), { code: 'backdrop-look-failed' });
+  // The look is ready and the part of its sky the figure looks at fails: no figure has a coarser one instead.
   gl.drawArrays = drawArrays;
-  assert.ok(logged.mock.callCount() > 0);
+  const { texStorage2D } = gl;
+  let skies = 0;
+  gl.texStorage2D = (...args) => {
+    if (args[0] === gl.TEXTURE_CUBE_MAP) skies += 1;
+    return Reflect.apply(texStorage2D, gl, args);
+  };
+  const readPixels = gl.readPixels;
+  gl.readPixels = () => { throw new Error('the GPU refused to say where the figure looks'); };
+  await assert.rejects(background({ state: aurora }), { code: 'backdrop-look-failed' });
+  assert.equal(skies, 1);
+  gl.readPixels = readPixels;
   assert.equal((await background({ width: 120, height: 80, state: aurora })).width, 120);
-  // Cancelled while its look is made: the figure ends at once.
-  const cancel = new AbortController();
-  const cancelledPicture = background({ signal: cancel.signal });
-  cancel.abort(new DOMException('Cancelled.', 'AbortError'));
-  await assert.rejects(cancelledPicture, { name: 'AbortError' });
+  assert.equal(skies, 2, 'made afresh');
+  assert.ok(logged.mock.callCount() > 0);
+});
+
+test('a figure whose graphics context is lost at any step of its background has it from a new one, asked for once; no answer of the GPU is asked for without an end', async t => {
+  t.mock.method(console, 'error', () => {});
+  const { background, renderState, own } = await figureBackgrounds(t);
+  const aurora = { ...renderState, backdrop: { ...renderState.backdrop, look: { ...renderState.backdrop.look, id: 'aurora-dark' } } };
+  let asked = 0;
+  /** Pixels that look at the sky, of the first `lookups` asked for. */
+  const looking = lookups => {
+    asked = 0;
+    return (x, y, width, height, format, type, bytes) => {
+      bytes.fill(0);
+      asked += 1;
+      if (asked <= lookups) bytes.set([1, 1, 0, 255]);
+    };
+  };
+  /** The context is gone, and answers as a lost one does: a read writes nothing. */
+  let refusedReads = 0;
+  const lose = gl => {
+    const { getProgramParameter } = gl;
+    Object.assign(gl, {
+      isContextLost: () => true,
+      getError: () => 0x9242, // CONTEXT_LOST_WEBGL
+      getProgramParameter: (program, pname) => (pname === gl.LINK_STATUS ? null : Reflect.apply(getProgramParameter, gl, [program, pname])),
+      clientWaitSync: () => gl.WAIT_FAILED,
+      readPixels: () => { refusedReads += 1; },
+    });
+  };
+  await background({ width: 100, height: 80 });
+  // As its programs link, as it says where the figure looks, between two pieces of the sky, and as the picture is drawn.
+  const steps = { linkProgram: () => true, readPixels: () => true, fenceSync: () => asked > 0, drawArrays: ({ width }) => width > 1 };
+  for (const [name, isStep] of Object.entries(steps)) {
+    const { canvas, gl } = own();
+    gl.readPixels = looking(2);
+    const native = gl[name];
+    gl[name] = (...args) => {
+      const answer = Reflect.apply(native, gl, args);
+      if (isStep(canvas)) lose(gl);
+      return answer;
+    };
+    assert.equal((await background({ width: 120, height: 80, state: aurora })).width, 120, name);
+    const { gl: anew } = own();
+    assert.notEqual(anew, gl, name);
+    await background({ width: 100, height: 80 });
+    assert.equal(own().gl, anew, `${name}: the next figure is drawn in the context there is`);
+  }
+  assert.equal(refusedReads, 1, 'a read that wrote nothing is not taken for the one before it');
+  // As the finished picture is copied, which leaves a blank copy and raises nothing by itself. The context lost again, the figure is refused.
+  const { createElement } = document;
+  for (const times of [1, Infinity]) {
+    const { gl } = own();
+    let copies = 0;
+    document.createElement = tag => {
+      const element = createElement(tag);
+      if (tag === 'canvas') {
+        element.getContext('2d').drawImage = () => {
+          copies += 1;
+          if (copies <= times) lose(own().gl);
+        };
+      }
+      return element;
+    };
+    const picture = background({ width: 120, height: 80, state: aurora });
+    if (times === 1) assert.equal((await picture).width, 120);
+    else await assert.rejects(picture, { code: 'backdrop-look-failed' });
+    assert.deepEqual([copies, own().gl === gl], [2, false]);
+  }
+  document.createElement = createElement;
+  await background({ width: 100, height: 80 });
+  // A graphics card that says without an end that the figure looks at its sky once more.
+  own().gl.readPixels = looking(Infinity);
+  await assert.rejects(background({ width: 120, height: 80, state: aurora }), error => error.cause?.code === 'backdrop-look-lookups');
 });
 
 test('a background the screen cannot draw is told once with why; choosing it again tries again', async t => {
@@ -628,6 +715,81 @@ test('a background the screen cannot draw is told once with why; choosing it aga
   assert.equal(viewer.getBackdropLookDiagnostics().families.aurora.ready, true);
 });
 
+test('of every background just chosen the viewer says that it is still to come until a frame shows it whole, and what is made of the cells after a change of them, a tissue\'s image too', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(100, 3);
+  viewer.setBackground('white');
+  viewer.start();
+  /** Draw until nothing is still to come; answers what was, by name. */
+  const arrive = async () => {
+    const came = new Set();
+    for (let frame = 0; frame < 2000; frame++) {
+      harness.frame();
+      const arriving = viewer.getArrivingIn('live');
+      if (arriving === null) return came;
+      came.add(arriving);
+      await harness.tasks();
+    }
+    throw new Error(`still to come: ${[...came].join(', ')}`);
+  };
+  await arrive();
+  for (const background of [...VIEWER_BACKGROUNDS, 'white']) {
+    viewer.setBackground(background);
+    const came = await arrive();
+    const { activeId, opacity, families } = viewer.getBackdropLookDiagnostics();
+    if (isBackdropLook(background)) {
+      assert.deepEqual([activeId, opacity, families[BACKDROP_LOOKS[background].program].ready], [background, 1, true], background);
+    } else {
+      assert.equal(activeId, null);
+    }
+    const { settled, animationCause } = viewer.getFrameScheduleState();
+    assert.equal(settled || animationCause === null, true, `${background}: nothing more changes the picture`);
+    if (/^(grid|studio)/.test(background)) assert.ok(came.size > 0, `${background} fades in over frames`);
+  }
+
+  // The shadow is of the cells: hidden, theirs goes some slices after the frame that draws the others.
+  viewer.setBackground('atelier');
+  await arrive();
+  const shadow = () => viewer.getPresentedViewState('live').renderState.backdrop.look.shadow;
+  const before = shadow();
+  assert.equal(viewer.isBackdropBehind('live'), false);
+  viewer.updateTransparency(Uint8Array.from({ length: 100 }, (_, cell) => (cell < 50 ? 1 : 0)));
+  assert.ok((await arrive()).has('backdrop-look'));
+  assert.equal(viewer.isBackdropBehind('live'), false);
+  assert.notDeepEqual(shadow().packed, before.packed);
+
+  // Hidden, the page draws no frame and gives no idle moment: the look is made of the cells all the same.
+  document.visibilityState = 'hidden';
+  viewer.updateTransparency(new Uint8Array(100).fill(1));
+  assert.equal(viewer.isBackdropBehind('live'), true, 'before any frame has seen the change');
+  for (let ask = 0; ask < 2000 && viewer.isBackdropBehind('live'); ask++) await yieldToMacrotask();
+  assert.equal(viewer.isBackdropBehind('live'), false);
+  assert.deepEqual(shadow().packed, before.packed, 'the shadow of all the cells again');
+  // So is the color of a tissue's image under them, which the gray of cells with no value is made from.
+  const pixels = Promise.withResolvers();
+  const level = { width: 4, height: 4, perUnit: 1, tile: [4, 4], read: () => pixels.promise };
+  const image = { levels: [level], corner: [-1e3, 1e3], unit: [500, -500] };
+  const told = [];
+  const stop = viewer.onPresentedViewStateChanged(({ reason, viewId }) => told.push(`${reason} ${viewId}`));
+  viewer.setTissueImages(new Map([['X_umap', { images: [image], strength: 1 }]]));
+  assert.equal(viewer.isBackdropBehind('live'), true, 'the image is not read yet');
+  assert.equal(viewer.getPresentedTissueImages('live').tone, null);
+  pixels.resolve(new Uint8Array(4 * 4 * 4).fill(51));
+  for (let ask = 0; ask < 2000 && viewer.isBackdropBehind('live'); ask++) await yieldToMacrotask();
+  assert.deepEqual(viewer.getPresentedTissueImages('live').tone, [0.2, 0.2, 0.2]);
+  assert.deepEqual(told, ['overlay live'], 'and the figure preview is told');
+  stop();
+  viewer.setTissueImages(new Map());
+  document.visibilityState = 'visible';
+  await arrive();
+
+  viewer.setBackground('nebula');
+  viewer.pause();
+  assert.equal(viewer.getArrivingIn('live'), null, 'no frame is drawn, so none is waited for');
+  assert.equal(viewer.isBackdropBehind('live'), false);
+});
+
 test('two backgrounds asked for at once are each drawn in their own look', async t => {
   const { background, renderState, own } = await figureBackgrounds(t);
   const looked = id => ({ ...renderState, backdrop: { ...renderState.backdrop, look: { ...renderState.backdrop.look, id } } });
@@ -644,4 +806,153 @@ test('two backgrounds asked for at once are each drawn in their own look', async
     return Object.keys(BACKDROP_LOOK_PROGRAMS).find(key => shaders.includes(BACKDROP_LOOK_PROGRAMS[key].fs));
   };
   assert.deepEqual([drawnWith(100), drawnWith(200)], ['draw:abyss', 'draw:aurora']);
+});
+
+/** The place of the sky a direction lies in, as a look's shader tells it, worked out from OpenGL's table of cube faces. */
+function placeOf([x, y, z]) {
+  const [ax, ay, az] = [x, y, z].map(Math.abs);
+  const [face, s, t, depth] = ax >= ay && ax >= az ? (x > 0 ? [0, -z, -y, ax] : [1, z, -y, ax])
+    : ay >= az ? (y > 0 ? [2, x, z, ay] : [3, x, -z, ay])
+      : z > 0 ? [4, x, -y, az] : [5, -x, -y, az];
+  const [u, v] = [s, t].map(on => Math.min(SKY_PLACES - 1, Math.floor((on / depth + 1) / 2 * SKY_PLACES)));
+  return { face, u, v };
+}
+const cellOf = direction => {
+  const { face, u, v } = placeOf(direction);
+  const [column, row] = [u, v].map(place => Math.floor(place * SKY_CELLS / SKY_PLACES));
+  return (face * SKY_CELLS + row) * SKY_CELLS + column;
+};
+
+test('the cells of a sky that lookups read hold the texels beside them too, over the edges of faces', () => {
+  // About one and a half texels of a face of 1024, at its middle: wider toward its corners, where a texel is less of the sky.
+  const near = 3 / 1024;
+  const steps = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]];
+  const [golden, count] = [Math.PI * (3 - Math.sqrt(5)), 600];
+  const edges = [[1, 1, 1], [1, 1, 0.3], [-1, 1, -1], [0.2, -1, 1], [-1, -0.6, 1], [1, -1, -1], [0, 1, 1]];
+  let most = 0;
+  for (let at = -edges.length; at < count; at++) {
+    const height = 1 - (2 * at + 1) / count;
+    const around = Math.sqrt(1 - height * height);
+    const direction = at < 0 ? edges[at + edges.length].map(part => part / Math.hypot(...edges[at + edges.length]))
+      : [around * Math.cos(golden * at), height, around * Math.sin(golden * at)];
+    const { face, u, v } = placeOf(direction);
+    const places = new Uint8Array(6 * SKY_PLACES * SKY_PLACES);
+    places[(face << 16) | (u << 8) | v] = 1;
+    const cells = skyCellsRead(places);
+    most = Math.max(most, cells.reduce((sum, cell) => sum + cell, 0));
+    const depth = Math.max(...direction.map(Math.abs));
+    const aside = Math.abs(direction[1]) < 0.9 ? [direction[2], 0, -direction[0]] : [0, -direction[2], direction[1]];
+    const first = aside.map(part => part / Math.hypot(...aside));
+    const second = [0, 1, 2].map(i => direction[(i + 1) % 3] * first[(i + 2) % 3] - direction[(i + 2) % 3] * first[(i + 1) % 3]);
+    for (const [a, b] of [[0, 0], ...steps]) {
+      const beside = direction.map((part, i) => part + near * depth * (a * first[i] + b * second[i]));
+      assert.equal(cells[cellOf(beside)], 1, `${direction} and ${beside}`);
+    }
+  }
+  assert.ok(most <= 4, 'a lookup reads its own cell and those it touches');
+});
+
+test('a figure\'s sky is the finest, baked where the figure looks and nowhere else, whatever the speed of the GPU; a view drawn before at that size is not asked again', async t => {
+  /** What is asked and baked of the sky for one figure after another, each of a `width`, a `look`, a `turn` and a `crop` and looking at `looks`, on a GPU that is `wait` polls behind. */
+  const skiesOf = async (st, wait, figures) => {
+    const { background, renderState, own } = await figureBackgrounds(st);
+    const stateOf = ({ look = {}, turn = 0 }) => ({
+      ...renderState,
+      mvpMatrix: renderState.mvpMatrix.map((value, at) => (at === 0 ? value * (1 + turn) : value)),
+      backdrop: { ...renderState.backdrop, look: { ...renderState.backdrop.look, id: 'nebula', ...look } },
+    });
+    await background({ width: 90, height: 60 });
+    const context = own();
+    const { gl, calls } = context;
+    // The programs made from now on say what they are drawn with.
+    const { getProgramParameter } = gl;
+    gl.getProgramParameter = (program, pname) => (pname === gl.ACTIVE_UNIFORMS
+      ? context.programUniforms(program).length : Reflect.apply(getProgramParameter, gl, [program, pname]));
+    gl.getActiveUniform = (program, at) => ({ name: context.programUniforms(program)[at] });
+    const polled = new Map();
+    gl.clientWaitSync = (fence) => {
+      polled.set(fence, (polled.get(fence) ?? 0) + 1);
+      return polled.get(fence) > wait ? gl.ALREADY_SIGNALED : gl.TIMEOUT_EXPIRED;
+    };
+    let places = [];
+    let asked = 0;
+    let from = calls.length;
+    gl.readPixels = (x, y, width, height, format, type, bytes) => {
+      asked += 1;
+      bytes.fill(0);
+      // A look asks for a second lookup of each pixel, of which there is none here.
+      const lookup = drawUniforms(context, from).at(-1).values.get('u_lookup')[0];
+      if (lookup === 0) places.forEach(({ face, u, v }, at) => bytes.set([v, u, face, 255], 4 * at));
+    };
+    const skies = [];
+    for (const figure of figures) {
+      places = figure.looks.map(placeOf);
+      asked = 0;
+      const [firstCall, firstDraw] = [calls.length, context.draws.length];
+      from = firstCall;
+      await background({ width: figure.width, height: 80, crop: figure.crop, state: stateOf(figure) });
+      const sizes = calls.slice(firstCall).filter(([name, target]) => name === 'texStorage2D' && target === gl.TEXTURE_CUBE_MAP).map(call => call[4]);
+      const values = drawUniforms(context, firstCall);
+      const texels = context.draws.slice(firstDraw).flatMap(({ scissor }, at) => {
+        const [face, size] = ['u_face', 'u_size'].map(name => values[at].values.get(name)?.[0]);
+        return scissor === null || !(face >= 0) ? [] : [{ face, size, scissor }];
+      });
+      const cells = new Set();
+      for (const { face, size, scissor: [x, y, width, height] } of texels) {
+        const side = size / SKY_CELLS;
+        for (let row = Math.floor(y / side); row < (y + height) / side; row++) {
+          for (let column = Math.floor(x / side); column < (x + width) / side; column++) cells.add((face * SKY_CELLS + row) * SKY_CELLS + column);
+        }
+      }
+      skies.push({ sizes, asked, baked: [...cells].sort((a, b) => a - b), texels: texels.reduce((sum, { scissor }) => sum + scissor[2] * scissor[3], 0) });
+    }
+    return skies;
+  };
+  const read = directions => {
+    const places = new Uint8Array(6 * SKY_PLACES * SKY_PLACES);
+    for (const { face, u, v } of directions.map(placeOf)) places[(face << 16) | (u << 8) | v] = 1;
+    return [...skyCellsRead(places).entries()].filter(([, cell]) => cell === 1).map(([at]) => at);
+  };
+  const one = { width: 100, looks: [[1, 0.1, 0.2], [1, 1, 0.2]] };
+  const other = { width: 101, looks: [[1, 0.1, 0.2], [0.1, 0.2, -1]] };
+  const [ofOne, ofOther] = [read(one.looks), read(other.looks)];
+  const rest = ofOther.filter(cell => !ofOne.includes(cell));
+  // The motion and the data's colors move no lookup; a turned view and a crop do.
+  const later = { ...one, look: { time: 40, ambient: 1, tints: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] } };
+  const figures = [[one, ofOne], [one, null], [other, rest], [one, null], [later, null], [{ ...one, turn: 0.1 }, []], [{ ...one, crop: [2, 2, 0, 0] }, []], [other, null]];
+  const cellTexels = (1024 / SKY_CELLS) ** 2;
+  for (const wait of [0, 1, 4]) {
+    await t.test(`${wait} polls behind`, async (st) => {
+      assert.deepEqual(await skiesOf(st, wait, figures.map(([figure]) => figure)), figures.map(([, baked], at) => ({
+        sizes: at === 0 ? [1024] : [], asked: baked === null ? 0 : 2, baked: baked ?? [], texels: (baked ?? []).length * cellTexels,
+      })), 'each figure bakes what none before it has, each texel once');
+    });
+  }
+});
+
+test('a figure cancelled while its background is made ends at once, and nothing more of it is made; the same figure asked for again is made whole', async t => {
+  const { background, own } = await figureBackgrounds(t);
+  await background({ width: 90, height: 60 });
+  const { gl, draws } = own();
+  const { clientWaitSync } = gl;
+  const cancel = new AbortController();
+  // Between two pieces of its sky.
+  gl.clientWaitSync = () => {
+    cancel.abort(new DOMException('Cancelled.', 'AbortError'));
+    return gl.TIMEOUT_EXPIRED;
+  };
+  let asked = 0;
+  gl.readPixels = (x, y, width, height, format, type, bytes) => {
+    bytes.fill(0);
+    asked += 1;
+    if (asked % 2 === 1) for (let at = 0; at < 4 * SKY_PLACES; at += 4) bytes.set([1, at / 4, 0, 255], at);
+  };
+  await assert.rejects(background({ width: 400, height: 300, signal: cancel.signal }), { name: 'AbortError' });
+  const [drawn, askedFirst] = [draws.length, asked];
+  await yieldToMacrotask();
+  assert.equal(draws.length, drawn);
+  assert.ok(askedFirst > 0);
+  gl.clientWaitSync = clientWaitSync;
+  await background({ width: 400, height: 300 });
+  assert.equal(asked, 2 * askedFirst, 'asked again, for it was not made');
 });

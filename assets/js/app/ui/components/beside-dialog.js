@@ -26,8 +26,8 @@
  * anywhere else). An item being read (its details open) that no longer fits
  * stays open the same way, never folded under the reader.
  *
- * On a phone the open panel or the open chat fills the screen as a dialog
- * does, and a stack that says so (`fill`) stands beside it the same way.
+ * On a phone the open panel, a window or the open chat fills the screen as a
+ * dialog does, and a stack that says so (`fill`) stands beside it the same way.
  *
  * A placement follows the dialog's size and place, the window's size and the
  * sizes of what is kept, one placement a frame. A stack in use (the pointer
@@ -214,7 +214,7 @@ const lineRoomOf = dialog => /** @type {HTMLElement|null} */ (dialog.querySelect
 /**
  * The part of an open dialog a person sees and uses: the dialog's own box,
  * or, for a dialog drawn as a layer over the whole viewport with its card in
- * it (the welcome, the expanded analysis view, Community annotation's
+ * it (the expanded analysis view, Community annotation's
  * dialogs), the box around what is drawn in it, leaving out what covers the
  * whole viewport too (a backdrop of its own) and what is kept above dialogs.
  * With nothing smaller drawn, the card itself fills the viewport (the

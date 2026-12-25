@@ -863,8 +863,8 @@ export const SHOW_OPTION = 'show';
 export const REFERENCE_OPTIONS = Object.freeze([
   {
     key: 'reference', kind: 'dataset', label: 'Reference', default: null, required: true, scanpy: null, defaultText: 'None chosen yet',
-    means: 'the dataset read beside the open one: a sample, one of My datasets, a link, or (cellucid mcp) a path',
-    help: 'The dataset read beside the open one: a sample, a dataset of My datasets, a link, or, in a viewer that cellucid mcp opened, the path of a file or folder on the computer it runs on. It is read in this tab and never shown; a link this tab has not seen is confirmed first.',
+    means: 'the dataset read beside the open one: a sample, one of My datasets, a link, or (`cellucid mcp`) a path',
+    help: 'The dataset read beside the open one: a sample, a dataset of My datasets, a link, or, in a viewer that `cellucid mcp` opened, the path of a file or folder on the computer it runs on. It is read in this tab and never shown; a link this tab has not seen is confirmed first.',
   },
   {
     key: 'reference_kind', kind: 'select', label: 'Look the reference up in', default: 'any', advanced: true, scanpy: null,

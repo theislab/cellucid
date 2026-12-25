@@ -202,6 +202,7 @@ export const LEFT_OUT = new Map([
   // Say when work runs, on which thread, and whether it goes on: never what it makes.
   ['assets/js/utils/abort.js', 'cancellation'],
   ['assets/js/utils/yield-macrotask.js', 'gives the page a turn between pieces of work'],
+  ['assets/js/utils/storage-wait.js', 'says how long the storage is waited for, never what is kept'],
   ['assets/js/utils/machine.js', 'the rates a plan weighs'],
   ['assets/js/formats/io/activity.js', 'progress reporting'],
   ['assets/js/formats/io/decode-pool.js', 'runs decoders and scans on worker threads; what runs there is an entry, or imported by one'],

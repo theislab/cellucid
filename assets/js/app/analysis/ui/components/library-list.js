@@ -23,6 +23,11 @@ import { upperFirst } from '../../../../utils/text-case.js';
 /** Entries past which the list has a field to find one by typing: more than stand in view at once. */
 const FIND_FROM = 20;
 
+/** What stands in the list for a person's own files while the browser's storage does not say which there are. */
+const STORAGE_UNREAD = Object.freeze({
+  label: 'This browser\'s storage gives no answer', disabled: true, title: 'Your files opened before are listed once it answers. If that lasts, restart the browser.',
+});
+
 /** How a file that is here is told of: stored in this browser, or downloaded and held by this page alone. */
 export const hereWord = ({ stored }) => (stored ? 'stored' : 'downloaded');
 
@@ -43,7 +48,8 @@ export const hereWord = ({ stored }) => (stored ? 'stored' : 'downloaded');
  */
 export async function libraryFileMenu({ kind, organism, shown = null, choose, signal }) {
   const { size, ownOnly = false } = LIBRARY_KINDS[kind];
-  const files = (await listLibraryFiles()).filter(file => file.kind === kind);
+  const { files: kept, unread } = await listLibraryFiles(globalThis, null, { pressed: true });
+  const files = kept.filter(file => file.kind === kind);
   const here = new Map(files.map(file => [file.sha256, file]));
   let entries = /** @type {ReadonlyArray<import('../../../../data/library/catalog.js').LibraryEntry>} */ ([]);
   let refused = /** @type {LibraryRefused|null} */ (null);
@@ -74,13 +80,13 @@ export async function libraryFileMenu({ kind, organism, shown = null, choose, si
     };
   })]);
   const mine = files.filter(file => file.own !== null);
-  if (mine.length > 0) {
+  if (mine.length > 0 || unread) {
     items.push(...(ownOnly ? [] : [{ heading: 'Your files' }]), ...mine.map(file => ({
       label: /** @type {string} */ (file.own),
       hint: file.counts === null ? '' : size(file.counts),
       checked: shown === file.sha256,
       run: () => choose({ file: /** @type {string} */ (file.own), sha256: file.sha256 }),
-    })));
+    })), ...(unread ? [STORAGE_UNREAD] : []));
   }
   return { refused, items, find: entries.length + mine.length <= FIND_FROM ? null : entries.some(each => each.facts !== undefined) ? 'Find by name or tissue' : 'Find by name' };
 }

@@ -24,6 +24,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import {
   DATA_STATE_METHODS, MUTATION_OWNERS, NAME_COLLISIONS, VIEWER_METHODS, mutatingNames,
 } from './helpers/action-classification.mjs';
@@ -98,7 +99,7 @@ function callsIn(text) {
 /** Every module under assets/js: its path from the repository root, and its text without comments. */
 function modules() {
   return sources(SCRIPTS).map(file => ({
-    relative: path.relative(root, file).split(path.sep).join('/'),
+    relative: relativePath(root, file),
     text: withoutComments(readFileSync(file, 'utf8')),
   }));
 }

@@ -15,7 +15,7 @@
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/framing-aspect/');
 const DATASET_ID = 'framing-aspect';
@@ -56,17 +56,23 @@ function readExtent(page) {
   });
 }
 
-/** The extent once the camera has stopped moving: equal over half a second. */
-async function settledExtent(page) {
-  const samples = [];
-  await expect.poll(async () => {
-    samples.push(await readExtent(page));
-    if (samples.length < 5) return false;
-    const recent = samples.slice(-5);
-    return recent.every(sample => Math.abs(sample.maxX - recent[0].maxX) < 1e-6
-      && Math.abs(sample.maxY - recent[0].maxY) < 1e-6);
-  }, { intervals: [100] }).toBe(true);
-  return samples.at(-1);
+/**
+ * The extent at the default camera, once the camera stands there: `R` is pressed, and neither a camera still moving nor
+ * a frame still owed is left. A camera that was at rest elsewhere is not read for the one the key asks for.
+ */
+async function resetExtent(page) {
+  await page.keyboard.press('r');
+  await expect.poll(() => page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const { orbit } = viewer.getCameraState();
+    const reset = viewer.getDefaultCameraState(window._cellucidState.getActiveViewId()).orbit;
+    const near = (value, asked) => Math.abs(value - asked) < 1e-6;
+    if (!near(orbit.radius, reset.radius) || !near(orbit.theta, reset.theta) || !near(orbit.phi, reset.phi)
+      || !orbit.target.every((value, axis) => near(value, reset.target[axis]))) return 'not at the default camera';
+    if (viewer.isCameraInMotion()) return 'moving';
+    return viewer.getFrameScheduleState().settled ? 'settled' : 'frames owed';
+  })).toBe('settled');
+  return readExtent(page);
 }
 
 /** The default camera of each dimension, with the sidebar closed. */
@@ -91,7 +97,7 @@ async function openAndMeasure(browser, contextOptions) {
     `/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}&acceptance=framing-aspect-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#filter-count')).toHaveText(`Showing all ${CORNERS.length} cells`);
   // A phone opens on the plot, its sidebar already hidden (the bar at its
   // foot); elsewhere the sidebar is open and is hidden here.
@@ -115,8 +121,7 @@ async function openAndMeasure(browser, contextOptions) {
       return before === null || positions.some((value, index) => value !== before[index]);
     }, [dimension, previousPositions])).toBe(true);
     previousPositions = await page.evaluate(() => Array.from(window._cellucidViewer.getPositions()));
-    await page.keyboard.press('r');
-    extents[dimension] = await settledExtent(page);
+    extents[dimension] = await resetExtent(page);
   }
   return { context, page, extents };
 }
@@ -156,8 +161,7 @@ test('portrait framing: a phone screen, and a kept view\'s pane, show across wha
         const state = window._cellucidState;
         return state.getViewDimensionLevel(state.getActiveViewId());
       })).toBe(2);
-      await page.keyboard.press('r');
-      await settledExtent(page);
+      await resetExtent(page);
       await page.evaluate(async () => {
         const { getActions } = await import('/assets/js/app/actions/index.js');
         await getActions().dispatch('view.keep', {});

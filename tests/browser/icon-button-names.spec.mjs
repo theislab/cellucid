@@ -15,7 +15,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -44,7 +44,7 @@ const FIELD_ACTION_GROUPS = Object.freeze([
 
 test('every field action button answers to exactly one name, and the sidebar toggle keeps its name and state', async ({ page }) => {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
 
   await test.step('every icon-only button is named by aria-label or aria-labelledby, never by its title alone', async () => {

@@ -13,7 +13,7 @@ import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
 import { linesUnderRun, resultFacts, resultLine } from './helpers/result-line.mjs';
@@ -96,7 +96,7 @@ function observeProductErrors(page) {
 async function openMarkers(page, options = {}) {
   await serve(page, options);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator('#analysis-header-genesPanel');
@@ -443,6 +443,7 @@ for (const colors of [['#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#
     await page.setViewportSize({ width, height: 260 });
     await toggle.scrollIntoViewIfNeeded();
     await toggle.click();
+    await expect(sheet).toBeVisible();
     const low = await sheet.boundingBox();
     expect([low.y >= 0, low.y + low.height <= 260]).toEqual([true, true]);
     await expect(sheet.getByRole('button', { name: 'Done' })).toBeInViewport({ ratio: 1 });
@@ -477,7 +478,7 @@ test.describe('on a phone', () => {
     const errors = observeProductErrors(page);
     await serve(page);
     await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
     // Closed: on a phone the panel waits as its peek bar, elsewhere behind its toggle.
     if (await page.locator('#sidebar').evaluate(sidebar => sidebar.classList.contains('hidden'))) {

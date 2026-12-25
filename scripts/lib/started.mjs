@@ -6,7 +6,7 @@
  * was typed. Compared as they are, a script started through a link (a mount
  * with two names, macOS's `/tmp`) is not found, does nothing and exits 0, which
  * a caller reads as "checked, all well". So both are made real paths here, and
- * `tests/windows-paths-contract.test.mjs` keeps every other script from asking
+ * `tests/other-systems-contract.test.mjs` keeps every other script from asking
  * by itself.
  */
 import { existsSync, realpathSync } from 'node:fs';

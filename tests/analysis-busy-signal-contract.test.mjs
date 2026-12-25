@@ -1,9 +1,10 @@
 /**
  * Asynchronous analysis content publishes one counted `aria-busy` signal.
  *
- * The signal lives once in BaseAnalysisUI and every asynchronous region
- * (Quick Insights, the expanded view, the Detailed preview, the Correlation
- * and Gene Signature runs) uses it to say when it is still changing.
+ * The signal lives once (`ui/components/busy.js`). An analysis claims it
+ * through BaseAnalysisUI, and every asynchronous region (Quick Insights, the
+ * expanded view, the Detailed preview, the Correlation and Gene Signature
+ * runs) uses it to say when it is still changing.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';

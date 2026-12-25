@@ -110,8 +110,10 @@ export type ControlToken =
   | 'control-panel-summary-padding-y' | 'control-panel-summary-padding-x'
   | 'control-disabled-opacity';
 
+/** The theme in force: the page's `data-theme`. */
 export type ThemeName = 'light' | 'dark';
-export type ThemePreference = ThemeName;
+/** What a person chooses: a theme, or `system`, the one the computer is set to. */
+export type ThemeChoice = ThemeName | 'system';
 
 export type DesignTokenName =
   | PrimitiveColorToken

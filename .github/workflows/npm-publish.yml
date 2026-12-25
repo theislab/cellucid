@@ -122,7 +122,7 @@ jobs:
         working-directory: npm
         run: |
           node bin/cellucid.mjs
-          node --input-type=module -e 'const m = await import("./index.mjs"); if (m.default.app !== "https://www.cellucid.com") process.exit(1);'
+          node --input-type=module -e 'const m = await import("./index.mjs"); if (m.default.app !== "https://app.cellucid.com") process.exit(1);'
 
       - name: Publish through npm trusted publishing
         working-directory: npm

@@ -1,6 +1,6 @@
 {
   "about": "What reading and applying history-golden-categoricals.cellucid-session must give (scripts/generate-history-golden.mjs).",
-  "sha256": "20b4888923b0903e0b5ed0fb734118c9872ab5d8cbe8def8594128b29a664fe4",
+  "sha256": "1b2845d2e777379d08ffe5a57f27105ccb07af9f8f4d7870d964ad2c32f07b5e",
   "dataset": {
     "id": "history_golden_categoricals",
     "name": "History golden categoricals",
@@ -46754,7 +46754,7 @@
     "created_at": "2026-12-09T12:00:00.000Z",
     "app": {
       "version": "0.9.6",
-      "catalog": "9e6547b1183c36bcf76dcd9f43b4f139bb3071d08d6f33e7685a7fc5f2d7a8cf"
+      "catalog": "af23a6cff916062cd366912aa6f49f9b1286d1bd2088a5697e061aee56880868"
     },
     "scope": {
       "histories": [

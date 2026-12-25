@@ -67,6 +67,7 @@ import { createSplitByControl } from './split-by-control.js';
 import { loadField, resolveCategory, resolveField } from '../../actions/targets/fields.js';
 import { quoteName } from '../../actions/targets/names.js';
 import { requireMethod } from '../../../utils/exact-record.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 const LIVE_VIEW_ID = 'live';
 const VIEW_LAYOUT_MODES = new Set(['grid', 'single']);
@@ -1188,7 +1189,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     // A toggle button keeps one name; its pressed state says whether it is on.
     // Unavailable, it shows as off: no two views share a camera.
     cameraLockBtn.setAttribute('aria-pressed', linkable && locked ? 'true' : 'false');
-    cameraLockBtn.textContent = 'Link cameras';
+    writeText(cameraLockBtn, 'Link cameras');
     if (views.length <= 1) {
       cameraLockBtn.title = 'Keep a view first: linking needs two views of the same embedding.';
     } else if (!linkable) {

@@ -124,8 +124,9 @@ function pairsControl({ key, label, onChoice }) {
   const draw = () => {
     /** As the plot names it, whichever of the two was named first. */
     const named = chosen.map(pair => offered.find(other => isSamePair(other, pair)) ?? pair);
-    picker.setValue({ mode: 'subset', ids: named.map(pairName) });
-    picker.setGroups(offered.map(pair => ({ id: pairName(pair), name: pairName(pair) })), null, named.filter(pair => !offered.includes(pair)).map(pairName));
+    const gone = named.filter(pair => !offered.includes(pair)).map(pairName);
+    picker.setGroups(offered.map(pair => ({ id: pairName(pair), name: pairName(pair) })), null, gone);
+    picker.setValue({ mode: 'subset', ids: named.map(pairName) }, gone);
   };
   return {
     row,

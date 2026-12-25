@@ -15,6 +15,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { formatPercent, formatShare, shareText } from '../assets/js/utils/format-units.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 const FORMATTER = path.join(ROOT, 'utils', 'format-units.js');
@@ -142,7 +143,7 @@ test('no text writes a number and then " %": the sign is attached, as in "50%"',
     for (const literal of literalsOf(code)) {
       // "50 %", "${n} %": a digit, or the end of an interpolation, then a space and the sign.
       const spaced = /\d %(?![\d=])/.test(literal.text) || (literal.afterInterpolation && /^ %(?![\d=])/.test(literal.text));
-      if (spaced) offenders.push(`${path.relative(ROOT, file)}:${code.slice(0, literal.at).split('\n').length}: ${literal.text.slice(0, 80)}`);
+      if (spaced) offenders.push(`${relativePath(ROOT, file)}:${code.slice(0, literal.at).split('\n').length}: ${literal.text.slice(0, 80)}`);
     }
   }
   const page = await readFile(new URL('../index.html', import.meta.url), 'utf8');
@@ -162,7 +163,7 @@ test('no text builds its own percent: `${n}%` and n + "%" are formatPercent or f
       // added to a number ("n + '%'").
       const built = (literal.afterInterpolation && literal.text.startsWith('%') && !literal.text.startsWith('%{'))
         || (literal.kind === 'string' && literal.text === '%' && /\+\s*['"]%['"]|['"]%['"]\s*\+/.test(line));
-      if (built) offenders.push(`${path.relative(ROOT, file)}:${code.slice(0, literal.at).split('\n').length}: ${line.trim().slice(0, 100)}`);
+      if (built) offenders.push(`${relativePath(ROOT, file)}:${code.slice(0, literal.at).split('\n').length}: ${line.trim().slice(0, 100)}`);
     }
   }
   assert.deepEqual(offenders, []);

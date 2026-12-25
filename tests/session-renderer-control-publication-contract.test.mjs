@@ -119,6 +119,7 @@ function makeViewer(overrides = {}) {
     setNoiseTextureResolution: () => calls.push(['setNoiseTextureResolution']),
     getSmokeSupport: () => ({ supported: true, reason: null, message: null, detail: null }),
     getSmokeNoisePreparation: () => null,
+    prepareSmokeNoise: () => null,
     onGraphicsReset: () => () => {},
     hasSnapshots: () => false,
     setShaderQuality: value => calls.push(['setShaderQuality', value]),
@@ -152,7 +153,7 @@ function installDocument() {
     configurable: true,
     writable: true,
     value: {
-      documentElement: { dataset: { viewerBackground: 'grid' } },
+      documentElement: { dataset: { theme: 'light', viewerBackground: 'grid' } },
       // The session serializer looks the floating-panel root up by id.
       getElementById: () => null,
     },

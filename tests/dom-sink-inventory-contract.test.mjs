@@ -21,6 +21,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
 /** What a string can become at each sink. */
@@ -65,7 +67,7 @@ const ALLOWED = Object.freeze({
   'app/source-sign-in-view.js': [why('a provider\'s help page (provider-config.js, a constant)'), 'help.href = link.url;'],
   'app/startup-failure.js': [why('the app\'s own addresses and help links (constants of the failure page)'),
     'row.setAttribute(\'href\', href);',
-    'logo.setAttribute(\'src\', documentOwner.querySelector(\'.welcome-logo\').getAttribute(\'src\'));',
+    'logo.setAttribute(\'src\', documentOwner.querySelector(\'.sidebar-logo\').getAttribute(\'src\'));',
     'link.setAttribute(\'href\', href);'],
   'app/ui/category-builder/dom.js': [CONSTANT, 'wrapper.innerHTML = TEMPLATE;'],
   'app/ui/components/confirm-dialog.js': [why('title, input value, option label and button texts escaped (escapeHtml); the message set as text after'),
@@ -74,7 +76,7 @@ const ALLOWED = Object.freeze({
     'button.innerHTML = icon.startsWith(\'<svg \') && !icon.includes(\'aria-hidden\')'],
   'app/ui/components/info-tips.js': [why('the docs site (docsUrl)'), 'anchor.href = docsUrl(link);'],
   'app/ui/core/code-load-watch.js': [why('this page and the docs site'),
-    'logo.src = document.querySelector(\'.welcome-logo\')?.src ?? \'assets/img/cellucid-logo.svg\';',
+    'logo.src = document.querySelector(\'.sidebar-logo\')?.src ?? \'assets/img/cellucid-logo.svg\';',
     'retry.href = location.pathname + location.search;',
     'guide.href = \'https://docs.cellucid.com/en/latest/user_guide/web_app/q_troubleshooting_index/index.html\';'],
   'app/ui/core/ga-init.js': [why('the Google tag on the public site only (a constant address)'), 'script.src ='],
@@ -139,7 +141,7 @@ const walk = dir => readdirSync(dir).flatMap(name => {
 function sinksOfCode() {
   const found = new Map();
   for (const file of walk(ROOT)) {
-    const relative = path.relative(ROOT, file).split(path.sep).join('/');
+    const relative = relativePath(ROOT, file);
     for (const line of readFileSync(file, 'utf8').split('\n')) {
       const text = line.trim();
       if (text.startsWith('*') || text.startsWith('//') || text.startsWith('/*')) continue;

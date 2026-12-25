@@ -5,6 +5,7 @@ import { isContextLostError } from '../assets/js/rendering/gl-errors.js';
 import {
   startCloudNoiseGenerationGPU,
 } from '../assets/js/rendering/smoke-cloud/gpu-noise-generator.js';
+import { yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
 
 import { until } from './helpers/until.mjs';
 
@@ -993,156 +994,45 @@ test('GPU noise absent-extension link failure reports shader diagnostics and lea
   assert.equal(gl._state.textures.size, 0);
 });
 
-test('default GPU noise scheduling falls back when animation-frame cancellation is unavailable or the page is hidden', async () => {
-  const requestFrameDescriptor = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'requestAnimationFrame',
-  );
-  const cancelFrameDescriptor = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'cancelAnimationFrame',
-  );
-  const documentDescriptor = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'document',
-  );
-  let frameRequests = 0;
+test('the noise is made a batch a frame, and goes on at once where the page draws none', async () => {
+  const names = ['requestAnimationFrame', 'cancelAnimationFrame', 'document'];
+  const descriptors = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  let frames = [];
+  const cancelledFrames = [];
+  const stand = [callback => { frames.push(callback); return frames.length; }, id => { cancelledFrames.push(id); }, page];
+  names.forEach((name, at) => Object.defineProperty(globalThis, name, { configurable: true, value: stand[at] }));
   try {
-    Object.defineProperty(globalThis, 'requestAnimationFrame', {
-      configurable: true,
-      value() {
-        frameRequests++;
-        return 1;
-      },
-    });
-    Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
-    const first = startCloudNoiseGenerationGPU(
-      createNoiseGl(),
-      32,
-      32,
-    );
-    const firstSettlement = first.completion.catch(() => {});
-    // Its first step runs on a timer, never on a frame.
-    await until(() => first._phase !== 'initialize', 'the first step on a timer');
-    assert.equal(frameRequests, 0);
-    first.cancel();
-    await firstSettlement;
+    const transaction = startCloudNoiseGenerationGPU(createNoiseGl(), 32, 32);
+    assert.equal(frames.length, 1);
+    await yieldToMacrotask();
+    assert.equal(transaction._phase, 'initialize', 'its first step waits for the frame');
+    const [stale] = frames;
+    // Hidden before that frame: no other comes, and every step after it asks for none.
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    await until(() => transaction._phase !== 'initialize', 'the step of the hidden page');
+    assert.deepEqual(cancelledFrames, [1]);
+    const phase = transaction._phase;
+    stale();
+    assert.equal(transaction._phase, phase, 'a frame that comes all the same runs nothing twice');
+    await transaction.completion;
+    assert.equal(frames.length, 1);
 
-    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-      configurable: true,
-      value() {},
-    });
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: {
-        addEventListener() {},
-        hidden: true,
-        removeEventListener() {},
-      },
-    });
-    const second = startCloudNoiseGenerationGPU(
-      createNoiseGl(),
-      32,
-      32,
-    );
-    const secondSettlement = second.completion.catch(() => {});
-    // Its first step runs on a timer, never on a frame.
-    await until(() => second._phase !== 'initialize', 'the first step on a timer');
-    assert.equal(frameRequests, 0);
-    second.cancel();
-    await secondSettlement;
+    // Shown again, the next one is made in frames.
+    page.visibilityState = 'visible';
+    frames = [];
+    const next = startCloudNoiseGenerationGPU(createNoiseGl(), 32, 32);
+    const settled = next.completion.catch(() => {});
+    assert.equal(frames.length, 1);
+    next.cancel();
+    await settled;
+    assert.equal(next.cleanupComplete, true);
   } finally {
-    for (const [name, descriptor] of [
-      ['requestAnimationFrame', requestFrameDescriptor],
-      ['cancelAnimationFrame', cancelFrameDescriptor],
-      ['document', documentDescriptor],
-    ]) {
-      if (descriptor) {
-        Object.defineProperty(globalThis, name, descriptor);
-      } else {
-        Reflect.deleteProperty(globalThis, name);
-      }
-    }
-  }
-});
-
-test('hidden fallback survives a throwing frame canceller and its stale frame stays inert', async () => {
-  const requestFrameDescriptor = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'requestAnimationFrame',
-  );
-  const cancelFrameDescriptor = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'cancelAnimationFrame',
-  );
-  const documentDescriptor = Object.getOwnPropertyDescriptor(
-    globalThis,
-    'document',
-  );
-  let frameCallback = null;
-  let visibilityListener = null;
-  let frameCancellationAttempts = 0;
-  const documentStub = {
-    hidden: false,
-    addEventListener(name, listener) {
-      assert.equal(name, 'visibilitychange');
-      visibilityListener = listener;
-    },
-    removeEventListener(name, listener) {
-      assert.equal(name, 'visibilitychange');
-      if (visibilityListener === listener) visibilityListener = null;
-    },
-  };
-  try {
-    Object.defineProperty(globalThis, 'requestAnimationFrame', {
-      configurable: true,
-      value(callback) {
-        frameCallback = callback;
-        return 41;
-      },
+    names.forEach((name, at) => {
+      if (descriptors[at]) Object.defineProperty(globalThis, name, descriptors[at]);
+      else Reflect.deleteProperty(globalThis, name);
     });
-    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
-      configurable: true,
-      value() {
-        frameCancellationAttempts++;
-        throw new Error('synthetic frame cancellation failure');
-      },
-    });
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: documentStub,
-    });
-
-    const transaction = startCloudNoiseGenerationGPU(
-      createNoiseGl(),
-      32,
-      32,
-    );
-    const settlement = transaction.completion.catch(() => {});
-    assert.equal(transaction._phase, 'initialize');
-    assert.equal(typeof visibilityListener, 'function');
-    documentStub.hidden = true;
-    assert.doesNotThrow(() => visibilityListener());
-    await until(() => transaction._phase !== 'initialize', 'the hidden page\'s step on a timer');
-    const phaseAfterTimeout = transaction._phase;
-    frameCallback();
-    assert.equal(transaction._phase, phaseAfterTimeout);
-    assert.equal(frameCancellationAttempts, 1);
-    transaction.cancel();
-    await settlement;
-    assert.equal(transaction.cleanupComplete, true);
-  } finally {
-    for (const [name, descriptor] of [
-      ['requestAnimationFrame', requestFrameDescriptor],
-      ['cancelAnimationFrame', cancelFrameDescriptor],
-      ['document', documentDescriptor],
-    ]) {
-      if (descriptor) {
-        Object.defineProperty(globalThis, name, descriptor);
-      } else {
-        Reflect.deleteProperty(globalThis, name);
-      }
-    }
   }
 });
 

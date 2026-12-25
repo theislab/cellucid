@@ -55,6 +55,7 @@ import { GROUPINGS } from '../assets/js/data/anndata/structure-homes.js';
 import { valuesAtStep, openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { structuresDocument } from '../assets/js/app/compute/structures.js';
 import { latentRepresentation, unrankedLatents } from '../assets/js/app/utils/field-roles.js';
+import { relativePath } from './lib/relative-path.mjs';
 import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -963,7 +964,7 @@ async function main() {
   if (unknown.length > 0) throw new Error(`Unknown argument ${unknown[0]}; the only one is --check`);
   const text = await roundTripCasesJson();
   const current = await readFile(ROUND_TRIP_CASES_PATH, 'utf8').catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)));
-  const file = path.relative(ROOT, ROUND_TRIP_CASES_PATH);
+  const file = relativePath(ROOT, ROUND_TRIP_CASES_PATH);
   if (current === text) {
     console.log(`current ${file}`);
   } else if (flags.includes('--check')) {

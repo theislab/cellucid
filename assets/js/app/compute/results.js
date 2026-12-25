@@ -47,6 +47,7 @@ import { resultCellsApart } from '../analysis/shared/cells-taken.js';
 import { namedCellsNow } from './named-cells.js';
 import { otherVersionOf } from './other-version.js';
 import { columnsNow } from './own-groups.js';
+import { heldForTheVisit } from './describe.js';
 import { dependantsOf, elementKey, indexOf, inputIdsOf, outputOfElement, pageKey, resultsMadeBy, valuesDiffer } from './computed-value.js';
 import { inputOfRole } from './methods/define-method.js';
 import { PUSHED_METHOD, resultMethodOf } from './methods/index.js';
@@ -239,6 +240,7 @@ export function createResultReads({ state, computed, getHistory }) {
 
   function rowOf(result, value, held) {
     const method = resultMethodOf(result.method);
+    const here = computed.statusOf(result.id);
     return {
       id: result.id,
       result: resultName(result),
@@ -250,6 +252,8 @@ export function createResultReads({ state, computed, getHistory }) {
       state: held.state,
       stale: held.state !== STATES.ready && held.state !== STATES.notMade,
       staleReasons: held.reasons,
+      // Why its values, which are here, go with the visit (`describe.js` `heldForTheVisit`); null where they are kept or not here.
+      visitOnly: here?.made === true ? heldForTheVisit(here)?.sentence ?? null : null,
       otherVersion: held.otherVersion,
       otherCells: otherCells(result),
       // What Run again dispatches; null for an array a notebook pushed (its arrays are the step's, not the result's).

@@ -1,11 +1,12 @@
 import { expect, test } from './helpers/test.mjs';
 import { isFirefoxSafeResolveReorderingWarning } from './helpers/engine-console.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 import {
   VECTOR_DATASET,
   expectVelocityBuilt,
@@ -49,7 +50,7 @@ async function plotPixels(page) {
       height: Math.floor(area.cssHeight * 0.6),
     };
   });
-  return decodePng(await page.screenshot({ clip })).pixels;
+  return decodePng(await page.screenshot({ clip, ...WITHOUT_NOTICES })).pixels;
 }
 
 // One page walks smoke mode in the order a person can: leave it while its
@@ -110,7 +111,7 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=renderer-smoke-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await page.locator('#smoke-grid').evaluate(input => {
@@ -257,6 +258,7 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
   await test.step('smoke owns an empty filtered view without errors or stale density', async () => {
     const warningsBefore = warnings.length;
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await whenActionsDone(page);
 
     const legend = page.locator('#display-options-container');
     await legend.getByRole('button', { name: 'Hide all', exact: true }).click();
@@ -294,6 +296,7 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
       () => page.evaluate(() => window._cellucidViewer.hasSmokeVolume()),
     ).toBe(false);
     await renderMode.selectOption('points');
+    await expect(page.locator('#points-controls')).toHaveClass(/visible/);
     await renderMode.selectOption('smoke');
     await expect(renderMode).toHaveValue('smoke');
     await expect(page.locator('#smoke-controls')).toHaveClass(/visible/);
@@ -1627,7 +1630,7 @@ test('runtime smoke noise failure settles once to points and retries cleanly', a
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=smoke-runtime-failure-settlement`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -1783,7 +1786,7 @@ test('GPU smoke density matches its prior GPU reference without product readback
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=smoke-density-oracle`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -2236,7 +2239,7 @@ test('every visible velocity slider endpoint reaches the GPU unchanged', async (
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-slider-endpoints`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     VECTOR_DATASET.name,
@@ -2326,7 +2329,7 @@ test('spatial-index construction failures settle every owned notification', asyn
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=renderer-spatial-failure-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // No tree is built, and none is on its way: the projectiles' request

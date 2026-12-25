@@ -13,8 +13,8 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { cellLayerColors } from '../../assets/js/rendering/read-cell-layer.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from '../../assets/js/rendering/alpha-visibility.js';
@@ -59,7 +59,7 @@ async function open(page) {
     },
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=vector-screen`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await openPhoneSheet(page);
 }
@@ -201,6 +201,7 @@ test('the names on a dark plot are written in the ink of its figure, whatever th
   for (const [background, dark] of [['black', true], ['white', false]]) {
     await dispatch(page, 'setting.set', { setting: 'background-select', value: background });
     const svg = await svgOf(page, 'full-vector');
+    await expect(name).toBeVisible();
     const { figure, screen } = await page.evaluate(text => {
       const written = [...new DOMParser().parseFromString(text, 'image/svg+xml').querySelectorAll('text')]
         .find(node => node.textContent === 'most' && node.getAttribute('fill')?.startsWith('#')).getAttribute('fill');
@@ -211,7 +212,6 @@ test('the names on a dark plot are written in the ink of its figure, whatever th
       const label = [...document.querySelectorAll('#label-layer .centroid-label')].find(({ textContent }) => textContent === 'most');
       return { figure, screen: getComputedStyle(label).color };
     }, svg);
-    await expect(name).toBeVisible();
     expect(screen, `${background}: the name on the screen and in its figure`).toBe(figure);
     const [red] = screen.match(/\d+/g).map(Number);
     expect(red > 128, `${background}: ${screen}`).toBe(dark);
@@ -287,6 +287,8 @@ test('the type on top is the one on top on the screen, in every vector SVG and i
       expect.soft(readScale, `${label}: the cells read are drawn larger`).toBeGreaterThan(1.3);
     }
 
+    // The pane is read once its cells are drawn in the order this scene gives them, which a view adopts a frame or more later.
+    await waitForPageAtRest(page);
     const pane = await paneOf(page);
     // A figure's own point pass (Hybrid, as a PNG) sizes the rings and lays the layers in depth as the pane's does. Its
     // raster has pixels of its own size, so an edge between two cells may fall in the pixel beside: the insides count.

@@ -29,6 +29,7 @@
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { relativePath } from '../../scripts/lib/relative-path.mjs';
 import { MEMORY_ROOT, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from './volume.mjs';
 
 /** A disk's error, as Chromium names it. */
@@ -123,7 +124,7 @@ export function folderHandle(directory, disk = diskOperations()) {
       if (stats.isDirectory() && !recursive && readdirSync(target).length > 0) throw domError('InvalidModificationError', `${name} is not empty.`);
       for (const [file, open] of disk.streams) {
         if (open > 0 && (file === target || file.startsWith(`${target}${path.sep}`))) {
-          throw domError('NoModificationAllowedError', `${name} is locked by an open writable stream (${path.relative(directory, file)}).`);
+          throw domError('NoModificationAllowedError', `${name} is locked by an open writable stream (${relativePath(directory, file)}).`);
         }
       }
       removeTree(target, disk);

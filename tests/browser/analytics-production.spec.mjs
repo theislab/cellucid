@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { GOOGLE_SCRIPT_HEADERS } from './helpers/google-hosts.mjs';
 import { APP_ORIGIN, appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import {
   validateEvent,
   validateUserProperties,
@@ -26,7 +26,7 @@ import {
 import { embedHtml } from '../../assets/js/app/ui/modules/share-dialog.js';
 import { chooseFiles } from './helpers/file-input.mjs';
 
-const PRODUCTION_ORIGIN = 'https://www.cellucid.com';
+const PRODUCTION_ORIGIN = 'https://app.cellucid.com';
 const fixturesDirectory = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'fixtures',
@@ -45,7 +45,7 @@ function sessionUrl(origin) {
   return url.toString();
 }
 
-/** Serve the worktree as www.cellucid.com and keep Google unreachable. */
+/** Serve the worktree as app.cellucid.com and keep Google unreachable. */
 async function routeProduction(context) {
   const google = [];
   await context.route(`${PRODUCTION_ORIGIN}/**`, async route => {
@@ -88,14 +88,15 @@ async function readDataLayer(page) {
   )));
 }
 
-async function waitForEvent(page, name, predicate = '') {
+/** Resolves once the page has sent `count` events of this name (and outcome) in all. */
+async function waitForEvent(page, name, predicate = '', count = 1) {
   await page.waitForFunction(
-    ([eventName, condition]) => (window.dataLayer ?? []).some(entry => (
+    ([eventName, condition, times]) => (window.dataLayer ?? []).filter(entry => (
       entry[0] === 'event' &&
       entry[1] === eventName &&
       (condition === '' || entry[2]?.outcome === condition)
-    )),
-    [name, predicate],
+    )).length >= times,
+    [name, predicate, count],
   );
 }
 
@@ -111,7 +112,7 @@ async function hidePage(page) {
 
 async function runSession(page, origin, waitFor) {
   await page.goto(sessionUrl(origin), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(FIRST);
   await waitFor('app_ready');
 
@@ -123,10 +124,12 @@ async function runSession(page, origin, waitFor) {
     .locator('#dataset-select')
     .selectOption('dataset:local-demo:synthetic-development-3d');
   await expect(page.locator('#dataset-name')).toHaveText(SECOND);
-  await waitFor('data_load', 'success');
+  // The first dataset's load is the first success.
+  await waitFor('data_load', 'success', 2);
 
   await chooseFiles(page.locator('#user-data-file-input'), h5adFixturePath);
   await expect(page.locator('#dataset-name')).toHaveText('current-ui-smoke');
+  await waitFor('data_load', 'success', 3);
 
   const whole = await readFile(h5adFixturePath);
   await chooseFiles(page.locator('#user-data-file-input'), {
@@ -151,12 +154,11 @@ test('a production session sends exactly the declared events', async ({
   const google = await routeProduction(context);
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
-  await runSession(page, PRODUCTION_ORIGIN, (name, outcome) => (
-    waitForEvent(page, name, outcome)
+  await runSession(page, PRODUCTION_ORIGIN, (name, outcome, count) => (
+    waitForEvent(page, name, outcome, count)
   ));
   // Whether the browser recorded a largest contentful paint at all: it
-  // stops at the first input (here the Escape that closes the welcome
-  // dialog), so a runner that painted no text or image before it has none
+  // stops at the first input, so a runner that painted no text or image before it has none
   // to report. Every one it has must be reported.
   const browserHasLcp = await page.evaluate(() => {
     if (!PerformanceObserver.supportedEntryTypes?.includes('largest-contentful-paint')) return false;

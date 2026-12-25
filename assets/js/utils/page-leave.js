@@ -9,7 +9,14 @@
  * that is going. `beforeunload` is the first thing every engine says when
  * the page is navigated away from (a reload, a link, the address bar; the
  * Navigation API's `navigate` is not fired for a reload from the browser),
- * before any load is stopped. A load that fails from then on is a failure
+ * before any load is stopped; only WebKit, whose next page is another
+ * site's, stops the loads and says nothing. The app says that leaving itself
+ * where it is the one who leaves (`beginPageLeave`: the GitHub sign-in);
+ * a person who goes to another site from the address bar is not seen to
+ * leave there. A page that loads itself anew because a Back stopped its code
+ * says so too (`cellucid-loads-anew`, `app/ui/core/code-load-watch.js`): the
+ * browser's `beforeunload` comes some milliseconds after the reload is asked for.
+ * A load that fails from then on is a failure
  * only if the page stays: it is held until the page hides (left: said
  * nowhere) or shows it stays (the person presses a key or a pointer on it,
  * it comes back from the back/forward cache, or the browser reports the
@@ -37,7 +44,7 @@
 
 import { promiseWithResolvers } from './promise-resolvers.js';
 
-/** @type {{leaving: () => Promise<boolean>|null}|null} The page's watch, once its start has made it. */
+/** @type {{leaving: () => Promise<boolean>|null, begin: () => void}|null} The page's watch, once its start has made it. */
 let watch = null;
 
 /**
@@ -55,9 +62,8 @@ export function watchPageLeave(windowOwner) {
     leave.resolve(false);
     leave = null;
   };
-  windowOwner.addEventListener('beforeunload', () => {
-    leave ??= promiseWithResolvers();
-  });
+  const begin = () => { leave ??= promiseWithResolvers(); };
+  for (const type of ['beforeunload', 'cellucid-loads-anew']) windowOwner.addEventListener(type, begin);
   windowOwner.addEventListener('pagehide', event => {
     // Into the back/forward cache, the page may come back (`pageshow`).
     if (/** @type {PageTransitionEvent} */ (event).persisted) return;
@@ -71,12 +77,21 @@ export function watchPageLeave(windowOwner) {
   // A navigation that ends without leaving (Stay at the question of unkept
   // work) is reported where the engine reports it, as `navigateerror`.
   windowOwner.navigation?.addEventListener('navigateerror', stays);
-  watch = { leaving: () => leave?.promise ?? null };
+  watch = { leaving: () => leave?.promise ?? null, begin };
+}
+
+/**
+ * Say that the page is being left, just before the app itself navigates it
+ * to another site: WebKit gives such a page no `beforeunload` (module
+ * overview). It ends as every leaving does.
+ */
+export function beginPageLeave() {
+  watch?.begin();
 }
 
 /**
  * Null while the page is not being left (and always in a worker's thread);
- * from `beforeunload` on, a promise that resolves true once the page hides
+ * from `beforeunload` or `beginPageLeave` on, a promise that resolves true once the page hides
  * for good and false once it shows it stays, and from then on null again,
  * until the next `beforeunload` (module overview).
  *

@@ -202,7 +202,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
   let shownKey = '';
   let cardSize = { width: 0, height: 0 };
   let suppressedByPress = false;
-  let touchHold = null; // { x, y, pointerId }
+  let touchHold = null; // { x, y, pointerId, at: when it was pressed }
   // A finger held still owns the card: the viewer counts a resting finger as
   // a camera drag, but nothing moves until the finger does, and a move past
   // the slop takes the card away.
@@ -722,7 +722,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     if (event.pointerType === 'touch') {
       pointer = null;
       clearHold();
-      touchHold = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+      touchHold = { x: event.clientX, y: event.clientY, pointerId: event.pointerId, at: event.timeStamp };
       holdTimer = view.setTimeout(() => {
         holdTimer = 0;
         if (touchHold === null || !enabled) return;
@@ -752,9 +752,14 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
   function onPointerUp(event) {
     if (event.pointerType === 'touch') {
       // A held press keeps its card until the next touch; a short tap had
-      // its timer cleared here and never shows one.
-      if (holdTimer !== 0) clearHold();
-      else touchHold = null;
+      // its timer cleared here and never shows one, nor where a busy page
+      // hears of its end only once the timer has gone.
+      const isTap = holdTimer === 0 && touchHold !== null && event.timeStamp - touchHold.at < TOUCH_HOLD_MS;
+      clearHold();
+      if (isTap) {
+        pointer = null;
+        hide();
+      }
       return;
     }
     suppressedByPress = false;

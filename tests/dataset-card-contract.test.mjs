@@ -70,6 +70,17 @@ function element(ownerDocument, tag = 'div') {
       this.children = [];
       for (const child of children) this.appendChild(child);
     },
+    insertBefore(child, there) {
+      child.remove();
+      this.children.splice(this.children.indexOf(there), 0, child);
+      child.parentElement = this;
+      return child;
+    },
+    remove() {
+      const siblings = this.parentElement?.children ?? [];
+      if (siblings.includes(this)) siblings.splice(siblings.indexOf(this), 1);
+      this.parentElement = null;
+    },
     querySelector() {
       return header;
     },

@@ -239,7 +239,7 @@ test('a notebook does not open datasets in its viewer: the action is refused wit
   };
   for (const [runtime, name, how] of [
     ['jupyter', 'the notebook', /Python shows another dataset with show_anndata\(\) or serve_anndata\(\)\.$/],
-    ['cellucid-serve', 'the cellucid serve command', /Python shows another dataset with show_anndata\(\) or serve_anndata\(\)\.$/],
+    ['cellucid-serve', 'the "cellucid serve" command', /Python shows another dataset with show_anndata\(\) or serve_anndata\(\)\.$/],
     ['r', 'the R session', /R shows another dataset with cellucid_view\(\)\.$/],
   ]) {
     const { handleAction } = createViewerHostCommandHandlers({
@@ -257,7 +257,7 @@ test('a notebook does not open datasets in its viewer: the action is refused wit
 const SAVED_STATES = [{ dataset: { ids: ['pancreas'] } }, { dataset: { ids: ['pancreas'] }, current: true }];
 
 /** The Open data controls, a data source manager, an opening progress and the page's lists, all fake. */
-function page({ current = null, mine = MINE, listSaved = undefined, granted = true, kept = true, saved = null, catalog: failing = null, host = null, session = null } = {}) {
+function page({ current = null, mine = MINE, listSaved = undefined, listKept = async () => [], granted = true, kept = true, saved = null, catalog: failing = null, host = null, session = null } = {}) {
   const calls = [];
   const listeners = new Set();
   let snapshot = null;
@@ -332,7 +332,7 @@ function page({ current = null, mine = MINE, listSaved = undefined, granted = tr
   const remove = installDatasetOpenActions({
     actions: dispatcher, dataSourceManager, state, datasetControls,
     listMine: async () => (mine instanceof Error ? Promise.reject(mine) : mine),
-    listSaved: listSaved ?? (async () => SAVED_STATES),
+    listSaved: listSaved ?? (async () => SAVED_STATES), listKept,
     listOfShown: listSaved ?? (async () => SAVED_STATES.filter(each => each.dataset.ids.includes(shown?.identity))),
     opening,
     openSessionAddress: async (address, options) => {
@@ -379,15 +379,21 @@ test('while the browser\'s storage gives no answer an agent is told that, never 
   assert.deepEqual(p.calls, [['source', { kind: 'sample', dataset: 'pancreas' }]]);
   p.remove();
 
+  // What is kept of each is not known then either.
+  const unkept = page({ listKept: async () => null });
+  assert.deepEqual((await unkept.dispatcher.dispatch('datasets.list', {}, agent)).outcome.my_datasets.map(each => each.kept_bytes), MINE.map(() => null));
+  unkept.remove();
+
   // Saved states: the silence is said too; a browser that refuses them keeps none, and an opening never fails for them.
   const unlisted = page({ listSaved: async () => { throw silent; } });
   await assert.rejects(unlisted.dispatcher.dispatch('datasets.list', {}, agent), { code: 'saved-states-unread' });
-  assert.equal((await unlisted.dispatcher.dispatch('dataset.open', { name: 'pancreas' }, agent)).outcome.saved_states, 0);
+  assert.equal((await unlisted.dispatcher.dispatch('dataset.open', { name: 'pancreas' }, agent)).outcome.saved_states, null);
   unlisted.remove();
   const refused = page({ listSaved: async () => { throw new Error('refused'); } });
   t.after(refused.remove);
   const { outcome } = await refused.dispatcher.dispatch('datasets.list', {}, agent);
-  assert.deepEqual(outcome.my_datasets.map(each => each.saved_states), MINE.map(() => 0));
+  assert.deepEqual(outcome.my_datasets.map(each => [each.saved_states, each.kept_bytes]), MINE.map(() => [0, 0]));
+  assert.equal((await refused.dispatcher.dispatch('dataset.open', { name: 'pancreas' }, agent)).outcome.saved_states, 0);
 });
 
 test('a path the host reads opens as a Cellucid server does, and nobody is asked of a link', async t => {
@@ -438,8 +444,14 @@ test('a dataset of My datasets opens as its menu opens it; a file only where the
   await assert.rejects(unread.dispatcher.dispatch('dataset.open', { name: 'retina.h5ad' }, { origin: 'agent', agent: 'Claude' }),
     { code: 'dataset-file-unread' }, 'a storage that gives no answer has not said that the file is gone');
   const { outcome: { my_datasets: listed } } = await unread.dispatcher.dispatch('datasets.list', {}, { origin: 'agent', agent: 'Claude' });
-  assert.deepEqual(listed.filter(each => each.kind === 'file').map(each => each.agent_can_open), [false]);
+  assert.deepEqual(listed.filter(each => each.kind === 'file').map(each => each.agent_can_open), [null], 'nor whether an agent can open it');
   unread.remove();
+  // One place unread keeps no other from being opened.
+  const elsewhere = page({ kept: 'unread', mine: both.mine });
+  assert.deepEqual((await elsewhere.dispatcher.dispatch('datasets.list', {}, { origin: 'agent', agent: 'Claude' })).outcome.my_datasets.map(each => each.agent_can_open), [true]);
+  await elsewhere.dispatcher.dispatch('dataset.open', { name: 'retina.h5ad' }, { origin: 'agent', agent: 'Claude' });
+  assert.deepEqual(elsewhere.calls.at(-1), ['source', MINE[0].source]);
+  elsewhere.remove();
   const gone = page({ kept: false });
   t.after(gone.remove);
   await assert.rejects(gone.dispatcher.dispatch('dataset.open', { name: 'retina.h5ad' }, { origin: 'agent', agent: 'Claude' }),

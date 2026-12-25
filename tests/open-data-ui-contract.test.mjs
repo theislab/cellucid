@@ -18,7 +18,7 @@ import {
   shortAddress,
 } from '../assets/js/app/ui/modules/dataset-connections.js';
 import { localFileLayout } from '../assets/js/app/ui/modules/dataset-drop.js';
-import { createLocalPicks } from '../assets/js/app/ui/modules/local-picks.js';
+import { localPicksOf } from '../assets/js/app/ui/modules/local-picks.js';
 import { CELLUCID_FILES, filePickerAccept } from '../assets/js/data/input-formats.js';
 import { routeAddress } from '../assets/js/app/ui/modules/address-routing.js';
 import { linkProblemOf } from '../assets/js/app/ui/modules/dataset-open-action.js';
@@ -71,7 +71,9 @@ function picksOf(view) {
   const [fileInput, folderInput] = [fakeInput(), fakeInput()];
   const arrived = [];
   const ending = new AbortController();
-  return { fileInput, folderInput, arrived, ending, ...createLocalPicks({ fileInput, folderInput, view, signal: ending.signal, onPick: pick => arrived.push(pick) }) };
+  const picks = localPicksOf({ fileInput, folderInput, view });
+  picks.hear(pick => arrived.push(pick), ending.signal);
+  return { fileInput, folderInput, arrived, ending, ...picks };
 }
 
 test('a pick answers with what was chosen, or null: through the browser\'s pickers, asked for every file, and through the inputs', async () => {
@@ -120,6 +122,11 @@ test('a pick answers with what was chosen, or null: through the browser\'s picke
   assert.deepEqual(inputs.arrived, []);
   inputs.fileInput.choose([file]);
   assert.deepEqual(inputs.arrived.map(pick => pick.name), [file.name]);
+  // Whoever asks has the same picks: a choice asked for before the page's controls existed is heard once.
+  const early = localPicksOf({ fileInput: inputs.fileInput, folderInput: inputs.folderInput, view: {} }).pick('file');
+  inputs.fileInput.choose([file]);
+  assert.equal((await early).files[0], file);
+  assert.equal(inputs.arrived.length, 1);
   // The page's end answers whoever still waits.
   const left = inputs.pick('file');
   inputs.ending.abort();
@@ -199,18 +206,18 @@ test("a Cellucid page's link is answered with the address it opens", () => {
   const answers = {
     [`http://localhost:15076/?data=${encodeURIComponent('http://127.0.0.1:42159/stim/pbmc-b.h5ad')}`]:
       'http://127.0.0.1:42159/stim/pbmc-b.h5ad: open that address.',
-    'https://www.cellucid.com/?data=gh:owner/repo/atlases/&dataset=lung&cells=10%25':
+    'https://app.cellucid.com/?data=gh:owner/repo/atlases/&dataset=lung&cells=10%25':
       'gh:owner/repo/atlases/ (its dataset "lung", cells 10%): open that address.',
     'https://lab.example.org/viewer/index.html?remote=http://localhost:8765': 'http://localhost:8765/: open that address.',
     'http://localhost:8765/?anndata=true': 'http://localhost:8765/: open that address.',
-    'https://www.cellucid.com/?source=local-demo&dataset=suo': 'the sample dataset "suo": open it by that name.',
+    'https://app.cellucid.com/?source=local-demo&dataset=suo': 'the sample dataset "suo": open it by that name.',
   };
   for (const [typed, answer] of Object.entries(answers)) {
     // The same for the address bar, an agent's opening and a reference.
     assert.equal(linkProblemOf(typed), `This is the link of a Cellucid page. It opens ${answer}`);
   }
   // A key in the link it opens is not repeated.
-  assert.equal(linkProblemOf(`https://www.cellucid.com/?data=${encodeURIComponent('https://host.example/a.h5ad?sig=SECRET')}`),
+  assert.equal(linkProblemOf(`https://app.cellucid.com/?data=${encodeURIComponent('https://host.example/a.h5ad?sig=SECRET')}`),
     'This is the link of a Cellucid page. It opens https://host.example/a.h5ad: open the address after "data=" in it, which has more than is shown here.');
   // A file whose address carries a query is that file, whatever the query names.
   assert.equal(routeAddress('https://example.org/get.h5ad?data=1').value, 'https://example.org/get.h5ad?data=1');

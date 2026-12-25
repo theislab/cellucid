@@ -5,7 +5,7 @@ import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { expectPdfOfSvg } from './helpers/figure-files.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectContained, tabWalk } from './helpers/dialog-keys.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
@@ -150,7 +150,7 @@ async function openFigureExport(page, acceptance) {
     `${PREPARED_DATASET_URL}&acceptance=${encodeURIComponent(acceptance)}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
@@ -686,7 +686,7 @@ function readStoredZipEntries(bytes) {
   return entries;
 }
 
-test('exports PNG and every vector strategy as SVG and PDF through the visible UI, then again in the sculpted shader quality and in density ink', async ({
+test('exports PNG and every vector strategy as SVG and PDF through the visible UI, at the height typed', async ({
   page,
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
@@ -774,6 +774,14 @@ test('exports PNG and every vector strategy as SVG and PDF through the visible U
     await openDownload();
     expect(productErrors).toEqual([]);
   });
+});
+
+test('exports the sculpted shader quality and density ink through the visible UI', async ({
+  page,
+}, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  await installExportProbe(page);
+  await openFigureExport(page, `figure-export-looks-${testInfo.project.name}`);
 
   await test.step('exports the sculpted shader quality as PNG and every vector strategy', async () => {
     // Sculpted draws opaque points whose depth-pass edge is a multisample
@@ -931,7 +939,7 @@ test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker
   // its colour map, and its colours.
   const productErrors = observeProductErrors(page);
   await page.goto(`${PREPARED_DATASET_URL}&acceptance=figure-export-pane-parity`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   const looks = await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -1095,13 +1103,10 @@ async function setSliders(page, values) {
   }
 }
 
-test('a figure of the smoke cloud is the screen\'s bytes, in PNG and Hybrid SVG, and circles are blocked', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  const productErrors = observeProductErrors(page);
+/** Open the fixture's Figure export and show its smoke cloud alone in the pane, the sidebar hidden. */
+async function openSmokeExport(page, acceptance) {
   await installExportProbe(page);
-  await openFigureExport(page, `figure-export-smoke-${testInfo.project.name}`);
+  await openFigureExport(page, acceptance);
   await page.evaluate(() => {
     const viewer = window._cellucidViewer;
     viewer.setShowOrbitAnchor(false);
@@ -1111,6 +1116,14 @@ test('a figure of the smoke cloud is the screen\'s bytes, in PNG and Hybrid SVG,
   });
   await showSidebar(page, false);
   await showStillSmoke(page);
+}
+
+test('a figure of the smoke cloud is the screen\'s bytes, marched into the frame and into a smaller target', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const productErrors = observeProductErrors(page);
+  await openSmokeExport(page, `figure-export-smoke-${testInfo.project.name}`);
   // Marched straight into the frame (1.00×), and into a smaller target and upsampled (0.50×).
   for (const [slider, shown] of [['100', '1.00×'], ['33', '0.50×']]) {
     await setSliders(page, { 'cloud-resolution': slider });
@@ -1137,6 +1150,17 @@ test('a figure of the smoke cloud is the screen\'s bytes, in PNG and Hybrid SVG,
       expect(verdict, `${label}: the figure is the pane's bytes`).toBeNull();
     }
   }
+  expect(productErrors).toEqual([]);
+});
+
+test('the smoke cloud is downloaded as PNG and Hybrid SVG and circles are blocked; a figure holds the cloud of the cells left, and its labels', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const productErrors = observeProductErrors(page);
+  await openSmokeExport(page, `figure-export-smoke-files-${testInfo.project.name}`);
+  await setSliders(page, { 'cloud-resolution': '33' });
+  await expect(page.locator('#cloud-resolution-display')).toHaveText('0.50×');
   // The files a person downloads: the PNG, and the Hybrid SVG with the cloud as its image.
   await showSidebar(page, true);
   await resetExportProbe(page);
@@ -1761,20 +1785,27 @@ test('the preview reads the viewer\'s data in place, rests while the camera move
   });
   const reads = () => page.evaluate(() => ({ ...window.__previewReads }));
   await page.getByRole('button', { name: /^Framing\b/ }).click();
+  // At rest first: a change the opening still makes has the preview build its sample once more.
+  await waitForPageAtRest(page);
   await page.getByLabel('Show preview').check();
   await expect.poll(async () => (await reads()).borrowed).toBeGreaterThan(0);
   expect((await reads()).copied, 'the preview copies none of the view\'s arrays').toBe(0);
 
-  // A camera in motion: the preview drops its sample and rebuilds once it rests.
+  // A camera in motion: from the moment the view says it moves, the preview drops its sample, and rebuilds once it rests.
+  // Until then the cells may still be measured for the note on the shape, which follows the first drawing in its own time.
   const moved = await page.evaluate(async () => {
     const viewer = window._cellucidViewer;
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     const start = viewer.getCameraState();
-    const before = window.__previewReads.borrowed;
+    let before = null;
+    const stop = viewer.onPresentedViewStateChanged(({ reason }) => {
+      if (reason === 'camera-changing') before ??= window.__previewReads.borrowed;
+    });
     for (let step = 1; step <= 12; step++) {
       viewer.setCameraState({ ...start, orbit: { ...start.orbit, theta: start.orbit.theta + step * 0.02 } });
       await frame();
     }
+    stop();
     return { during: window.__previewReads.borrowed - before, after: window.__previewReads.borrowed };
   });
   expect(moved.during, 'no sample is rebuilt while the camera moves').toBe(0);
@@ -1806,7 +1837,8 @@ test('the preview reads the viewer\'s data in place, rests while the camera move
   const held = await label();
   await other(at.x + 40);
   expect(await label(), 'another pointer moves nothing').toBe(held);
-  await page.mouse.move(at.x - 30, at.y, { steps: 3 });
+  // One move, so the first place the frame is seen at is where it stays.
+  await page.mouse.move(at.x - 30, at.y);
   await expect.poll(label, 'the pointer that took the frame moves it').not.toBe(held);
   // Its capture lost (the browser took the pointer), the drag ends there.
   const dropped = await label();
@@ -1833,12 +1865,14 @@ test('the preview draws the vector field while the overlay shows it, and is the 
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=${VECTOR_DATASET.id}&acceptance=figure-export-preview-vector-field`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(VECTOR_DATASET.name);
   await openCollapsedPanels(page);
   await page.locator('#figure-export-section > summary').click();
   await expect(page.locator('#figure-export-section')).toHaveAttribute('open', '');
   await page.getByRole('button', { name: /^Framing\b/ }).click();
+  // At rest first: a change the opening still makes has the preview draw once more, after its pixels are read.
+  await waitForPageAtRest(page);
   await page.getByLabel('Show preview').check();
   await expect(page.locator('.figure-export-preview-status')).toHaveText(/^Preview sample: /);
   const canvas = page.locator('canvas.figure-export-preview');
@@ -1848,7 +1882,6 @@ test('the preview draws the vector field while the overlay shows it, and is the 
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
     return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   });
-  await waitForPageAtRest(page);
   const without = await pixels();
 
   // The views the viewer says its overlay changed in, one entry a change.

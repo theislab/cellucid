@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
@@ -51,6 +51,7 @@ import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { EDGE_RGB, layNeighborEdges } from './helpers/neighbor-edges.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/generated-paga-overlay/');
 const DATASET_ID = 'paga-overlay';
@@ -66,7 +67,7 @@ const GROUPS = Object.freeze([
 async function openDataset(page, embedding) {
   await installMultiDimensionFixture(page, { root: ROOT, datasetId: DATASET_ID, name: 'PAGA overlay fixture', cellCount: 300 });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('PAGA overlay fixture');
   await page.evaluate(async key => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -132,7 +133,7 @@ async function canvasPixels(page) {
   const underSidebar = (column, row) => sidebar !== null
     && column >= sidebar.left * ratio && column < sidebar.right * ratio
     && row >= sidebar.top * ratio && row < sidebar.bottom * ratio;
-  const image = decodePng(await page.locator('#glcanvas').screenshot());
+  const image = decodePng(await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES));
   const at = (x, y) => {
     const offset = (Math.floor(y) * image.width + Math.floor(x)) * image.channels;
     return [image.pixels[offset], image.pixels[offset + 1], image.pixels[offset + 2]];
@@ -292,7 +293,7 @@ const BLOCK_LOOK = Object.freeze({
 async function openPicked(page, { file, name }) {
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=paga-overlay`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), file);

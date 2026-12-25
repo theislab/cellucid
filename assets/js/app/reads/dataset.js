@@ -405,8 +405,9 @@ export function createDatasetReads({ state, viewer, dataSourceManager, getHistor
    * genes asks once with `names`, not once per gene. The features of the
    * modalities the data mapping does not map are found too, each by the name
    * an action takes it by (`prot:CD3`). What nothing here is named is looked
-   * up among the common names of genes (`called`), and in the file's other
-   * gene names (`named_in`), as the search box looks it up.
+   * up among the common names of genes (`called`; `note` where they cannot be
+   * read), and in the file's other gene names (`named_in`), as the search box
+   * looks it up.
    */
   async function searchGenes(asked, { signal }) {
     requireCells();
@@ -415,7 +416,7 @@ export function createDatasetReads({ state, viewer, dataSourceManager, getHistor
     }
     const features = await state.otherFeatures?.() ?? [];
     const byName = genesFound(asked, features, null);
-    const commonNames = byName.unknown.length === 0 ? null : await commonNamesForCaller(shownGenes(state), { signal });
+    const { names: commonNames, unread } = byName.unknown.length === 0 ? { names: null, unread: null } : await commonNamesForCaller(shownGenes(state), { signal });
     const { answer } = commonNames === null ? byName : genesFound(asked, features, commonNames);
     // Each name of the genes answered that the file gives to several genes, once.
     const { givenOf, shared } = geneIdentities(state.varData);
@@ -426,6 +427,7 @@ export function createDatasetReads({ state, viewer, dataSourceManager, getHistor
       ...answer,
       ...(sameName.length === 0 ? {} : { same_name: sameName }),
       ...(elsewhere === null ? {} : { named_in: { gene_names: elsewhere.value, names: elsewhere.names } }),
+      ...(unread === null ? {} : { note: unread }),
     };
   }
 

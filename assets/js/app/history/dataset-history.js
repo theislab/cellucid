@@ -58,10 +58,10 @@ import { pageVersion } from '../utils/page-version.js';
 import { getActionCatalog } from '../actions/index.js';
 import { datasetsOfHeadersAgree } from '../session/same-cells.js';
 import { registerResidentHolder, residencyBudgetBytes, setWorkingSet } from '../../data/memory-budget.js';
-import { afterWelcome } from '../../utils/startup-sequence.js';
 import { lowerFirst } from '../../utils/text-case.js';
 import { ContractError, failureDetails, joinFailure, sayFailure } from '../../utils/errors.js';
 import { STORAGE_SILENT } from '../../utils/indexed-db-open.js';
+import { askOnPress } from '../../utils/storage-wait.js';
 import { NO_DATASET_OPEN, noDatasetOpenTo } from '../../words/no-dataset.js';
 
 /**
@@ -131,7 +131,8 @@ export function createDatasetHistories({
     const named = version();
     return named === null ? null : appStamp({ catalog: getActionCatalog(), version: named });
   };
-  /** @type {{history: ReturnType<typeof createHistoryController>, autosave: ReturnType<typeof createAutosave>|null, dataset: object, stop: () => void}|null} */
+  /** @type {{history: ReturnType<typeof createHistoryController>, autosave: ReturnType<typeof createAutosave>|null, dataset: object, stop: () => void,
+   *   references?: Array<{sync: () => Promise<unknown>, namedBy?: (id: string|null) => boolean}>}|null} `references`: what keeps the results and files the history names */
   let current = null;
   /** The histories retired so far, until each is written (`whenRetired`). @type {Promise<unknown>} */
   let retiring = Promise.resolve();
@@ -237,6 +238,16 @@ export function createDatasetHistories({
     };
   }
 
+  /**
+   * Whether a computed result `owned` keeps is named by nobody but this page: its step is written, or about to be, and
+   * the saved state is told of it after that. What is not being written is asked about for that (`unkept`).
+   */
+  function resultsUnnamed(owned) {
+    const { autosave = null, references = [] } = owned ?? {};
+    if (autosave === null || autosave.notKeeping !== null || (autosave.entryId === null && unsavedWork(owned) === null)) return false;
+    return references.some(each => each.namedBy?.(autosave.entryId) === false);
+  }
+
   /** Histories were loaded into `history`: what they brought is kept where it came from. `added`: which, beside the others; else they replaced them. */
   function loadedInto(history, added) {
     if (current?.history !== history) return;
@@ -288,8 +299,6 @@ export function createDatasetHistories({
     }
     // The work is part of what was opened: its dataset with it on the screen says it is there.
     if (goesOn && await owned.autosave.goOn({ onContinue: saved => onContinue(saved, { saysRestored: false }) })) return;
-    // After the welcome, never on top of it (`utils/startup-sequence.js`).
-    await afterWelcome();
     if (current !== owned || owned.autosave === null) return;
     await owned.autosave.offerContinue({
       notifications,
@@ -385,7 +394,24 @@ export function createDatasetHistories({
       if (unwritten.size > 0) return false;
       const history = current?.history;
       if (history === undefined || history.active === null || history.histories().every(each => workStepsOf(each) === 0)) return true;
-      return unsavedWork(current) === null && current.autosave?.notKeeping === null;
+      return unsavedWork(current) === null && current.autosave?.notKeeping === null && !resultsUnnamed(current);
+    },
+    /**
+     * Whether leaving the page now would lose a computed result whose step is kept: until the saved state names it,
+     * only this page does, and what no page or saved state names is removed.
+     */
+    resultsUnnamed: () => resultsUnnamed(current),
+    /**
+     * Settles once the saved state names every computed result it keeps: before the dataset shown is replaced, for the
+     * store that is told closes with it. A storage that gives no answer is waited for as whatever a person pressed is.
+     */
+    async whenResultsNamed() {
+      const owned = current;
+      if (owned === null || !resultsUnnamed(owned)) return;
+      await askOnPress(async () => {
+        await owned.autosave?.flush();
+        await Promise.all((owned.references ?? []).map(each => each.sync()));
+      }, null);
     },
     /** Be told each time a write of the autosave was kept: `unkept` may have nothing left to name. @returns {() => void} */
     onKept: listener => keptListeners.add(listener),
@@ -519,10 +545,18 @@ export function createDatasetHistories({
         const savedId = async () => {
           const id = owned.autosave?.entryId ?? null;
           if (id === null || id === listed) return id;
-          if ((await listSavedStates(store, { locks })).some(state => state.id === id)) listed = id;
+          const isListed = states => states.some(state => state.id === id);
+          // A storage that gives no answer now does not say that it is not listed: told once it answers.
+          const late = states => {
+            if (!isListed(states) || owned.autosave?.entryId !== id) return;
+            listed = id;
+            for (const each of following) void each.sync();
+          };
+          if (isListed(await listSavedStates(store, { locks, late }))) listed = id;
           return listed === id ? id : null;
         };
         const following = refs.map(each => each.follow(owned.history, { savedId }));
+        owned.references = following;
         const stopSaved = onSavedStatesChange(() => {
           if ((owned.autosave?.entryId ?? null) !== listed) for (const each of following) void each.sync();
         });

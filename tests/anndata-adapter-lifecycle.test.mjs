@@ -1269,7 +1269,7 @@ test('coordinate requests name exactly what the file and its identity hold', asy
     // The embedding is not read yet: both arrays are read at once, and the
     // vectors take X_pca's scale (0.5).
     assert.deepEqual(
-      [...reads].sort(([a], [b]) => a.localeCompare(b)),
+      [...reads].sort(([a], [b]) => a.localeCompare(b, 'en')),
       [['velocity_umap_2d', [0, 1]], ['X_pca', [3, 1]]]
     );
     assert.deepEqual(Array.from(vectors), [0.5, 0.5, 0.5, 0.5]);

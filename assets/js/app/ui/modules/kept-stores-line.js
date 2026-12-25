@@ -13,7 +13,8 @@
  * and the decoder choices (`formats/io/decoder-memory.js`).
  *
  * Always there, so nothing under it moves when something is kept: until its
- * first read it says nothing and Manage… is off; while nothing is kept it
+ * first read, which a slow storage answers seconds later, it says "Reading…"
+ * and Manage… is off; while nothing is kept it
  * says "Nothing stored yet" and Manage… stays off; while all that is kept is
  * what it does not count (My datasets, the decoder choices), it says "No
  * results stored" and Manage… lists that (`kept-stores-reading.js`, the one
@@ -38,7 +39,8 @@ import { onMyDatasetsChange } from '../../library/my-datasets.js';
 import { getOpeningProgress } from '../../../data/opening-progress.js';
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
 import { PLACES } from '../../../words/place-names.js';
-import { NO_ANSWER, NO_ANSWER_YET, UNTIL_IT_ANSWERS, keepsAnything, readStored } from './kept-stores-reading.js';
+import { NO_ANSWER } from '../../../utils/storage-wait.js';
+import { NO_ANSWER_YET, UNTIL_IT_ANSWERS, keepsAnything, readStored } from './kept-stores-reading.js';
 
 /**
  * The summary of what is kept, beside Manage… on one line at the narrowest
@@ -95,6 +97,9 @@ export function summarizeKeptStores(items, hosts = 0, saved = 0, paces = 0) {
   if (also.length === 0) return { text: `${kept} kept`, title: `${kept} kept` };
   return { text: `${kept} kept`, title: [kept, ...also].join(' · ') };
 }
+
+/** What the row says until what is kept is read for the first time: why Manage… is off. */
+const FIRST_READING = 'Reading…';
 
 /** What the row says in a window that gives the site no storage that lasts. */
 const KEPT_UNTIL_TAB_CLOSES = 'Kept for this tab only';
@@ -180,6 +185,7 @@ export function initKeptStoresLine(dom, {
     return running;
   }
 
+  dom.text.textContent = FIRST_READING;
   const manage = () => onManage(dom.manage);
   dom.manage.addEventListener('click', manage);
   const stops = [changes, savedChanges, libraryChanges, localChanges].map(hear => hear(() => void refresh()));

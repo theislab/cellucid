@@ -4,7 +4,7 @@
  * the bottom of the plot would hide the cells the agent is changing.
  */
 import { expect, test } from './helpers/test.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { selectAllText } from './helpers/select-all.mjs';
 import { installScriptedModel, observeProductErrors, openAgentDataset, openChat, queueReplies, say, COLOR_BY_SCORE } from './helpers/agent-chat.mjs';
 
@@ -38,9 +38,9 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(installScriptedModel);
 });
 
-// One opening on a wide window. The first step leaves the chat collapsed; the second opens it
-// again on a narrow window and ends wide, with the chat open for the third.
-test('the chat on a wide window, on a narrow one, and its prompt cache setting', async ({ page }) => {
+// One opening on a wide window: the chat is left collapsed there and opened again on a narrow one. What stands beside the
+// chat is a test of its own: together they wait for more frames than a test has time for where each is drawn in software.
+test('the chat on a wide window, and on a narrow one', async ({ page }) => {
   const errors = observeProductErrors(page);
   // Where the chat's button stands and what it is called, at every frame it is shown from the page's first.
   await page.addInitScript(() => {
@@ -103,11 +103,10 @@ test('the chat on a wide window, on a narrow one, and its prompt cache setting',
     // What is anchored to the window's right moves in with it.
     if (open.notificationsRight !== null) expect(open.notificationsRight).toBeLessThanOrEqual(open.panelLeft);
     // The views are laid out in what is left (the viewer's presented area).
-    const presented = await page.evaluate(() => {
-      const area = window._cellucidViewer?.getPresentedLayout?.()?.presentedArea ?? null;
-      return area === null ? null : area.cssLeft + area.cssWidth;
-    });
-    if (presented !== null) expect(presented).toBeLessThanOrEqual(open.panelLeft + 0.5);
+    await expect.poll(() => page.evaluate(() => {
+      const area = window._cellucidViewer.getPresentedLayout().presentedArea;
+      return area.cssLeft + area.cssWidth;
+    })).toBeLessThanOrEqual(open.panelLeft + 0.5);
 
     // A turn's rows: the agent's name once for calls one after another.
     await queueReplies(page, [{ calls: [COLOR_BY_SCORE] }, { calls: [{ name: 'fields_list', args: {} }] }, { text: 'Done.' }]);
@@ -125,6 +124,7 @@ test('the chat on a wide window, on a narrow one, and its prompt cache setting',
 
   await test.step("on a narrow window the open chat stays a bar over the plot's foot, and becomes the side panel when the window widens", async () => {
     await page.setViewportSize({ width: 900, height: 800 });
+    await expect.poll(async () => (await geometry(page)).windowWidth).toBe(900);
     await page.locator('#agent-chat-toggle').click();
     await expect(page.locator('#agent-chat-panel')).toBeVisible();
     const narrow = await geometry(page);
@@ -139,14 +139,22 @@ test('the chat on a wide window, on a narrow one, and its prompt cache setting',
     // In a low window (a phone on its side) the bar reaches the top: it ends below the sidebar's button there.
     await page.setViewportSize({ width: 900, height: 390 });
     await expect.poll(async () => (await geometry(page)).windowHeight).toBe(390);
-    const button = await page.locator('#sidebar-toggle').boundingBox();
-    expect((await geometry(page)).panelTop).toBeGreaterThanOrEqual(button.y + button.height);
+    await expect.poll(() => page.evaluate(() => {
+      const box = id => document.getElementById(id).getBoundingClientRect();
+      return box('agent-dock').top - box('sidebar-toggle').bottom;
+    })).toBeGreaterThanOrEqual(0);
     await page.setViewportSize(WIDE);
     await expect.poll(async () => (await geometry(page)).layout).toBe('side');
     expect(errors).toEqual([]);
   });
+});
 
-  await test.step('a window open where the chat opens makes room for it, beside it and above it', async () => {
+test('a window open where the chat opens makes room for it, and the chat\'s prompt cache setting', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await openAgentDataset(page);
+  await openChat(page);
+
+  await test.step('the window stands beside the chat, and above it on a narrow window', async () => {
     const frame = page.locator('.figure-page-frame');
     const apart = () => page.evaluate(() => {
       const box = document.querySelector('.figure-page-frame').getBoundingClientRect();
@@ -224,7 +232,7 @@ test('the panel\'s edge sets its width: by keys and by dragging (taken on releas
   await expect.poll(async () => (await geometry(page)).inset).toBe(320);
 
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#agent-dock')).toHaveAttribute('data-layout', 'side');
   await expect.poll(async () => (await geometry(page)).inset).toBe(320);
   await page.locator('#agent-dock-grip').dblclick();

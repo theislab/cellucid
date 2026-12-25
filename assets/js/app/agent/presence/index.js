@@ -39,6 +39,7 @@ import { outsideActOf } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_CAVEAT, SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT, agentDataStore, dataScopeNow, subscribeDataScope } from '../data-scope.js';
 import { undoAgentTurn } from '../history-link.js';
 import { askHowToUndoTurn } from '../undo-turn-question.js';
+import { createDrawnQuestions } from '../../ui/core/drawn-question.js';
 import {
   CHOICE_LABELS, KIND_LABELS, PERMISSION_CHOICES, PERMISSION_KINDS, PERMISSION_MODES, createPermissionStore, decide, deniedSentence,
   estimateText, grantKey, modeOf, permissionFor, permissionsLine, permissionsSummary,
@@ -59,6 +60,7 @@ import { countNoun, formatCountOf } from '../../../utils/format-units.js';
 import { whileWaitingOnPerson } from '../../../utils/person-wait.js';
 import { sayFailure } from '../../../utils/errors.js';
 import { isTextEntry } from '../../../utils/key-ownership.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { createPressHold } from '../../ui/core/press-hold.js';
 
 /** Why the person is asked, by the definition's `confirm`: what the history cannot do about it. */
@@ -373,7 +375,7 @@ export function initAgentPresence({
       if (cards.length === 0) return;
       const said = cards.length < pending.length ? `${cards.length} more ${countNoun(cards.length, 'question')}`
         : cards.length === 1 ? `${confirmTextOf(cards[0]).who} asks…` : formatCountOf(cards.length, 'question');
-      questionsToggle.textContent = told.opened ? 'Hide' : said;
+      writeText(questionsToggle, told.opened ? 'Hide' : said);
       questionsToggle.title = cards.map(card => confirmTextOf(card).what).join(' ');
     },
     onFold: () => {},
@@ -393,6 +395,8 @@ export function initAgentPresence({
     (card.element.hasAttribute('data-folded') ? questionsToggle : card.element).focus({ preventScroll: true });
   }
 
+  const drawn = createDrawnQuestions(win);
+
   function settle(card) {
     const at = pending.indexOf(card);
     if (at !== -1) pending.splice(at, 1);
@@ -404,6 +408,7 @@ export function initAgentPresence({
     card.releaseLine();
     card.element.remove();
     render();
+    drawn.placed(pending.map(each => each.element));
     if (!hadFocus) return;
     if (pending.length > 0) focusQuestion(pending[0]);
     else if (card.returnFocus?.isConnected) card.returnFocus.focus({ preventScroll: true });
@@ -475,7 +480,9 @@ export function initAgentPresence({
       node.textContent = label;
       node.title = title;
       node.setAttribute('aria-label', title);
-      node.addEventListener('click', () => answer(), { signal });
+      // The next question takes this one's place: neither the second click of a double click nor a press that began before it was drawn answers it.
+      node.dataset.singlePress = '';
+      node.addEventListener('click', event => { if (drawn.answeredBy(event, element)) answer(); }, { signal });
       return node;
     };
     const kinds = card.asking.map(kind => KIND_LABELS[kind].toLowerCase()).join(' and ');
@@ -550,6 +557,7 @@ export function initAgentPresence({
       cardsBox.appendChild(card.element);
       keepQuestionsReachable();
       render();
+      drawn.placed(pending.map(each => each.element));
       // A keyboard user is brought to the question (the first one, while it waits); the focus comes back after.
       if (pending.length === 1 && !typingElsewhere()) {
         card.returnFocus = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body ? doc.activeElement : null;
@@ -757,7 +765,7 @@ export function initAgentPresence({
     const text = permissionsLine(permissions.get());
     const title = `Agent permissions: ${permissionsSummary(permissions.get())}`;
     for (const summary of permissionLines.keys()) {
-      if (summary.textContent !== text) summary.textContent = text;
+      writeText(summary, text);
       summary.title = title;
     }
   }

@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
@@ -19,7 +19,7 @@ test.beforeEach(async ({ page }) => {
     globalThis.__watchesOf = observer => watched.get(observer) ?? new Set();
   });
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 /**
  * A press held on the plot belongs to the viewer, never to text selection.
  *
@@ -36,7 +38,7 @@ test('every user-select declaration carries the -webkit- twin Safari reads', asy
     for (const [, body] of source.matchAll(/\{([^{}]*)\}/g)) {
       for (const [, value] of body.matchAll(/(?<![-\w])user-select:\s*([^;]+);/g)) {
         if (!body.includes(`-webkit-user-select: ${value};`)) {
-          offenders.push(`${path.relative(cssRoot, file)}: user-select: ${value}`);
+          offenders.push(`${relativePath(cssRoot, file)}: user-select: ${value}`);
         }
       }
     }

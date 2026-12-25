@@ -19,7 +19,7 @@ import { downloadBlob, fileNameEnding, fileTimestamp, safeFileName } from '../as
 import { copyFileName, copyFileNamed } from '../assets/js/app/history/anndata-copy-save.js';
 import { buildExportFilename } from '../assets/js/app/ui/modules/figure-export/utils/export-helpers.js';
 import { onNextMacrotask, yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
-import { yieldToFrame } from '../assets/js/utils/next-frame.js';
+import { inNextFrame, pageDrawsFrames, yieldToFrame } from '../assets/js/utils/next-frame.js';
 import { formatCompactCount, formatPValue, formatRemaining } from '../assets/js/utils/format-units.js';
 import * as geneReadPlan from '../assets/js/data/gene-read-plan.js';
 import { camelJoined, lowerFirst, upperFirst } from '../assets/js/utils/text-case.js';
@@ -27,6 +27,7 @@ import * as displayFormat from '../assets/js/app/ui/components/display-format.js
 import { backoffDelayMs } from '../assets/js/utils/backoff.js';
 import { createListenerSet } from '../assets/js/utils/listener-set.js';
 import { mediaMatches, onMediaChange } from '../assets/js/utils/media-query.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = path.join(ROOT, 'assets', 'js');
@@ -38,7 +39,7 @@ function modulesUnder(directory, from, out = []) {
     if (statSync(full).isDirectory()) {
       if (name !== 'vendor') modulesUnder(full, from, out);
     } else if (name.endsWith('.js')) {
-      out.push({ file: path.relative(from, full).split(path.sep).join('/'), text: readFileSync(full, 'utf8') });
+      out.push({ file: relativePath(from, full), text: readFileSync(full, 'utf8') });
     }
   }
   return out;
@@ -66,6 +67,18 @@ function matchesOf({ file, text }, pattern) {
  * with the reason.
  */
 const RULES = [
+  {
+    // Words written only where they are others are words that stand: a press on them is lost in WebKit when they are made anew.
+    concept: 'words changed where they stand (`writeText`)',
+    owner: 'app/utils/dom-utils.js',
+    pattern: /(?<![\w$.])([\w$.]+)\.textContent !== [^\n]*?\) \1\.textContent = /,
+  },
+  {
+    // A promise of a bare frame never ends where the browser draws none of a page it calls visible (a notebook scrolled on).
+    concept: 'a wait for the page\'s next frame (`inNextFrame`, `yieldToFrame`)',
+    owner: 'utils/next-frame.js',
+    pattern: /new Promise\([^;]*\brequestAnimationFrame\(/,
+  },
   {
     // `typeof owner[name] !== 'function'` over a collaborator a module was handed.
     concept: 'that an owner has the method its user calls (`requireMethod`)',
@@ -293,6 +306,7 @@ const RULES = [
     except: {
       // Runs before the stylesheet and the modules, as a plain script, at the page's first moment.
       'app/ui/core/viewport-init.js': 'the first frame\'s phone layout, before any module loads',
+      'app/ui/core/theme-init.js': 'the first frame\'s theme, and the pages beside the app, which load no module',
       // A system preference changed outside the page, read wherever motion is drawn, every frame.
       'utils/reduced-motion.js': 'the reduced-motion preference',
       // Lists made for the device pixel ratio of the moment, told when it leaves it; their `matches` is never read.
@@ -369,34 +383,73 @@ test('the next macrotask comes after every promise continuation of this task, in
   assert.deepEqual(order, ['continuation', 'first', 'second', 'third']);
 });
 
-test('a yield to the next frame waits until the page has drawn it, then a macrotask; where no frame is drawn, a macrotask', async () => {
-  /** A page that draws a frame when `draw()` is called, and is shown or hidden. */
-  const pageOf = (visibilityState = 'visible') => {
-    const frames = [];
-    const document = Object.assign(new EventTarget(), { visibilityState });
-    return { document, requestAnimationFrame: callback => frames.push(callback), draw: () => frames.splice(0).forEach(callback => callback()), frames };
+test('a wait for the next frame ends with it, or at once where the page draws none: hidden, out of sight, not displayed', async () => {
+  /** A page that draws a frame when `draw()` is called, and is told what its browser sees of it. */
+  const pageOf = ({ visibilityState = 'visible', displayed = true } = {}) => {
+    const frames = new Map();
+    const observers = [];
+    const documentElement = { displayed, getClientRects() { return this.displayed ? [{}] : []; } };
+    const document = Object.assign(new EventTarget(), { visibilityState, documentElement });
+    return {
+      document,
+      requestAnimationFrame: callback => { frames.set(frames.size + 1, callback); return frames.size; },
+      cancelAnimationFrame: id => { frames.set(id, null); },
+      IntersectionObserver: class {
+        constructor(told) { observers.push(told); }
+        observe(target) { assert.equal(target, documentElement); }
+      },
+      see: isIntersecting => observers.forEach(told => told([{ isIntersecting }])),
+      hide() { document.visibilityState = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); },
+      draw: () => { for (const [id, callback] of [...frames]) { frames.set(id, null); callback?.(); } },
+      waiting: () => [...frames.values()].filter(Boolean).length,
+    };
   };
   const shown = pageOf();
   const order = [];
   const yielded = yieldToFrame(shown).then(() => order.push('after the frame'));
+  inNextFrame(() => order.push('in the frame'), shown);
+  inNextFrame(() => order.push('cancelled'), shown)();
+  shown.see(true);
   await yieldToMacrotask();
   await yieldToMacrotask();
   assert.deepEqual(order, [], 'no frame drawn: still waiting, however many macrotasks pass');
   shown.draw();
   order.push('the frame drawn');
   await yielded;
-  assert.deepEqual(order, ['the frame drawn', 'after the frame']);
-  // Hidden meanwhile: no frame comes, and the yield ends.
-  const hiding = pageOf();
-  const hidden = yieldToFrame(hiding);
-  hiding.document.visibilityState = 'hidden';
-  hiding.document.dispatchEvent(new Event('visibilitychange'));
-  await hidden;
-  hiding.draw();
-  // Hidden, or with no frames at all (a worker's thread): the next macrotask.
-  const away = pageOf('hidden');
-  await yieldToFrame(away);
-  assert.equal(away.frames.length, 0, 'a hidden page is asked for no frame');
+  assert.deepEqual(order, ['in the frame', 'the frame drawn', 'after the frame']);
+
+  // It stops drawing meanwhile, each way: the wait ends, once, and its frame is asked for no more.
+  for (const stop of [page => page.hide(), page => page.see(false)]) {
+    const page = pageOf();
+    let ran = 0;
+    inNextFrame(() => { ran += 1; }, page);
+    const waited = yieldToFrame(page);
+    assert.equal(pageDrawsFrames(page), true);
+    stop(page);
+    await waited;
+    assert.deepEqual([ran, page.waiting(), pageDrawsFrames(page)], [1, 0, false]);
+    page.draw();
+    assert.equal(ran, 1);
+    // From then on none is asked for, until it is seen again.
+    await yieldToFrame(page);
+    assert.equal(page.waiting(), 0);
+    page.document.visibilityState = 'visible';
+    page.see(true);
+    assert.equal(pageDrawsFrames(page), true);
+  }
+  // No engine says that a frame is no longer displayed: the wait looks again by itself.
+  const undisplayed = pageOf();
+  const looked = yieldToFrame(undisplayed);
+  undisplayed.document.documentElement.displayed = false;
+  await looked;
+  assert.equal(undisplayed.waiting(), 0);
+
+  // Hidden or not displayed as it is asked, or with no frames at all (a worker's thread): the next macrotask.
+  for (const page of [pageOf({ visibilityState: 'hidden' }), pageOf({ displayed: false })]) {
+    await yieldToFrame(page);
+    assert.equal(page.waiting(), 0, 'it is asked for no frame');
+  }
+  assert.equal(pageDrawsFrames({}), false);
   await yieldToFrame({});
 });
 

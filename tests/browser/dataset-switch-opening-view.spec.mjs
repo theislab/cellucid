@@ -27,9 +27,10 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { DEVELOPMENT, SAMPLE_CATALOG } from './helpers/dataset-loading.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -45,12 +46,6 @@ function collectBrowserErrors(page) {
   });
   page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
   return errors;
-}
-
-async function settleFrames(page) {
-  await page.evaluate(() => new Promise(resolve => {
-    requestAnimationFrame(() => requestAnimationFrame(resolve));
-  }));
 }
 
 /**
@@ -89,15 +84,16 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
   url.searchParams.set('sampleCatalog', SAMPLE_CATALOG);
   url.searchParams.set('dataset', DEVELOPMENT.id);
   await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(DEVELOPMENT.cells);
   await expect.poll(() => page.evaluate(() => window._cellucidState.getViewDimensionLevel('live'))).toBe(3);
   // A 3-D view opens lit: the slider's own default, a depth cue.
-  expect((await readOpeningView(page)).lighting).toBe(0.6);
+  await expect.poll(async () => (await readOpeningView(page)).lighting).toBe(0.6);
 
   // What Suo's preset leaves: an orbit camera inside the cloud and a small
-  // point size.
+  // point size, set once the opening's own have been.
+  await waitForPageAtRest(page);
   await page.evaluate(() => {
     const viewer = window._cellucidViewer;
     const camera = viewer.getCameraState();
@@ -109,15 +105,15 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
     slider.value = '14';
     slider.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await settleFrames(page);
-  const before = await readOpeningView(page);
-  expect(before.camera.orbit.radius).toBe(0.5);
-  expect(before.cornersInView).toBe(false);
+  await expect.poll(async () => {
+    const { camera, cornersInView } = await readOpeningView(page);
+    return { radius: camera.orbit.radius, cornersInView };
+  }).toEqual({ radius: 0.5, cornersInView: false });
 
   await chooseFiles(page.locator('#user-data-file-input'), CROWDED_H5AD);
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(CROWDED_CELLS);
   await expect(page.locator('#dataset-name')).toHaveText('data-mapping-crowded');
-  await settleFrames(page);
+  await waitForPageAtRest(page);
 
   // The embedding: the file's UMAP in 2D. The best guess fills 3D with the
   // 3-column t-SNE, which stays available, but a view starts on the UMAP.
@@ -150,10 +146,10 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
   // file is the first one it shows.
   freshUrl.searchParams.set('sampleCatalog', appUrl('/tests/browser/fixtures/missing-catalog/'));
   await page.goto(freshUrl.toString(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await chooseFiles(page.locator('#user-data-file-input'), CROWDED_H5AD);
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(CROWDED_CELLS);
-  await settleFrames(page);
+  await waitForPageAtRest(page);
   const fresh = await readOpeningView(page);
   expect(after.camera).toEqual(fresh.camera);
   expect(after.pointSize).toBe(fresh.pointSize);
@@ -210,7 +206,7 @@ test('the lighting follows a view between 2D and 3D in the switch\'s own step un
   const url = new URL(appUrl('/'));
   url.searchParams.set('sampleCatalog', appUrl('/tests/browser/fixtures/missing-catalog/'));
   await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await chooseFiles(page.locator('#user-data-file-input'), CROWDED_H5AD);
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(CROWDED_CELLS);
   await openCollapsedPanels(page);
@@ -237,6 +233,7 @@ test('the lighting follows a view between 2D and 3D in the switch\'s own step un
   await test.step('panes of different dimensions are each drawn with their own, and the slider shows the one worked in', async () => {
     // The view kept is the one worked in; the first stays in 3-D.
     await page.locator('#split-keep-view-btn').click();
+    await whenActionsDone(page);
     await show(2);
     await expect.poll(() => readLighting(page)).toMatchObject({
       slider: '0', recorded: 'dimension', drawn: { '2D': 0, '3D': 0.6 },
@@ -254,6 +251,7 @@ test('the lighting follows a view between 2D and 3D in the switch\'s own step un
     const chosen = { slider: '45', readout: '45', recorded: '45', drawn: { '2D': 0.45, '3D': 0.45 } };
     await expect.poll(() => readLighting(page)).toMatchObject(chosen);
     await page.locator('#split-view-badges-list .split-badge-select').nth(1).click();
+    await whenActionsDone(page);
     await show(3);
     await expect.poll(() => readLighting(page)).toMatchObject({ ...chosen, drawn: { '3D': 0.45 } });
     await show(2);

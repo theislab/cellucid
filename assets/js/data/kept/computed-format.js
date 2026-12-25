@@ -290,15 +290,28 @@ export function unsLeaf(value, what = 'An uns value') {
 /**
  * @typedef {Omit<import('./catalog.js').KeptRecord, 'path'> & {
  *   path: string|null, format: string, code: string, method: string, recipe: Object, elements: ResultElement[],
- *   summary: Object, made: {ms: number|null, at: number}, inline?: boolean, memory?: boolean, noRoom?: boolean}} ResultRecord
+ *   summary: Object, made: {ms: number|null, at: number}, inline?: boolean, memory?: boolean, noRoom?: boolean, waits?: boolean}} ResultRecord
  * The record of one computed result (`computed-store.js` `finish`): the catalog's (`kind: 'computed'`, `id`
  * the SHA-256 of its recipe, `byReference`), with `format` (the fingerprint of the code that laid it out:
  * another, and it is never read), `code` (the code behind its values, `result-code.js`: with `id`, what they are
  * found by), its `method`, its `recipe`
  * (what its values depend on), its `elements`, the `summary` a person and an agent read, and what making it
  * took (`made`). `inline`: its bytes are kept with its record, not in a file; `memory`: it is kept in memory
- * for the tab that made it (`path` null, no record in the catalog); `noRoom`: because the browser refused it room.
+ * for the tab that made it (`path` null, no record in the catalog); `noRoom`: because the browser refused it room;
+ * `waits`: because its storage gave no answer, until it does (`computed-store.js` `keep`).
  */
+
+/**
+ * How long the values of `record` last: `noRoom` and `waits` of the record, and `againMs`, what making them again
+ * takes once this opening ends (0 for values a later visit finds).
+ *
+ * @param {ResultRecord|null} record - Null for a result that is not made: it is lost with nothing
+ */
+export const lastsAs = record => ({
+  noRoom: record?.noRoom === true,
+  waits: record?.waits === true,
+  againMs: record === null || record.persist ? 0 : record.cost.ms ?? 0,
+});
 
 /**
  * Every form an element may be given as, each under its own name in an element spec.

@@ -51,7 +51,7 @@ import { listNames, quoteName } from '../actions/targets/names.js';
 import { describeProvenance, mappingRolesOf } from './shared/result-provenance.js';
 import { completeLibraryOptions, libraryRefusal, organismOfDataset } from './shared/library-options.js';
 import { expandPagesWithDerived } from './shared/page-derivation-utils.js';
-import { downloadBlob, safeFileName } from '../utils/download.js';
+import { safeFileName } from '../utils/download.js';
 import { plotFilePx, plotFileSize } from './shared/plot-file-size.js';
 import { tableCsv } from '../compute/diagnostics.js';
 import { columnNow } from '../compute/own-fields.js';
@@ -468,10 +468,10 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
     return { width: width ?? set.width, height: height ?? set.height, dpi: dpi ?? set.dpi };
   };
 
-  /** A file handed over (to `saveFile`; null: the browser's download, to the person's computer), and what the agent is told of it. */
+  /** A file handed over (`saveFile`), and what the agent is told of it. */
   function written(blob, named, otherVersion, of, saveFile) {
     const name = safeFileName(named);
-    (saveFile ?? downloadBlob)(blob, name);
+    saveFile(blob, name);
     return { ...of, file: name, bytes: blob.size, ...(otherVersion === null ? {} : { made_with: otherVersion.reason }) };
   }
 

@@ -62,6 +62,7 @@ import { asDatasets, datasetOfState, myDatasets, readRecord } from './my-dataset
 import { savedStateAsSessionFile } from './saved-state-file.js';
 import { isPlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { throwIfAborted } from '../../utils/abort.js';
 import { ContractError, joinFailure, markDamaged, sayFailure } from '../../utils/errors.js';
 import { storageSilent } from '../../utils/indexed-db-open.js';
 import { askOnPress } from '../../utils/storage-wait.js';
@@ -150,18 +151,21 @@ function textOrNull(value) {
  *   library?: ReturnType<typeof myDatasets>,
  *   store?: ReturnType<typeof import('../history/autosave-store.js').createHistoryStore>|null,
  *   version?: string, catalog?: {has: Function, get: Function},
- *   domains?: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>, now?: () => number}} [options] -
+ *   domains?: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>, now?: () => number,
+ *   signal?: AbortSignal|null}} [options] -
  *   `version`: the Cellucid version that writes (the page's by default); `domains`: the state domains'
- *   owners, whose parts say which steps are stale (the page's by default)
+ *   owners, whose parts say which steps are stale (the page's by default); `signal`: ends the export, which
+ *   then rejects with its reason and gives no file
  * @returns {Promise<{blob: Blob, datasets: number, histories: number, paused: number, whole: Array<{id: string, updatedAt: number}>}>}
  *   `paused`: how many histories had changes made while paused, which are left out; `whole`: the saved states the
  *   file holds all of (`autosave.js` `markInFile`, once it is downloaded)
  */
 export async function exportLibrary({
   datasets = null, savedStates = undefined, library = myDatasets(), store = defaultHistoryStore(),
-  version = undefined, catalog = getActionCatalog(), domains = getStateDomains(), now = Date.now,
+  version = undefined, catalog = getActionCatalog(), domains = getStateDomains(), now = Date.now, signal = null,
 } = {}) {
   const listed = await askOnPress(() => library.list(), null);
+  throwIfAborted(signal);
   if (listed === null) throw storageSilent(PLACES.myDatasets.name);
   const chosenIds = datasets === null ? null : new Set(datasets);
   const chosen = listed.filter(record => chosenIds === null || chosenIds.has(record.id));
@@ -169,6 +173,7 @@ export async function exportLibrary({
     throw Object.assign(new RangeError(`A dataset chosen for the library file is no longer in ${PLACES.myDatasets.name}.`), { code: 'library-dataset-gone' });
   }
   const states = await readSavedStates(store, { pressed: true });
+  throwIfAborted(signal);
   let wanted;
   if (savedStates === undefined) {
     const entries = asDatasets(listed);
@@ -190,8 +195,10 @@ export async function exportLibrary({
   for (const state of wanted) {
     let written;
     try {
-      written = await savedStateAsSessionFile(state.id, { store, app, catalog, domains });
+      written = await savedStateAsSessionFile(state.id, { store, app, catalog, domains, signal });
     } catch (error) {
+      // Ended, whatever its reads met by then: that is no failure of the saved state.
+      throwIfAborted(signal);
       const name = state.name ?? `the autosave of ${state.dataset.name ?? 'a dataset'}`;
       throw Object.assign(new Error(`${joinFailure(`the saved state "${name}" could not be read`, sayFailure(error))}`, { cause: error }), { code: 'library-saved-state-unread' });
     }
@@ -215,6 +222,7 @@ export async function exportLibrary({
   };
   // What is written is what the importer accepts.
   assertLibraryManifest(manifest);
+  throwIfAborted(signal);
   return {
     blob: writeBundle({ manifest, chunks, signature: LIBRARY_SIGNATURE }),
     datasets: asDatasets(chosen).length,

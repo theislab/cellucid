@@ -13,6 +13,7 @@
 import { isModalityFeature } from '../../utils/field-identity.js';
 import { createIntentPrefetcher } from '../../utils/intent-prefetch.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { notices } from '../../../utils/notices.js';
 import { isCancellation, cancelled, cancellationKind } from '../../../utils/abort.js';
 import {
@@ -21,7 +22,7 @@ import {
 import { FieldSource } from '../../utils/field-constants.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { createWindowedListbox } from '../components/windowed-listbox.js';
-import { createCommonNamesLookup } from '../components/common-names-lookup.js';
+import { READING_NAMES_LINE, UNREAD_NAMES_LINE, createCommonNamesLookup } from '../components/common-names-lookup.js';
 import { NO_GENES } from '../find/find-ranking.js';
 import { createGeneNamesLookup, geneNamesPlace } from '../components/gene-names-offer.js';
 import { handFocus, isFocusGiven } from '../core/kept-focus.js';
@@ -94,6 +95,7 @@ const RETURN_KEYS = new Set([
   'clearLocalSelectionUI',
   'destroy',
   'featuresFound',
+  'forgetEntered',
   'initGeneExpressionDropdown',
   'isChoosing',
   'selectGene',
@@ -396,6 +398,16 @@ export function initGeneExpressionSelector(options) {
   // names what is shown in it only then (`nameInBox`), and takes none of
   // their words away.
   let typing = false;
+  /**
+   * The name Enter was pressed on, from then until a gene is chosen, another
+   * name is typed or it is given up (Escape): what is said of the search
+   * answers it, made from what is known as it is said, so no list drawn again
+   * for the same name says less. While names it could be are still read it
+   * `waits` for them, in the box or after it is left, for the view it was
+   * pressed in; the answer is then a choice or why there is none.
+   * @type {{typed: string, viewId: string, waits: boolean}|null}
+   */
+  let entered = null;
   let forceDisabled = false;
 
   /** Name `text` in the box, unless the person is typing in it. */
@@ -412,6 +424,9 @@ export function initGeneExpressionSelector(options) {
   geneSearchStatus.setAttribute('role', 'status');
   geneSearchStatus.setAttribute('aria-live', 'polite');
   geneContainer.appendChild(geneSearchStatus);
+
+  /** Say `text` of the search; the same again is not announced again. */
+  const saySearch = text => writeText(geneSearchStatus, text);
 
   /* Which of the genes the file gives one name is chosen, under the box; its
      title says how the others are shown and where the values are. The status
@@ -442,25 +457,13 @@ export function initGeneExpressionSelector(options) {
   let naming = false;
   const geneNamesLookup = createGeneNamesLookup({
     find: (names, options) => state.findGeneNamesChoice(names, options),
-    onFound: () => {
-      if (!geneDropdown.hidden) renderGeneDropdownResults(geneSearch.value);
-    },
+    onFound: () => listAgain(),
     signal: lifecycle.signal,
   });
   // The names people use for a gene (`PD-1`), read once one is typed.
   const commonNames = createCommonNamesLookup({
     genes: () => ({ names: geneKeys, identities: geneIdentities(state.varData) }),
-    onRead: () => {
-      if (geneDropdown.hidden) {
-        onMoreElsewhere?.();
-        return;
-      }
-      // What the person has moved to stays the active one, wherever the names put it.
-      const active = geneResults[geneList.getActiveIndex()];
-      const moved = active === undefined ? null : nameOfResult(active);
-      renderGeneDropdownResults(geneSearch.value);
-      if (moved !== null) geneList.setActive(geneResults.findIndex(result => nameOfResult(result) === moved));
-    },
+    onRead: () => listAgain(),
     signal: lifecycle.signal,
   });
 
@@ -483,8 +486,10 @@ export function initGeneExpressionSelector(options) {
     buildOption: index => buildGeneOption(geneResults[index]),
     // Left (a press elsewhere, Tab), the box names what is shown -- the gene,
     // the choice under way, or nothing -- never text that chose no gene; a
-    // choice is made only by Enter or a click in the list.
+    // choice is made only by Enter or a click in the list, and one that waits
+    // for names still read is made all the same.
     onLeave: () => {
+      if (entered?.waits === false) entered = null;
       typing = false;
       hideGeneDropdown();
       syncFromState();
@@ -588,7 +593,7 @@ export function initGeneExpressionSelector(options) {
     mark.set(field === null ? null : renamedMark(field));
     const shared = field === null ? null : namesakesOfGene(state, field);
     const line = shared === null ? '' : `${placeAmong(shared, field)} genes named ${shared.requested}`;
-    if (line !== '' && line !== namesakeLine.textContent) geneSearchStatus.textContent = line;
+    if (line !== '' && line !== namesakeLine.textContent) saySearch(line);
     namesakesSaid = shared;
     namesakeLine.hidden = shared === null;
     namesakeLine.textContent = line;
@@ -619,6 +624,7 @@ export function initGeneExpressionSelector(options) {
     publishedGeneCount = countPublishedGenes(inventory);
     searchedGenes = geneFieldList.filter(({ field }) => !isModalityFeature(field));
     geneSearchKeys = searchedGenes.map(({ field }) => searchKeyOf(field));
+    const listedBefore = geneKeys;
     geneKeys = searchedGenes.map(({ field }) => field.key);
     commonNames.forget();
     hasGeneExpressionFields = geneFieldList.length > 0;
@@ -644,6 +650,12 @@ export function initGeneExpressionSelector(options) {
       selectedGeneOriginalIdx = -1;
     }
     updateGeneActionButtons();
+    // Another dataset: a name entered was looked for among the genes of the one before.
+    if (pending) entered = null;
+    else if (entered?.waits === true) void answerEnter(entered.typed, entered.viewId);
+    else if (!geneDropdown.hidden && (geneKeys.length !== listedBefore.length || geneKeys.some((key, at) => key !== listedBefore[at]))) {
+      renderGeneDropdownResults(geneSearch.value);
+    }
   }
 
   /** What the box offers to search: the genes, and the proteins of a dataset that measured them too. */
@@ -734,18 +746,70 @@ export function initGeneExpressionSelector(options) {
       if (destroyed || isCancellation(error)) return;
       othersUnread = requireError(error, 'Other modalities\' names');
     }
-    if (destroyed) return;
-    if (geneDropdown.hidden) onMoreElsewhere?.();
-    else if (geneList.getActiveIndex() < 0) renderGeneDropdownResults(geneSearch.value);
+    if (!destroyed) listAgain();
+  }
+
+  /** Whether the other modalities' names are being read. */
+  function othersAwaited() {
+    return state.otherFeaturesRead() === null && othersUnread === null;
+  }
+
+  /**
+   * Every name read that could be the one typed, where one is still being
+   * read: the features of the other modalities, then the common names of
+   * genes. Null where Enter waits for nothing: a gene is listed by it, or all
+   * are read.
+   *
+   * @param {string} typed - Not blank
+   * @returns {Promise<void>|null}
+   */
+  function namesRead(typed) {
+    const unlisted = () => !isListed(searchList(), typed);
+    const common = () => unlisted() && commonNames.ask().awaited;
+    if (!(unlisted() && othersAwaited()) && !common()) return null;
+    return (async () => {
+      if (othersAwaited()) await readOtherFeatures();
+      if (!destroyed && common()) await commonNames.whenRead();
+    })();
   }
 
   /** What `typed` finds in `list` (`rankGenesNamed`), and what is known of the common names it was looked for among. */
   function genesNamed(list, typed) {
-    // A gene or a protein named so needs no other name looked up.
-    const itself = typed === '' || isListed(list, typed);
-    if (itself) commonNames.leave();
-    const known = itself ? { names: null, said: null } : commonNames.ask();
+    const known = commonNamesFor(list, typed);
     return { known, ...rankGenesNamed({ ...list, commonNames: known.names }, typed) };
+  }
+
+  /** What is known of the common names for `typed`: a gene or a protein named so needs no other name looked up. */
+  function commonNamesFor(list, typed) {
+    if (typed !== '' && !isListed(list, typed)) return commonNames.ask();
+    commonNames.leave();
+    return { names: null, said: null, awaited: false, unread: false };
+  }
+
+  /** What Enter finds for `typed` among what is read by now, and what is known of the common names it was looked for among. */
+  function typedOutcome(typed) {
+    const list = { ...searchList(), ...geneListForLookup() };
+    const known = commonNamesFor(list, typed);
+    return { list, known, outcome: resolveTypedGene(typed, { ...list, commonNames: known.names }) };
+  }
+
+  /**
+   * The open list, here or in the find field, again with what was read since:
+   * once no press in it is under way, and with what the person has moved to
+   * still the active one, wherever it is listed now.
+   */
+  function listAgain() {
+    if (geneDropdown.hidden) {
+      onMoreElsewhere?.();
+      return;
+    }
+    geneList.whenNotPressed(() => {
+      if (geneDropdown.hidden) return;
+      const active = geneResults[geneList.getActiveIndex()];
+      const moved = active === undefined ? null : nameOfResult(active);
+      renderGeneDropdownResults(geneSearch.value);
+      if (moved !== null) geneList.setActive(geneResults.findIndex(result => nameOfResult(result) === moved));
+    });
   }
 
   function renderGeneDropdownResults(query) {
@@ -763,14 +827,22 @@ export function initGeneExpressionSelector(options) {
       ? [...searchedGenes, ...others.map(feature => ({ feature }))]
       : matches.map(({ position, called }) => ({ ...resultAt(position, others), called }));
     geneResults = filtered;
-    const line = known.said ?? describeCommonName(`“${typed}”`, meant);
+    const enter = entered?.typed === query ? entered : null;
+    const line = known.said ?? (enter?.waits ? READING_NAMES_LINE : describeCommonName(`“${typed}”`, meant));
+    /** What is said of the name Enter was pressed on, with what else is known of it; `found`: what is said of the search where that chose a gene, or none was pressed. */
+    const answer = (found, ...more) => {
+      if (enter === null) return found;
+      if (enter.waits) return /** @type {string} */ (line);
+      const { list: { failure }, outcome } = typedOutcome(typed);
+      return outcome.kind === 'match' ? found : [describeUnavailableGene(typed, outcome, failure), known.said, ...more].filter(Boolean).join(' ');
+    };
 
     if (filtered.length === 0) {
       const noResults = ownerDocument.createElement('div');
       if (normalizedQuery.length === 0) {
         noResults.className = 'dropdown-no-results';
         noResults.textContent = 'Type to search genes…';
-        geneSearchStatus.textContent = '';
+        saySearch('');
       } else {
         noResults.className = 'dropdown-no-results text-left';
         const headline = ownerDocument.createElement('div');
@@ -786,12 +858,12 @@ export function initGeneExpressionSelector(options) {
         const named = geneNamesLookup.ask([typed]);
         const note = ownerDocument.createElement('div');
         note.className = 'mt-1';
-        note.textContent = named === null
-          ? [
-          formatGenePanelNote(publishedGeneCount, state.varData?.geneNames?.source ?? null, others),
-          othersUnread === null ? '' : `The names of the other modalities could not be read: ${othersUnread.message}`,
-        ].filter(Boolean).join(' ')
-          : `Found in ${geneNamesPlace(named)}.`;
+        const unread = othersUnread === null ? null : `The names of the other modalities could not be read: ${othersUnread.message}`;
+        const place = named === null ? unread : `Found in ${geneNamesPlace(named)}.`;
+        note.textContent = [
+          named === null ? formatGenePanelNote(publishedGeneCount, state.varData?.geneNames?.source ?? null, others) : null,
+          place,
+        ].filter(Boolean).join(' ');
         if (line !== null) note.textContent = `${line} ${note.textContent}`;
         const choose = ownerDocument.createElement('button');
         choose.type = 'button';
@@ -819,13 +891,11 @@ export function initGeneExpressionSelector(options) {
         noResults.append(headline, note, actions);
         /* Announced without the query, so extending a query that still finds
            nothing does not repeat the whole explanation on every keystroke. */
-        geneSearchStatus.textContent = (
-          `No gene matches your search. ${note.textContent}`
-        );
+        saySearch(answer(`No gene matches your search. ${note.textContent}`, place));
       }
       geneList.showMessage(noResults);
     } else {
-      geneSearchStatus.textContent = line ?? '';
+      saySearch(answer(line ?? ''));
       geneList.reset(filtered.length, { note: line });
     }
   }
@@ -837,6 +907,8 @@ export function initGeneExpressionSelector(options) {
   async function nameGenesBy(named) {
     if (naming) return;
     const query = geneSearch.value;
+    // Pressed on the answer to a name entered: what it finds then is theirs to choose from.
+    entered = null;
     naming = true;
     const done = await dispatchFromControl('mapping.set', { gene_names: named.value }, {
       failure: `The genes could not be named by ${geneNamesPlace(named)}`,
@@ -844,11 +916,7 @@ export function initGeneExpressionSelector(options) {
     });
     naming = false;
     if (destroyed || done === null) return;
-    if (!geneDropdown.hidden && geneSearch.value === query) {
-      // Pressed with the keyboard, the button that goes hands its focus back to the box.
-      if (geneDropdown.contains(ownerDocument.activeElement)) geneSearch.focus();
-      showGeneDropdown();
-    }
+    if (!geneDropdown.hidden && geneSearch.value === query) showGeneDropdown();
   }
 
   function showGeneDropdown() {
@@ -922,6 +990,9 @@ export function initGeneExpressionSelector(options) {
     } else if (queuedKey !== null && isQueuedFor(state.getActiveViewId())) {
       selectedGeneOriginalIdx = -1;
       nameInBox(queuedKey);
+    } else if (!typing && entered?.waits === true && entered.viewId === state.getActiveViewId()) {
+      selectedGeneOriginalIdx = -1;
+      nameInBox(entered.typed);
     } else if (source === FieldSource.VAR) {
       const inventory = readVarInventory();
       if (varIdx >= inventory.length) {
@@ -970,7 +1041,7 @@ export function initGeneExpressionSelector(options) {
    * @param {string} message
    */
   function sayUnshown(message) {
-    geneSearchStatus.textContent = message;
+    saySearch(message);
     notices.info(message, { category: 'data' });
   }
 
@@ -1026,8 +1097,11 @@ export function initGeneExpressionSelector(options) {
       if (genePrefetch.current() !== index) cancelGenePrefetch();
       // The choice shows at once, while the cells it is read on settle.
       if (inFocus()) {
-        hideGeneDropdown();
-        geneSearchStatus.textContent = '';
+        // The next name being typed keeps its list and what is said of it.
+        if (!typing) {
+          hideGeneDropdown();
+          saySearch('');
+        }
         selectedGeneOriginalIdx = index;
         categoricalSelect.value = noneFieldValue;
         continuousSelect.value = noneFieldValue;
@@ -1179,8 +1253,9 @@ export function initGeneExpressionSelector(options) {
     // turn (a change of the open cells under way first: `cells.open`); the
     // field menus are held until it ends, as while its gene is read.
     hideGeneDropdown();
-    geneSearchStatus.textContent = '';
+    saySearch('');
     typing = false;
+    entered = null;
     geneSearch.value = geneKey;
     queuedChoices++;
     queuedKey = geneKey;
@@ -1248,7 +1323,9 @@ export function initGeneExpressionSelector(options) {
    * it was found by, or null; `option`: the row this list draws; `choose`:
    * color by it, as a press of that row does; `sure`: whether Enter takes the
    * first; `said`: this list's line about the names; `leave`: what is typed
-   * needs no gene's common name; `closed`: the list that shows them closed.
+   * needs no gene's common name; `closed`: the list that shows them closed;
+   * `awaited`: names it could be are still read, which Enter waits for;
+   * `namesRead`: once they are; `enter`: Enter on it, as pressed here.
    *
    * @param {string} query - Not blank
    * @param {() => void} onMore - Told when more names are read than this answer looked through
@@ -1280,11 +1357,23 @@ export function initGeneExpressionSelector(options) {
       said: known.said ?? describeCommonName(`“${query.trim()}”`, meant),
       leave: commonNames.leave,
       closed: commonNames.closed,
+      awaited: known.awaited || (othersAwaited() && !isListed(list, query)),
+      namesRead: () => namesRead(query.trim()) ?? Promise.resolve(),
+      enter: () => {
+        typing = false;
+        void answerEnter(query);
+      },
     };
+  }
+
+  /** Give up a name entered that waits for names still read: the person chose something else. */
+  function forgetEntered() {
+    entered = null;
   }
 
   async function clearGeneSelection() {
     assertAlive();
+    entered = null;
     selectedGeneOriginalIdx = -1;
     typing = false;
     geneSearch.value = '';
@@ -1366,6 +1455,8 @@ export function initGeneExpressionSelector(options) {
 
   geneSearch.addEventListener('focus', () => {
     geneSearch.select();
+    // Back in the box, a name entered that still waits is answered there.
+    if (entered !== null) typing = true;
     // Given by the page (the × or the trash pressed has nothing left to act on), the focus asks for no gene.
     if (!isFocusGiven(geneSearch)) showGeneDropdown();
   }, { signal: lifecycle.signal });
@@ -1375,13 +1466,15 @@ export function initGeneExpressionSelector(options) {
   }, { signal: lifecycle.signal });
   geneSearch.addEventListener('input', () => {
     typing = true;
+    entered = null;
     showGeneDropdown();
   }, { signal: lifecycle.signal });
   geneSearch.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       // Given up: the box names the gene shown again (or the choice under
       // way), and what was said of the name typed goes with it.
-      geneSearchStatus.textContent = '';
+      entered = null;
+      saySearch('');
       geneSearch.blur();
       return;
     }
@@ -1396,36 +1489,70 @@ export function initGeneExpressionSelector(options) {
     // Enter chooses the active option; with none active, the best match for
     // what is typed (`rankGenesNamed`: the gene itself, then the gene it is a
     // common name of, then names starting with it), read from the box itself,
-    // so a paste or a value set without a keystroke chooses what it says. A name that chooses nothing is said.
+    // so a paste or a value set without a keystroke chooses what it says.
     const active = geneList.getActiveIndex();
     if (active >= 0 && geneResults[active] !== undefined) {
       const name = nameOfResult(geneResults[active]);
       reportGeneSelectionFailure(chooseGene(name), name);
       return;
     }
-    if (state.otherFeaturesRead() !== null) {
-      chooseTyped(geneSearch.value);
-      return;
-    }
-    // A name typed or pasted before the other modalities' names are read is looked up once they are.
-    const typed = geneSearch.value;
-    void readOtherFeatures().then(() => {
-      if (!destroyed && geneSearch.value === typed) chooseTyped(typed);
-    });
+    typing = true;
+    void answerEnter(geneSearch.value);
   }, { signal: lifecycle.signal });
 
-  /** Choose the best match of a name typed, or say why it chooses none. */
-  function chooseTyped(query) {
-    const list = { ...searchList(), ...geneListForLookup() };
-    const outcome = resolveTypedGene(query, { ...list, commonNames: isListed(list, query) ? null : commonNames.ask().names });
-    if (outcome.kind === 'empty') return;
-    if (outcome.kind !== 'match') {
-      if (geneDropdown.hidden) showGeneDropdown();
-      geneSearchStatus.textContent = describeUnavailableGene(query, outcome, list.failure);
+  /**
+   * Answer Enter on `typed`: choose its best match, or say why it chooses
+   * none. One pressed before every name it could be is read waits for them
+   * and says so: until then `CD20` would be CD207, whose name starts so, and
+   * `PD-1` no gene. A press is answered by what the name is, not by how soon
+   * it came. Where the common names cannot be read, a gene chosen by another
+   * name than its own is said to be.
+   *
+   * @param {string} typed
+   * @param {string} [viewId] - The view it was pressed in
+   */
+  async function answerEnter(typed, viewId = state.getActiveViewId()) {
+    const name = typed.trim();
+    if (name === '') return;
+    const enter = { typed, viewId, waits: false };
+    entered = enter;
+    // Each press is answered aloud, with the same words too.
+    saySearch('');
+    const read = namesRead(name);
+    if (read !== null) {
+      enter.waits = true;
+      showAnswer();
+      await read;
+      if (destroyed || entered !== enter) return;
+      enter.waits = false;
+    }
+    const { list, known, outcome } = typedOutcome(name);
+    const moved = !geneDropdown.hidden && geneList.getActiveIndex() >= 0;
+    const elsewhere = state.getActiveViewId() !== viewId;
+    if (outcome.kind === 'match' && !moved && !elsewhere) {
+      const chosen = nameOfResult(resultAt(outcome.position, list.features));
+      reportGeneSelectionFailure(chooseGene(chosen), chosen);
+      if (known.unread) notices.info(`${name} was taken as ${chosen}. ${UNREAD_NAMES_LINE}`, { category: 'data' });
       return;
     }
-    const name = nameOfResult(resultAt(outcome.position, list.features));
-    reportGeneSelectionFailure(chooseGene(name), name);
+    // In the box, the answer stands beside the list. The person who moved to an option chooses there.
+    if (typing && !elsewhere) {
+      if (moved) entered = null;
+      syncFromState();
+      showAnswer();
+      return;
+    }
+    entered = null;
+    syncFromState();
+    sayUnshown(elsewhere ? `${name} is not shown: another view was selected before the gene names were read.`
+      : [describeUnavailableGene(name, outcome, list.failure), known.unread ? UNREAD_NAMES_LINE : null].filter(Boolean).join(' '));
+  }
+
+  /** Show what is known of the name entered: beside its list while the person is in the box, else by the name alone. */
+  function showAnswer() {
+    if (!typing) syncFromState();
+    else if (geneDropdown.hidden) showGeneDropdown();
+    else listAgain();
   }
 
   function destroy() {
@@ -1443,6 +1570,7 @@ export function initGeneExpressionSelector(options) {
     selectGene,
     colorByGene,
     featuresFound,
+    forgetEntered,
     clearGeneSelection,
     clearLocalSelectionUI,
     isChoosing,

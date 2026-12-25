@@ -8,7 +8,7 @@
  * lets the page read. A sample never does, nor a dataset another tab has
  * open with its work: two tabs would write one history. What does not open
  * by itself is the first of the start's list
- * (`ui/onboarding/start-window.js`), one click away.
+ * (`ui/onboarding/start.js`), one click away.
  *
  * One opened from several places is one dataset: it opens from the one last
  * used, whichever of them the tab showed.

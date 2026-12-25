@@ -2,7 +2,8 @@ import { expect, test } from './helpers/test.mjs';
 import { isFirefoxSafeResolveReorderingWarning } from './helpers/engine-console.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 
 /**
  * What each engine calls a request the page cancelled: Chromium
@@ -160,10 +161,12 @@ test('highlight upload follows exact same-reference geometry generations', async
 
   await installHighlightUploadAudit(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
+  // The opening's own changes are drawn first: the uploads counted are of the changes made here.
+  await waitForPageAtRest(page);
 
   const proof = await page.evaluate(async () => {
     const viewer = window._cellucidViewer;
@@ -430,10 +433,12 @@ test('highlight OOM is report-once, pane-local, and recovers on a semantic gener
 
   await installHighlightUploadAudit(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
+  // The opening's own changes are drawn first: the uploads counted are of the changes made here.
+  await waitForPageAtRest(page);
 
   const proof = await page.evaluate(async () => {
     const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');

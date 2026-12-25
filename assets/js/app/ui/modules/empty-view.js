@@ -27,6 +27,7 @@
 import { MAKE_ONE, NO_EMBEDDING_ON, NO_EMBEDDING_YET, showStored } from '../../compute/no-embedding.js';
 import { requirePositions } from '../../dataset/positions-availability.js';
 import { openMapMaker, showStoredMap } from './no-map-offers.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 /** The plot's accessible name while it shows cells, and while it shows none. */
 const PLOT_NAME = 'Single-cell embedding plot';
@@ -47,7 +48,7 @@ export function initEmptyView({ viewer, state, dom, getAdapter }) {
   for (const [name, element] of Object.entries({ root, text, stored, show, showWords, compute, notes, canvas })) {
     if (!(element instanceof HTMLElement)) throw new TypeError(`The empty view needs its ${name} element.`);
   }
-  compute.textContent = MAKE_ONE;
+  writeText(compute, MAKE_ONE);
   const listening = new AbortController();
   let destroyed = false;
   /** The stored embedding the line offers, or null. @type {{key: string, columns: number[]}|null} */
@@ -57,7 +58,7 @@ export function initEmptyView({ viewer, state, dom, getAdapter }) {
   function writeLine() {
     offered = state.getStoredEmbeddingToShow();
     text.textContent = offered === null ? NO_EMBEDDING_YET : NO_EMBEDDING_ON;
-    showWords.textContent = offered === null ? '' : showStored(offered.key);
+    writeText(showWords, offered === null ? '' : showStored(offered.key));
     show.title = offered === null ? '' : `Show obsm['${offered.key}'], which the file stores`;
     stored.hidden = offered === null;
   }

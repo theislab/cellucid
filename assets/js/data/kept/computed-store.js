@@ -54,9 +54,16 @@
  * even to open it: it is answered the same (`room.js` `writeWithRoom`). A
  * realm without storage that lasts (no origin-private file system, no
  * IndexedDB) keeps every result
- * that way; so is a result made while the storage gives no answer
- * (`utils/storage-wait.js`), and what is made once it has answered is kept in
- * it, and what it kept before is found.
+ * that way.
+ *
+ * **A storage that gives no answer** (`utils/storage-wait.js`) holds up no
+ * run: the result is kept in memory, its record says that it waits (`waits:
+ * true`), and it is written as soon as the storage answers, whatever else is
+ * asked meanwhile (`keep`). Its record is then the one of any kept
+ * result, and `onSettled` is told. Until then it goes with the visit, which its
+ * row says and the page asks about before it is left. What this store holds it
+ * finds meanwhile (`inHand`); of any other, nobody knows whether it is kept, and
+ * `onAnswered` is told once the storage answers, for whoever looked to look again.
  *
  * **Who holds what.** This store holds the lock of each result it wrote,
  * found or opened (`locks.js`: its path) until `release`, `close`, or the
@@ -145,7 +152,7 @@ import { ComputedNotMade } from './not-made.js';
 import { heldLocks, holdLock, holdShared, storageRoot, whileUnheld, writingLock } from './locks.js';
 import { forgetKept, makeRoomByEstimate, removeKept, removeKeptNow, removeUnreferred, storageLeft, writeWithRoom, writtenByOtherCode } from './room.js';
 import { ContractError } from '../../utils/errors.js';
-import { askStorage } from '../../utils/storage-wait.js';
+import { askOnPress, askStorage, storageWaitOf } from '../../utils/storage-wait.js';
 
 /**
  * Bytes under which a result's blob is kept with its entries in the
@@ -348,6 +355,10 @@ class ResultBlob {
 /** A reader of `size` bytes held in memory. */
 const bytesReader = bytes => ({ size: bytes.length, read: async (offset, length) => bytes.subarray(offset, offset + length) });
 
+/** Where the bytes of a result are read from, as the line of a read says it. */
+const FROM_STORAGE = 'this browser\'s storage';
+const FROM_MEMORY = 'this tab\'s memory';
+
 /** Entries as the catalog keeps them (a plain record), and back. */
 const entriesRecord = entries => Object.fromEntries(entries);
 const entriesMap = record => new Map(Object.entries(record));
@@ -376,13 +387,15 @@ function originalPositions(values, what) {
  * The computed store of one open dataset.
  *
  * @param {{identity: Object|null, opening: string, about?: {name: string|null, host: string|null}|null, environment?: Object,
- *   betweenPieces?: () => Promise<void>}} dataset -
+ *   betweenPieces?: () => Promise<void>, onSettled?: (record: Object) => void, onAnswered?: () => void}} dataset -
  *   `identity`: the dataset's (null: none, its results are kept in memory); `opening`: the opening's own
  *   name (what a dataset without a version is filed under); `about`: what the file is, for the Stored
  *   dialog (`keptAbout`: its name and host, never a link); `betweenPieces`: awaited after each piece of an
- *   array is stored, so that what this thread is also asked for runs meanwhile (by default, the next task)
+ *   array is stored, so that what this thread is also asked for runs meanwhile (by default, the next task);
+ *   `onSettled`: told the record of a result that waited for the storage, once it no longer does: it is kept, or there is no room;
+ *   `onAnswered`: told once the storage answers after results were looked for while it did not
  */
-export function createComputedStore({ identity, opening, about = null, environment = globalThis, betweenPieces = yieldToMacrotask }) {
+export function createComputedStore({ identity, opening, about = null, environment = globalThis, betweenPieces = yieldToMacrotask, onSettled = () => {}, onAnswered = () => {} }) {
   const locks = environment?.navigator?.locks;
   const catalog = keptCatalog(environment);
   /** What the storage says of where the dataset's results are (`placed`), once it is asked. @type {ReturnType<typeof placeOf>|null} */
@@ -390,8 +403,15 @@ export function createComputedStore({ identity, opening, about = null, environme
   /** The writes under way, by token. */
   const writes = new Map();
   let nextWrite = 1;
-  /** The results kept in memory: `{record, stored, reader}` by their values' name (`valuesName`). */
-  const memory = new Map();
+  /**
+   * The results this store has in hand, by their values' name (`valuesName`): those kept in memory, and those kept in the
+   * storage that it holds and has open, so the storage is asked nothing about them again. Each `{record, stored, reader,
+   * from, held, keeping}`: `from` where `reader` reads (`FROM_MEMORY`, `FROM_STORAGE`); `held`, of one in memory, whether
+   * this store is to hold it once it is in the storage, as `held` below holds those that are; `keeping`: its writing
+   * there, while it is under way (`keep`), else null.
+   * @type {Map<string, {record: any, stored: any, reader: {read: Function}, from: string, held: boolean, keeping: Promise<void>|null}>}
+   */
+  const inHand = new Map();
   /** The lock of each kept result this store holds, by its values' name: what lets it go. */
   const held = new Map();
   /**
@@ -419,7 +439,7 @@ export function createComputedStore({ identity, opening, about = null, environme
 
   const countMemory = () => {
     let bytes = 0;
-    for (const { record } of memory.values()) bytes += record.bytes;
+    for (const { record, from } of inHand.values()) if (from === FROM_MEMORY) bytes += record.bytes;
     setWorkingSet(MEMORY_PART, bytes);
   };
   const countScopes = () => {
@@ -465,8 +485,22 @@ export function createComputedStore({ identity, opening, about = null, environme
     if (where.noRoom && filing === asked) filing = null;
     return where;
   };
-  /** `placed`, or as in memory for as long as the storage gives no answer. */
-  const filed = async () => await askStorage(environment, placed, null) ?? await placeInMemory();
+  /** `placed`, or as in memory (`silent`) for as long as the storage gives no answer. */
+  const filed = async () => await askStorage(environment, placed, null) ?? { ...await placeInMemory(), silent: true };
+  /** Whether results were looked for while the storage gave no answer, and it has given none since. */
+  let missed = false;
+  /** `filed`, to look for what is kept there: looked for in vain because the storage is silent, `onAnswered` is told once it answers. */
+  const filedToLook = async () => {
+    const where = await filed();
+    if (where.silent === true && where.persist && !missed) {
+      missed = true;
+      Promise.all([placed(), storageWaitOf(environment).answers()]).then(([{ folder }]) => {
+        missed = false;
+        if (!closed && folder !== null) onAnswered();
+      }).catch(() => { missed = false; });
+    }
+    return where;
+  };
 
   const requireOpen = () => {
     if (closed) throw Object.assign(new Error('The dataset these results are of is no longer open.'), { code: 'computed-dataset-closed' });
@@ -481,42 +515,46 @@ export function createComputedStore({ identity, opening, about = null, environme
   };
 
   /**
-   * The record of the values of `code` of the result `id`, or null: one
-   * read of the catalog. The store's first question, like its first write,
+   * The record of the values of `code` of the result `id`, null where they
+   * are not kept, undefined where the storage gives no answer: one
+   * read of the catalog, none for one in hand. The store's first question, like its first write,
    * also files it (`filed`: the catalog's database, the storage's root, and
    * its folder with this store's hold on it), once for all that follow.
+   * `filedWhere`: who is asked where the dataset's results are.
    */
-  async function recordOf(id, code) {
+  async function recordOf(id, code, filedWhere = filedToLook) {
     const name = valuesName(id, code);
-    if (memory.has(name)) return memory.get(name).record;
-    const record = await filedRecord(id, code);
-    return record !== null && !writtenByOtherCode(record) ? record : null;
+    if (inHand.has(name)) return inHand.get(name).record;
+    const record = await filedRecord(id, code, filedWhere);
+    return record && writtenByOtherCode(record) ? null : record;
   }
 
   /**
    * The catalog's record of the values of `code` of the result `id` of this
-   * dataset, whatever code laid them out, or null: found by what they are
+   * dataset, whatever code laid them out, or null, or undefined where the storage gives no answer: found by what they are
    * filed under (the dataset, the id and the code), not by where their bytes
    * are (a result filed anew under a folder's later identity keeps its bytes
    * where they were: `refile`).
    */
-  async function filedRecord(id, code) {
-    const where = await filed();
+  async function filedRecord(id, code, filedWhere = filedToLook) {
+    const where = await filedWhere();
+    if (where.silent === true) return undefined;
     if (where.folder === null) return null;
     const record = await catalog.byKey(keptKey({ address: where.address, fileKey: where.fileKey, kind: 'computed', id, code }));
     return record !== null && typeof record.path === 'string' ? record : null;
   }
 
   /** Every record of the result `id` there is here, whatever its code and whatever laid it out. */
-  async function recordsNamed(id) {
-    const where = await filed();
+  async function recordsNamed(id, filedWhere = filedToLook) {
+    const here = [...inHand.values()].map(({ record }) => record).filter(record => record.id === id);
+    const where = await filedWhere();
     const kept = where.folder === null ? [] : await catalog.named({ address: where.address, fileKey: where.fileKey, kind: 'computed', id });
-    return [...memory.values()].map(({ record }) => record).filter(record => record.id === id).concat(/** @type {any[]} */ (kept));
+    return here.concat(/** @type {any[]} */ (kept).filter(({ code }) => !here.some(record => record.code === code)));
   }
 
   /** The records of the result `id` that this code reads, whatever the code of their values: those of today's code first, then the newest. */
-  async function recordsOf(id) {
-    const readable = (await recordsNamed(id)).filter(record => record.memory === true || !writtenByOtherCode(record));
+  async function recordsOf(id, filedWhere = filedToLook) {
+    const readable = (await recordsNamed(id, filedWhere)).filter(record => record.memory === true || !writtenByOtherCode(record));
     const today = record => Number(otherCodeOf(record.code).length === 0);
     return readable.sort((a, b) => today(b) - today(a) || b.createdAt - a.createdAt || (a.code < b.code ? -1 : 1));
   }
@@ -539,7 +577,7 @@ export function createComputedStore({ identity, opening, about = null, environme
   async function settleScope(digest) {
     const entry = scopes.get(digest);
     if (entry === undefined || entry.tells > 0) return;
-    for (const { record } of memory.values()) if (record.recipe?.scope?.cells === digest) return;
+    for (const { record } of inHand.values()) if (record.path === null && record.recipe?.scope?.cells === digest) return;
     try {
       const where = await filed();
       if (where.folder === null) {
@@ -607,6 +645,33 @@ export function createComputedStore({ identity, opening, about = null, environme
   }
 
   /**
+   * A write of the values of `code` of the result `id` begins, in the folder of `where` at `path` (null: in memory),
+   * holding the two locks: its token. `noRoom`, `waits`: why it is in memory, where the browser refused it room or
+   * gave no answer.
+   */
+  function beginWrite(where, id, code, path, release, releaseWriting, { noRoom = false, waits = false } = {}) {
+    const token = nextWrite++;
+    const blob = new ResultBlob({
+      openFile: path === null ? null : async () => {
+        const file = path.slice(path.lastIndexOf('/') + 1);
+        const handle = await where.folder.getFileHandle(file, { create: true });
+        if (typeof handle.createSyncAccessHandle !== 'function') return null;
+        const access = await openSyncAccess(handle);
+        // Bytes a forgotten result left under this name (found damaged while a tab held it) are not this one's.
+        access.truncate(0);
+        return { access, reopen: () => openSyncAccess(handle), remove: () => where.folder.removeEntry(file) };
+      },
+      environment,
+    });
+    const write = { id, code, path, noRoom, waits, blob, release, releaseWriting, elements: [], arrays: new Map(), groups: new Set(), sums: [], held: 0, began: Date.now(), busy: false, broken: false };
+    // Arrays the element writer lays in the blob itself (text past what it holds) go through the same pages.
+    write.writer = new ResultWriter(/** @type {any} */ ({ put: async bytes => (await layArray(write, bytes)).region }));
+    write.writer.group('', {});
+    writes.set(token, write);
+    return { write: token };
+  }
+
+  /**
    * Start writing the values of `code` of the result `id`, or answer the
    * record of the ones kept: those of another code answer nothing here.
    *
@@ -619,32 +684,13 @@ export function createComputedStore({ identity, opening, about = null, environme
     requireResultId(id);
     requireResultCode(code);
     const name = valuesName(id, code);
-    if (memory.has(name)) return { record: memory.get(name).record };
+    if (inHand.has(name)) return { record: inHand.get(name).record };
     const where = await filed();
-    const begin = (path, release, releaseWriting, { noRoom = false } = {}) => {
-      const token = nextWrite++;
-      const blob = new ResultBlob({
-        openFile: path === null ? null : async () => {
-          const file = path.slice(path.lastIndexOf('/') + 1);
-          const handle = await where.folder.getFileHandle(file, { create: true });
-          if (typeof handle.createSyncAccessHandle !== 'function') return null;
-          const access = await openSyncAccess(handle);
-          // Bytes a forgotten result left under this name (found damaged while a tab held it) are not this one's.
-          access.truncate(0);
-          return { access, reopen: () => openSyncAccess(handle), remove: () => where.folder.removeEntry(file) };
-        },
-        environment,
-      });
-      const write = { id, code, path, noRoom, blob, release, releaseWriting, elements: [], arrays: new Map(), groups: new Set(), sums: [], held: 0, began: Date.now(), busy: false, broken: false };
-      // Arrays the element writer lays in the blob itself (text past what it holds) go through the same pages.
-      write.writer = new ResultWriter(/** @type {any} */ ({ put: async bytes => (await layArray(write, bytes)).region }));
-      write.writer.group('', {});
-      writes.set(token, write);
-      return { write: token };
-    };
-    if (where.folder === null) return begin(null, () => {}, () => {}, { noRoom: where.noRoom });
+    const begin = (path, ...how) => beginWrite(where, id, code, path, ...how);
     // Read with parts of the file missing: no later visit has a use for it, whose reading is another.
     if (partsMissingIn(code).length > 0) return begin(null, () => {}, () => {});
+    // A dataset whose results last no longer than it is open loses nothing in memory: only one of a later visit waits.
+    if (where.folder === null) return begin(null, () => {}, () => {}, { noRoom: where.noRoom, waits: where.silent === true && where.persist });
     // The catalog is asked and told in the room there is: a full browser may refuse even to open it.
     const claimed = await writeWithRoom(() => claimKept(where, id, code, begin), INLINE_RESULT_BYTES, environment);
     // No room even to say what is written: nothing is written.
@@ -656,7 +702,7 @@ export function createComputedStore({ identity, opening, about = null, environme
     const name = valuesName(id, code);
     // Kept already in the folder of an identity the dataset was filed under before (`refile`): read where it is.
     const path = resultPath(where.directory, id, code);
-    const found = await filedRecord(id, code);
+    const found = await filedRecord(id, code) ?? null;
     if (found !== null && found.path !== path) {
       if (!writtenByOtherCode(found)) {
         await hold(name, found.path);
@@ -702,6 +748,110 @@ export function createComputedStore({ identity, opening, about = null, environme
       releaseWriting();
       release();
       throw error;
+    }
+  }
+
+  /** What a record says of where its result is: at `path` of the storage, filed as `where` says, or in memory (`path` null). */
+  const filedAt = (where, path) => ({
+    path,
+    key: where.fileKey,
+    fileKey: where.fileKey,
+    address: where.address,
+    persist: path !== null && where.persist,
+    ...(path !== null && !where.persist ? { tab: opening } : {}),
+    item: `computed:${where.fileKey}`,
+    file: where.file,
+  });
+
+  /** The bytes of `record`'s result are whole: it is written, with its entries and its scope. False where the browser has no room for it. */
+  async function complete(where, record, stored) {
+    const scope = scopes.get(record.recipe?.scope?.cells)?.scope ?? null;
+    const { written } = await writeWithRoom(
+      // Kept for this store's life only when its dataset names no version: the intent names the folder this store holds.
+      () => catalog.complete(record, { entries: stored, scope, ...(where.persist ? {} : { lock: directoryPath(where.directory) }) }),
+      record.bytes - stored.size + (stored.inline?.length ?? 0), environment);
+    // The catalog holds the scope from now on, beside this record: found there by whoever asks.
+    if (written && scope !== null && scopes.delete(scope.digest)) countScopes();
+    return written;
+  }
+
+  /**
+   * Write to the storage, once it answers, what was kept in memory because it
+   * did not (`entry` of `inHand`), byte for byte as it was laid out. Nobody
+   * waits for the storage here, so it takes as long as it takes. A result
+   * there is no room for stays in memory, and its record says so; one whose
+   * writing failed for another reason waits on, and is written with the next
+   * result. Never throws.
+   */
+  async function keep(entry) {
+    const { id, code } = entry.record;
+    const name = valuesName(id, code);
+    const here = () => !closed && inHand.get(name) === entry;
+    const { memory: _memory, waits: _waits, ...said } = entry.record;
+    const settled = record => {
+      entry.record = record;
+      onSettled(record);
+    };
+    /** The write under way. @type {number|null} */
+    let token = null;
+    try {
+      const where = await placed();
+      if (!here()) return;
+      if (where.folder === null) {
+        settled({ ...said, memory: true, ...(where.noRoom ? { noRoom: true } : {}) });
+        return;
+      }
+      const claimed = await writeWithRoom(() => claimKept(where, id, code, (...how) => beginWrite(where, id, code, ...how)), INLINE_RESULT_BYTES, environment);
+      const { record: theirs = null, write: begun = null } = claimed.written ? claimed.value : {};
+      token = begun;
+      const write = token === null ? null : writes.get(token);
+      if (!here()) {
+        if (write === null) await letGo(name);
+        return;
+      }
+      // Another tab kept the same values meanwhile: a next opening reads those, and what is open here is what it was.
+      let kept = theirs === null ? null : { ...theirs, elements: said.elements };
+      let noRoom = !claimed.written;
+      if (write !== null && write.path !== null) {
+        const { size } = entry.stored;
+        for (let at = 0; at < size; at += HANDOFF_PIECE_BYTES) {
+          await write.blob.append(await entry.reader.read(at, Math.min(HANDOFF_PIECE_BYTES, size - at)));
+          await betweenPieces();
+          if (!here()) return;
+        }
+        const { mode } = await write.blob.finish();
+        if (!here()) return;
+        const record = { ...said, ...filedAt(where, write.path), used: Date.now() };
+        noRoom = write.blob.noRoom || (mode !== 'memory' && !(await complete(where, record, entry.stored)));
+        if (mode !== 'memory' && !noRoom) {
+          kept = record;
+          if (held.has(name)) write.release();
+          else held.set(name, write.release);
+          end(token, write);
+          // What reads it now reads its file: its bytes in memory go.
+          if (mode === 'file') Object.assign(entry, { reader: blobReader(await resultFile(write.path)), from: FROM_STORAGE });
+        }
+      }
+      if (kept !== null) {
+        settled(kept);
+        countMemory();
+        if (!entry.held) await letGo(name);
+        // Kept by another tab, its scope's cells are here still, held for the result in memory.
+        const scope = kept.recipe?.scope?.cells ?? null;
+        if (scope !== null) await settleScope(scope);
+      } else if (noRoom) settled({ ...said, memory: true, noRoom: true });
+    } catch {
+      // Kept in memory still, and waiting.
+    } finally {
+      if (token !== null) await abort(token).catch(() => {});
+    }
+  }
+
+  /** Every result that waits for the storage and is not being written there: `keep`. */
+  function keepWaiting() {
+    for (const entry of inHand.values()) {
+      if (entry.record.waits !== true || entry.keeping !== null) continue;
+      entry.keeping = keep(entry).finally(() => { entry.keeping = null; });
     }
   }
 
@@ -1031,6 +1181,8 @@ export function createComputedStore({ identity, opening, about = null, environme
     if (typeof method !== 'string' || method === '') throw new ContractError('computed-method-unnamed', 'A computed result names its method.');
     if (write.elements.length === 0) throw Object.assign(new Error('A computed result holds at least one element.'), { code: 'computed-no-element' });
     const where = await filed();
+    /** What this result is from now on: in memory, the entry whose record changes once it is kept after all. @type {{record: any, keeping?: Promise<void>|null}} */
+    let finished;
     try {
       const { mode, size, inline, blob } = await write.blob.finish();
       const { entries } = write.writer.finish();
@@ -1047,12 +1199,7 @@ export function createComputedStore({ identity, opening, about = null, environme
       const recordOf = kept => ({
         kind: 'computed',
         id: write.id,
-        path: kept ? write.path : null,
-        key: where.fileKey,
-        fileKey: where.fileKey,
-        address: where.address,
-        persist: kept && where.persist,
-        ...(kept && !where.persist ? { tab: opening } : {}),
+        ...filedAt(where, kept ? write.path : null),
         codeFingerprint: RESULT_FORMAT,
         format: RESULT_FORMAT,
         code: write.code,
@@ -1065,8 +1212,6 @@ export function createComputedStore({ identity, opening, about = null, environme
         cost: { ms: method === 'pushed' ? 0 : Number.isFinite(remakeMs) ? remakeMs : ms },
         rank: method === 'pushed' || write.elements.every(element => element.role === 'intermediate') ? 0 : 1,
         byReference: true,
-        item: `computed:${where.fileKey}`,
-        file: where.file,
         about: about ?? keptAbout(),
         method,
         recipe,
@@ -1074,18 +1219,13 @@ export function createComputedStore({ identity, opening, about = null, environme
         summary,
         made: { ...took, ms, at: now },
         ...(mode === 'inline' ? { inline: true } : {}),
-        ...(kept ? {} : { memory: true, ...(noRoom ? { noRoom: true } : {}) }),
+        ...(kept ? {} : { memory: true, ...(noRoom ? { noRoom: true } : {}), ...(write.waits ? { waits: true } : {}) }),
       });
       const stored = { entries: entriesRecord(entries), sums, size, inline };
-      const scope = scopes.get(recipe?.scope?.cells)?.scope ?? null;
       let record = recordOf(true);
-      // Kept for this store's life only when its dataset names no version: the intent names the folder this store holds.
-      const kept = write.path !== null && mode !== 'memory' && (await writeWithRoom(
-        () => catalog.complete(/** @type {import('./catalog.js').KeptRecord} */ (record), { entries: stored, scope, ...(where.persist ? {} : { lock: directoryPath(where.directory) }) }),
-        heldBytes + (inline?.length ?? 0), environment)).written;
+      const kept = write.path !== null && mode !== 'memory' && await complete(where, record, stored);
       if (kept) {
-        // The catalog holds the scope from now on, beside this record: found there by whoever asks.
-        if (scope !== null && scopes.delete(scope.digest)) countScopes();
+        finished = { record };
         const name = valuesName(write.id, write.code);
         if (held.has(name)) write.release();
         else held.set(name, write.release);
@@ -1098,15 +1238,20 @@ export function createComputedStore({ identity, opening, about = null, environme
           await catalog.settled([write.path]).catch(() => {});
           write.release();
         }
-        memory.set(valuesName(write.id, write.code), { record, stored, reader: inline !== null ? bytesReader(inline) : blobReader(/** @type {Blob} */ (whole)) });
+        const entry = { record, stored, reader: inline !== null ? bytesReader(inline) : blobReader(/** @type {Blob} */ (whole)), from: FROM_MEMORY, held: true, keeping: null };
+        inHand.set(valuesName(write.id, write.code), entry);
+        finished = entry;
         countMemory();
       }
       end(token, write);
-      return record;
     } catch (error) {
       await abort(token);
       throw error;
     }
+    keepWaiting();
+    // The storage answers again: the run ends as any other does, its result kept.
+    if (where.silent !== true) await finished.keeping;
+    return finished.record;
   }
 
   /** Stop writing a result: what was written of it is removed. Never throws. */
@@ -1154,9 +1299,13 @@ export function createComputedStore({ identity, opening, about = null, environme
   /** `open`, of the values of `code` alone. */
   async function openValues(id, code, { signal = null, onDamage = null }) {
     const name = valuesName(id, code);
-    const inMemory = memory.get(name);
-    if (inMemory !== undefined) return { record: inMemory.record, root: await rootOf(id, code, inMemory.stored, inMemory.reader, null, signal, onDamage) };
-    const record = await recordOf(id, code);
+    const here = inHand.get(name);
+    if (here !== undefined) {
+      here.held = true;
+      if (here.record.path !== null) void catalog.touch([here.record.path]).catch(() => {});
+      return { record: here.record, root: await rootOf(id, code, here, signal, onDamage) };
+    }
+    const record = await recordOf(id, code) ?? null;
     if (record === null) return null;
     const wasHeld = held.has(name);
     await hold(name, record.path);
@@ -1171,8 +1320,11 @@ export function createComputedStore({ identity, opening, about = null, environme
         if (file.size < stored.size) throw Object.assign(new Error('The result\'s bytes are shorter than its record says.'), { code: 'computed-bytes-short' });
         reader = blobReader(file);
       }
-      const root = await rootOf(id, code, stored, reader, record.path, signal, onDamage);
+      const source = { record, stored, reader, from: FROM_STORAGE, held: true, keeping: null };
+      const root = await rootOf(id, code, source, signal, onDamage);
       await catalog.touch([record.path]).catch(() => {});
+      // In hand for as long as it is held here (`letGo`).
+      if (held.has(name) && !closed) inHand.set(name, source);
       return { record, root };
     } catch (error) {
       if (signal?.aborted) {
@@ -1186,28 +1338,35 @@ export function createComputedStore({ identity, opening, about = null, environme
     }
   }
 
-  /** A result's store root over what reads its blob, each read checked against its page's checksum. */
-  function rootOf(id, code, stored, reader, path, signal, onDamage) {
+  /**
+   * A result's store root over what reads its blob, each read checked against its page's checksum. `source`:
+   * `{record, stored, reader, from}`, as it is at each read (one in memory is read from its file once it is kept: `keep`).
+   */
+  function rootOf(id, code, source, signal, onDamage) {
+    const { stored } = source;
     let told = false;
     // Bytes that are not what was written forget the result: its record goes, so it is found as not made and made again.
     const damaged = () => {
-      if (path !== null) void forgetKept(environment, path);
+      const name = valuesName(id, code);
+      if (inHand.get(name) === source) inHand.delete(name);
+      if (source.record.path !== null) void forgetKept(environment, source.record.path);
       else {
-        const name = valuesName(id, code);
-        const scope = memory.get(name)?.record.recipe?.scope?.cells ?? null;
-        memory.delete(name);
+        const scope = source.record.recipe?.scope?.cells ?? null;
         countMemory();
         if (scope !== null) void settleScope(scope);
       }
       if (!told) onDamage?.(code);
       told = true;
     };
-    const read = checkedRead((offset, length) => reader.read(offset, length), { size: stored.size, sums: stored.sums, label: LABEL, onDamage: damaged });
+    const read = checkedRead((offset, length) => source.reader.read(offset, length), { size: stored.size, sums: stored.sums, label: LABEL, onDamage: damaged });
     const checked = {
       size: stored.size,
       // A page that does not match its checksum, and bytes the browser can no longer read (the file
       // changed or went under the read), refuse as a result that is not here does: one answer for all.
-      read: (offset, length, options) => read(offset, length, options).catch(error => {
+      read: (offset, length, options) => read(offset, length, options).then(bytes => {
+        options?.activity?.readFrom?.(source.from);
+        return bytes;
+      }).catch(error => {
         if (options?.signal?.aborted || isCancellation(error)) throw error;
         if (!(error instanceof KeptCopyDamage)) damaged();
         throw Object.assign(new ComputedNotMade({ id }), { cause: error });
@@ -1229,6 +1388,12 @@ export function createComputedStore({ identity, opening, about = null, environme
   function letGo(name) {
     const hold = held.get(name);
     held.delete(name);
+    const entry = inHand.get(name);
+    if (entry !== undefined) {
+      entry.held = false;
+      // Kept in the storage, another tab may remove it from now on: it is asked for again.
+      if (entry.record.path !== null) inHand.delete(name);
+    }
     return Promise.resolve(hold?.());
   }
 
@@ -1247,7 +1412,7 @@ export function createComputedStore({ identity, opening, about = null, environme
    * @returns {Promise<{parts: Record<string, ArrayBufferView>, literals: Object}>}
    */
   async function read(id, element, { code = null, signal = null, columns = null, rows = null } = {}) {
-    const holding = new Set(held.keys());
+    const holding = new Set([...held.keys(), ...[...inHand].filter(([, entry]) => entry.held).map(([name]) => name)]);
     const opened = await open(id, { code, signal });
     if (opened === null) throw new ComputedNotMade({ id, slot: element.slot, key: element.key });
     try {
@@ -1553,9 +1718,19 @@ export function createComputedStore({ identity, opening, about = null, environme
     dropSpill,
     /**
      * The record of the values of `code` of a kept result, or null: one read of the catalog, and no hold of them
-     * (`recordOf`); without a code, the first of those kept of it (`recordsOf`).
+     * (`recordOf`); without a code, the first of those kept of it (`recordsOf`). Undefined where the storage gives no
+     * answer: nobody knows then whether it is kept. `pressed`: for what a person pressed and what ends without it
+     * (`utils/storage-wait.js` `askOnPress`).
      */
-    record: async (id, code = null) => (code === null ? (await recordsOf(id))[0] ?? null : recordOf(id, code)),
+    async record(id, code = null, { pressed = false } = {}) {
+      const look = async filedWhere => {
+        if (code !== null) return recordOf(id, code, filedWhere);
+        const where = await filedWhere();
+        return (await recordsOf(id, async () => where))[0] ?? (where.silent === true ? undefined : null);
+      };
+      const found = await look(filedToLook);
+      return found === undefined && pressed ? askOnPress(() => look(placed), undefined) : found;
+    },
     /** The records of a kept result, one a code (`recordsOf`). */
     records: recordsOf,
     /** Whether the result `id` is kept here as other code laid it out: never read, made again. */
@@ -1661,7 +1836,7 @@ export function createComputedStore({ identity, opening, about = null, environme
       for (const token of [...writes.keys()]) await abort(token).catch(() => {});
       for (const id of [...spills.keys()]) await dropSpill(id);
       await Promise.all([...held.keys()].map(letGo));
-      memory.clear();
+      inHand.clear();
       countMemory();
       scopes.clear();
       namedBy.clear();

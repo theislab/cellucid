@@ -106,6 +106,12 @@ function placeAgentDock(dock, layout) {
   dock.style.setProperty('--agent-dock-width', `${area.cssWidth}px`);
 }
 
+/** What the sidebar covers of the window's left; a phone's sheet covers all of it, and is closed to reach the plot. */
+function coveredBy(sidebar, win) {
+  if (sidebar === null || sidebar.classList.contains('hidden')) return 0;
+  return sidebar.offsetWidth >= win.innerWidth ? 0 : Math.max(0, sidebar.offsetLeft + sidebar.offsetWidth);
+}
+
 function readWidth(storage) {
   try {
     const value = Number(storage?.getItem(PANEL_WIDTH_STORAGE_KEY));
@@ -122,6 +128,21 @@ function writeWidth(storage, width) {
   } catch {
     // A browser that keeps no site data: the width lasts for this page.
   }
+}
+
+/**
+ * Publish the side panel's width before the chat is there, where the chat was
+ * left open and will stand as one: what the start shows beside it does not
+ * move once it is.
+ *
+ * @param {{sidebar: HTMLElement, storage?: Storage|null}} options
+ */
+export function holdSidePanel({ sidebar, storage = webStorage('localStorage') }) {
+  const doc = sidebar.ownerDocument;
+  const windowWidth = doc.defaultView.innerWidth;
+  const covered = coveredBy(sidebar, doc.defaultView);
+  const panelWidth = clampPanelWidth(readWidth(storage), windowWidth, covered);
+  if (sideLayoutFits({ windowWidth, panelWidth, sidebarWidth: covered })) publishLength(doc, '--agent-panel-inline-size', `${panelWidth}px`);
 }
 
 /**
@@ -146,11 +167,7 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
   let side = false;
 
   // Measured where the sidebar rests, not where it is on its way in: the layout is chosen as it begins to slide.
-  const sidebarWidth = () => {
-    if (sidebar === null || sidebar.classList.contains('hidden')) return 0;
-    // The phone sheet covers the whole window: it is closed to reach the plot.
-    return sidebar.offsetWidth >= win.innerWidth ? 0 : Math.max(0, sidebar.offsetLeft + sidebar.offsetWidth);
-  };
+  const sidebarWidth = () => coveredBy(sidebar, win);
 
   const layout = () => {
     if (destroyed) return;

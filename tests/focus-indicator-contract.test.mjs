@@ -4,6 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const CSS_ROOT = fileURLToPath(new URL('../assets/css', import.meta.url));
 
 /* Every selector in `assets/css` that is allowed to suppress the shared
@@ -32,13 +34,6 @@ const APPROVED_OUTLINE_SUPPRESSIONS = Object.freeze([
     file: 'components/_sidebar.css',
     selector: '.find-input',
     replacement: 'The ring round the whole field, its key beside the box included (`.find-field:focus-within`).',
-  },
-  {
-    file: 'components/_start.css',
-    selector: '.start-window[data-quiet-focus] .welcome-btn-primary:focus-visible',
-    replacement:
-      'The fill: it is the window\'s one filled button, and what Enter presses as the window opens. '
-      + 'The first key takes the attribute away (start-window.js), so the ring shows wherever the keyboard goes.',
   },
 ]);
 
@@ -84,9 +79,8 @@ function findOutlineSuppressions(relativePath, css) {
 const cssFiles = await collectCssFiles(CSS_ROOT);
 const suppressions = [];
 for (const absolute of cssFiles) {
-  const relativePath = path.relative(CSS_ROOT, absolute).split(path.sep).join('/');
   suppressions.push(
-    ...findOutlineSuppressions(relativePath, await readFile(absolute, 'utf8')),
+    ...findOutlineSuppressions(relativePath(CSS_ROOT, absolute), await readFile(absolute, 'utf8')),
   );
 }
 

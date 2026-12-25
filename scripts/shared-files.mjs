@@ -5,7 +5,8 @@
  * What the web app, the Python package and the R package must agree on (the
  * action catalog, the agents' tools, the history model, the input-format
  * registry, the structures of computed elements, the names scanpy and scater
- * give what Cellucid writes, the viewer protocol, the conformance fixtures,
+ * give what Cellucid writes, the viewer protocol, the ports that browsers
+ * refuse, the conformance fixtures,
  * the golden history, the older AnnData layouts), where the sites count
  * their visitors, and the product's picture, is one file with its home in this
  * repository and a copy in each package that reads it. Nothing pins a digest
@@ -82,6 +83,7 @@ function shipped(name, generator) {
   });
 }
 
+const BRAND = 'scripts/generate-brand-files.mjs';
 const GOLDEN = 'scripts/generate-history-golden.mjs';
 const OLDER_ANNDATA = Object.freeze([
   'legacy-0.6-compound-obsm.h5ad', 'legacy-0.6-twin-current.h5ad', 'legacy-0.6.h5ad', 'legacy-0.7-csr.h5ad',
@@ -100,6 +102,8 @@ export const SHARED_FILES = Object.freeze([
   shipped('rank-genes-groups-names.json', 'scripts/generate-protocol-documents.mjs'),
   // The names of an enrichment's record: the packages write uns['enrichment'] by it.
   shipped('enrichment-record.json', 'scripts/generate-protocol-documents.mjs'),
+  // The ports that browsers refuse, and what a person who names one is told: the packages' servers pass over them.
+  shipped('browser-refused-ports.json', null),
   // The reducedDim names scater gives each embedding and diffusion map, and which column names say only a column's
   // place: cellucid-r reads and writes a SingleCellExperiment's by it; both packages tell a table from an embedding by it.
   shared('tests/fixtures/reduced-dim-names.json', 'scripts/generate-protocol-documents.mjs', {
@@ -138,7 +142,12 @@ export const SHARED_FILES = Object.freeze([
   // Where Google Analytics runs, and what it may collect: the documentation's pages load it as the app's page does.
   shared('assets/js/app/ui/core/ga-init.js', null, { 'cellucid-python': 'docs/_static/ga-init.js' }),
   // Cellucid's picture in the AI apps' lists: the plugin and the Claude Desktop extension carry it.
-  shared('assets/img/android-chrome-512x512.png', null, { 'cellucid-python': 'agent-plugin/.claude-plugin/icon.png' }),
+  shared('assets/img/android-chrome-512x512.png', BRAND, { 'cellucid-python': 'agent-plugin/.claude-plugin/icon.png' }),
+  shared('assets/img/favicon.svg', BRAND, { 'cellucid-python': 'docs/_static/favicon.svg', 'cellucid-r': 'pkgdown/assets/favicon.svg' }),
+  shared('assets/img/cellucid-logo.svg', BRAND, { 'cellucid-python': 'docs/_static/cellucid-logo.svg' }),
+  shared('assets/img/cellucid-logo-dark.svg', BRAND, { 'cellucid-python': 'docs/_static/cellucid-logo-dark.svg' }),
+  // The logo at the address every README names, those of the released packages too.
+  shared('assets/brand/cellucid-logo-any-ground.svg', BRAND, { 'cellucid-python': 'cellucid-logo.svg' }),
   // The golden history: both packages read the three files; cellucid-r also ships the session as its help pages' example.
   shared('tests/fixtures/history-golden.cellucid-session', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden.cellucid-session`,

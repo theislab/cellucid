@@ -32,7 +32,7 @@ import {
   parseMissingPackages,
   parsePrintUris,
 } from '../scripts/install-linux-engine-libraries.mjs';
-import { evaluate, readWorkflow } from './helpers/workflow.mjs';
+import { evaluate, expand, matrixCells, readWorkflow, runsIn, runsOf } from './helpers/workflow.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BODY = Buffer.from('a Debian package, as far as this test is concerned\n'.repeat(400));
@@ -199,15 +199,23 @@ test('apt --print-uris and Playwright dry-run output are read as they are printe
 });
 
 test('the Linux browser jobs install the engine libraries through the script, not through apt downloads', () => {
-  const workflow = readFileSync(path.join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8');
-  // The browser job anchors the step; every other job that installs an engine repeats it by alias.
-  const step = /- &install-linux-libraries\n\s+name: Install the Linux libraries the selected engine needs\n([\s\S]*?)\n\n/.exec(workflow)?.[1];
-  assert.ok(step, 'the step exists');
-  const repeated = name => (workflow.match(new RegExp(`^\\s+- \\*${name}$`, 'gm')) ?? []).length;
-  assert.ok(repeated('install-engine') > 0);
-  assert.equal(repeated('install-linux-libraries'), repeated('install-engine'), 'a job that installs an engine installs its libraries by the same step');
-  assert.match(step, /run: node scripts\/install-linux-engine-libraries\.mjs \$\{\{ matrix\.browser \}\}/);
-  assert.doesNotMatch(workflow, /playwright install-deps/);
+  const workflow = readWorkflow('test.yml');
+  // Every part on Linux that installs an engine has the script fetch its libraries first.
+  let parts = 0;
+  for (const run of runsOf(workflow)) {
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      for (const cell of matrixCells(id, job, run)) {
+        const commands = job.steps.filter(step => runsIn(step, { ...cell, status: 'success' })).map(step => expand(step.run ?? '', cell).trim());
+        const engine = commands.findIndex(command => /\bplaywright install\b/.test(command));
+        if (engine === -1 || cell.runner.os !== 'Linux') continue;
+        parts += 1;
+        const libraries = commands.indexOf(`node scripts/install-linux-engine-libraries.mjs ${cell.matrix.browser}`);
+        assert.ok(libraries !== -1 && libraries < engine, `${run}: ${expand(job.name, cell)} installs its engine's libraries first`);
+      }
+    }
+  }
+  assert.ok(parts > 0, 'parts on Linux install an engine');
+  assert.doesNotMatch(readFileSync(path.join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8'), /playwright install-deps/);
 });
 
 test('the script takes one engine, or the packages named', () => {
@@ -295,16 +303,18 @@ test('the script runs apt only when apt names the distribution\'s own sources al
   assert.throws(() => checkDistributionSources({ root: none }), { code: 'apt-no-distribution-source' });
 });
 
-test('every workflow job that runs apt keeps apt to the distribution\'s own sources first, by one step', () => {
+test('every workflow job that runs apt does it by the script, and keeps apt to the distribution\'s own sources first, by one step', () => {
   const directory = path.join(ROOT, '.github', 'workflows');
   const keepName = 'Keep apt to the distribution\'s own sources';
-  // apt runs in the engine-library script, in a step's own apt-get, and in r-lib/actions (setup-r, then pak).
-  const runsApt = step => /install-linux-engine-libraries\.mjs|\bapt-get\b/.test(step.run ?? '') || String(step.uses ?? '').startsWith('r-lib/actions/');
+  // apt runs in the engine-library script and in r-lib/actions (setup-r, then pak).
+  const runsApt = step => /install-linux-engine-libraries\.mjs/.test(step.run ?? '') || String(step.uses ?? '').startsWith('r-lib/actions/');
   const keeps = [];
   let aptJobs = 0;
   for (const file of readdirSync(directory).filter(name => /\.ya?ml$/.test(name))) {
     for (const [id, job] of Object.entries(readWorkflow(file).jobs ?? {})) {
       const steps = job.steps ?? [];
+      // apt itself waits for ever on a mirror whose connection trickles.
+      for (const step of steps) assert.doesNotMatch(step.run ?? '', /\bapt(?:-get)?\s(?:.*\s)?(?:install|update)\b/, `${file} ${id}, "${step.name}": write node scripts/install-linux-engine-libraries.mjs --packages <names>, which leaves a mirror that trickles`);
       const firstApt = steps.findIndex(runsApt);
       const kept = steps.flatMap((step, index) => (step.name === keepName ? [index] : []));
       if (firstApt === -1) {

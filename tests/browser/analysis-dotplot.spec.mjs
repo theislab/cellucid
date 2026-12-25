@@ -14,24 +14,26 @@
  * of its categories are merged, the merged field is ordered as without one,
  * and its line says why. Between the two a group is named after its markers,
  * with the pencil in the legend, and both results say its name. Without one, thousands of groups are clustered off
- * the page's thread: it is held no longer than a frame, in every engine, and
- * the order is the one the clustering's arithmetic gives on the thread. A
- * call during which the machine held every thread past the frame (the
- * watch's sentinel, `helpers/compute-run-measure.mjs`) is measured again.
+ * the page's thread: every pair's distance and the merges are the workers'
+ * tasks, and the order is the one the clustering's arithmetic gives on the
+ * thread. That the page's thread is then held no longer than a frame is
+ * timed, in every engine, in the set that runs alone (`BROWSER_ALONE_TAG`).
  */
 import { expect, test } from './helpers/test.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 import { shownPlot } from './helpers/shown-plot.mjs';
+import { settleStyleTransitions } from './helpers/style-transitions.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
 import { installFrameWatch } from './helpers/compute-run-measure.mjs';
+import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 
 const DATASET = 'analysis-dotplot';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-dotplot/');
@@ -120,7 +122,7 @@ function observeProductErrors(page) {
 async function openDotplot(page, groups = GROUPS, genes = GENES) {
   await serve(page, groups, genes);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, Math.max(CELLS, groups.length * 10));
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator('#analysis-header-dotplot');
@@ -149,108 +151,110 @@ function lastResult(page) {
   });
 }
 
-// One opening. The first step ends in Gene signature; the second is sent back to the dot plot
-// with its own options, which opens its panel again.
-test('dot plot: gene sets with brackets and a gene not found said on its line, display without reading, the CSV, Score as signature; then the matrix and stacked-violin drawings, and the groups split by a second field', async ({ page, browserName }) => {
+test('dot plot: gene sets with brackets and a gene not found said on its line, display without reading, the CSV, Score as signature', async ({ page, browserName }) => {
   const errors = observeProductErrors(page);
   const panel = await openDotplot(page);
 
-  await test.step('genes in sets, brackets, a not-found chip, display without reading, dendrogram, CSV', async () => {
-    const run = panel.getByRole('button', { name: 'Run dot plot' });
-    // No genes: Run says why, never an error on click.
-    await expect(run).toBeDisabled();
-    await expect(panel.locator('.analysis-run-reason')).toHaveText('Add genes or numeric fields to plot');
+  const run = panel.getByRole('button', { name: 'Run dot plot' });
+  // No genes: Run says why, never an error on click.
+  await expect(run).toBeDisabled();
+  await expect(panel.locator('.analysis-run-reason')).toHaveText('Add genes or numeric fields to plot');
 
-    await page.evaluate(() => window._comparisonModule.openAnalysis('dotplot', {
-      options: {
-        groupBy: 'cluster',
-        geneSets: [
-          { name: 'T cells', genes: ['CD3E', 'cd8a', 'NOPE1'] },
-          { name: 'B cells', genes: ['MS4A1', 'CD79A'] },
-          { name: 'Myeloid', genes: ['LYZ'] },
-        ],
-      },
-    }));
-    await expect(run).toBeEnabled();
+  await page.evaluate(() => window._comparisonModule.openAnalysis('dotplot', {
+    options: {
+      groupBy: 'cluster',
+      geneSets: [
+        { name: 'T cells', genes: ['CD3E', 'cd8a', 'NOPE1'] },
+        { name: 'B cells', genes: ['MS4A1', 'CD79A'] },
+        { name: 'Myeloid', genes: ['LYZ'] },
+      ],
+    },
+  }));
+  await expect(run).toBeEnabled();
 
-    // A set renamed on the way to the next control: Tab goes on from it. A name another set has is said on the box, which
-    // keeps what was typed and lets the keyboard go.
-    const row = panel.locator('.gene-set-row').first();
-    const name = row.getByRole('textbox', { name: 'Set name' });
-    for (const [typed, taken] of [['B cells', false], ['T and NK', true], ['T cells', true]]) {
-      await name.fill(typed);
-      await name.press(tabKey(browserName));
-      await expect(row.locator('.icon-btn-danger')).toBeFocused();
-      await expect(name).toHaveValue(typed);
-      if (taken) await expect(name).not.toHaveAttribute('aria-invalid', 'true');
-      else await expect(name).toHaveAttribute('aria-invalid', 'true');
-      const named = taken ? typed : 'T cells';
-      await expect(row.locator('.disclosure-title')).toHaveText(named);
-      await expect(row.getByRole('button', { name: `Remove ${named}` })).toHaveCount(1);
-      await expect(row.getByRole('combobox', { name: `Add genes to ${named}` })).toHaveCount(1);
-    }
+  // A set renamed on the way to the next control: Tab goes on from it. A name another set has is said on the box, which
+  // keeps what was typed and lets the keyboard go.
+  const row = panel.locator('.gene-set-row').first();
+  const name = row.getByRole('textbox', { name: 'Set name' });
+  for (const [typed, taken] of [['B cells', false], ['T and NK', true], ['T cells', true]]) {
+    await name.fill(typed);
+    await name.press(tabKey(browserName));
+    await expect(row.locator('.icon-btn-danger')).toBeFocused();
+    await expect(name).toHaveValue(typed);
+    if (taken) await expect(name).not.toHaveAttribute('aria-invalid', 'true');
+    else await expect(name).toHaveAttribute('aria-invalid', 'true');
+    const named = taken ? typed : 'T cells';
+    await expect(row.locator('.disclosure-title')).toHaveText(named);
+    await expect(row.getByRole('button', { name: `Remove ${named}` })).toHaveCount(1);
+    await expect(row.getByRole('combobox', { name: `Add genes to ${named}` })).toHaveCount(1);
+  }
 
-    await run.click();
-    await expect(panel.locator('.dotplot-result-container .js-plotly-plot')).toBeVisible();
-    const first = await lastResult(page);
-    expect(first.genes).toEqual(['CD3E', 'CD8A', 'MS4A1', 'CD79A', 'LYZ']);
-    expect(first.groups).toEqual(GROUPS);
-    expect(first.unmatched).toEqual(['NOPE1']);
-    // One line says what was drawn, amber for a gene not found, which its (i) names.
-    await expect(resultLine(panel)).toHaveText('5 genes · 3 groups');
-    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
-    const said = await resultFacts(page, panel);
-    expect(said.facts['1 not found']).toContain('NOPE1');
-    await said.close();
-    // T markers are highest in T: fraction 0.75 (one cell in four is zero).
-    expect(first.fraction[0 * 3 + 0]).toBeCloseTo(0.75, 10);
-    // Three sets: three brackets of three lines each, labeled.
-    // The size key's dots are shapes too (circles): side by side under a narrow plot, three of its five steps at the size of its dots.
-    const shapes = await panel.locator('.js-plotly-plot').evaluate(element => element.layout.shapes.map(shape => shape.type));
-    expect(shapes.filter(type => type === 'line')).toHaveLength(9);
-    expect(shapes.filter(type => type === 'circle')).toHaveLength(3);
-    expect(shapes).toHaveLength(12);
+  await run.click();
+  await expect(panel.locator('.dotplot-result-container .js-plotly-plot')).toBeVisible();
+  const first = await lastResult(page);
+  expect(first.genes).toEqual(['CD3E', 'CD8A', 'MS4A1', 'CD79A', 'LYZ']);
+  expect(first.groups).toEqual(GROUPS);
+  expect(first.unmatched).toEqual(['NOPE1']);
+  // One line says what was drawn, amber for a gene not found, which its (i) names.
+  await expect(resultLine(panel)).toHaveText('5 genes · 3 groups');
+  await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
+  const said = await resultFacts(page, panel);
+  expect(said.facts['1 not found']).toContain('NOPE1');
+  await said.close();
+  // T markers are highest in T: fraction 0.75 (one cell in four is zero).
+  expect(first.fraction[0 * 3 + 0]).toBeCloseTo(0.75, 10);
+  // Three sets: three brackets of three lines each, labeled.
+  // The size key's dots are shapes too (circles): side by side under a narrow plot, three of its five steps at the size of its dots.
+  const shapes = await panel.locator('.js-plotly-plot').evaluate(element => element.layout.shapes.map(shape => shape.type));
+  expect(shapes.filter(type => type === 'line')).toHaveLength(9);
+  expect(shapes.filter(type => type === 'circle')).toHaveLength(3);
+  expect(shapes).toHaveLength(12);
 
-    // Display options apply to the sums: no read, no run.
-    await page.evaluate(() => {
-      const ui = window._comparisonModule.getUI('dotplot');
-      ui.setOptions({ scale: 'var', swapAxes: true, groupOrder: 'dendrogram' });
-    });
-    await expect.poll(async () => (await lastResult(page)).swap).toBe(true);
-    const scaled = await lastResult(page);
-    expect(Math.max(...scaled.color)).toBeCloseTo(1, 12);
-    expect(Math.min(...scaled.color)).toBeCloseTo(0, 12);
-    expect([...scaled.groups].sort()).toEqual([...GROUPS].sort());
-    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
-
-    // The long CSV.
-    await panel.getByRole('button', { name: /Expand/ }).click();
-    const modal = page.locator('.analysis-modal.open');
-    await expect(modal.locator('.analysis-modal-plot .js-plotly-plot')).toBeVisible();
-    await expect.poll(() => emptyAreas(modal)).toEqual([]);
-    const download = page.waitForEvent('download');
-    await modal.getByRole('button', { name: /CSV/ }).click();
-    const file = await download;
-    await expectDownloadNamed(file, /^Dot plot, .* by .*\.csv$/);
-    const text = await (await file.createReadStream()).toArray().then(chunks => Buffer.concat(chunks).toString('utf8'));
-    const lines = text.trim().split('\n');
-    expect(lines[0]).toBe('group,gene,gene_group,mean,fraction_expressing,n_cells,n_measured');
-    expect(lines).toHaveLength(1 + 3 * 5);
-    expect(lines[1]).toMatch(/^T,CD3E,T cells,[0-9.]+,0\.75,100,100$/);
-    await page.keyboard.press('Escape');
-
-    // Score as signature opens Gene signature with one set per gene set.
-    await panel.getByRole('button', { name: 'Score as signature' }).click();
-    await expect(page.locator('#analysis-header-signature')).toHaveAttribute('aria-expanded', 'true');
-    const { geneSets, groupBy } = await page.evaluate(() => window._comparisonModule.getUI('signature').getOptions());
-    expect(groupBy).toBe('cluster');
-    expect(geneSets).toEqual([
-      { name: 'T cells', genes: ['CD3E', 'CD8A'] },
-      { name: 'B cells', genes: ['MS4A1', 'CD79A'] },
-      { name: 'Myeloid', genes: ['LYZ'] },
-    ]);
-    expect(errors).toEqual([]);
+  // Display options apply to the sums: no read, no run.
+  await page.evaluate(() => {
+    const ui = window._comparisonModule.getUI('dotplot');
+    ui.setOptions({ scale: 'var', swapAxes: true, groupOrder: 'dendrogram' });
   });
+  await expect.poll(async () => (await lastResult(page)).swap).toBe(true);
+  const scaled = await lastResult(page);
+  expect(Math.max(...scaled.color)).toBeCloseTo(1, 12);
+  expect(Math.min(...scaled.color)).toBeCloseTo(0, 12);
+  expect([...scaled.groups].sort()).toEqual([...GROUPS].sort());
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
+
+  // The long CSV.
+  await panel.getByRole('button', { name: /Expand/ }).click();
+  const modal = page.locator('.analysis-modal.open');
+  await expect(modal.locator('.analysis-modal-plot .js-plotly-plot')).toBeVisible();
+  await expect.poll(() => emptyAreas(modal)).toEqual([]);
+  const download = page.waitForEvent('download');
+  await modal.getByRole('button', { name: /CSV/ }).click();
+  const file = await download;
+  await expectDownloadNamed(file, /^Dot plot, .* by .*\.csv$/);
+  const text = await (await file.createReadStream()).toArray().then(chunks => Buffer.concat(chunks).toString('utf8'));
+  const lines = text.trim().split('\n');
+  expect(lines[0]).toBe('group,gene,gene_group,mean,fraction_expressing,n_cells,n_measured');
+  expect(lines).toHaveLength(1 + 3 * 5);
+  expect(lines[1]).toMatch(/^T,CD3E,T cells,[0-9.]+,0\.75,100,100$/);
+  await page.keyboard.press('Escape');
+
+  // Score as signature opens Gene signature with one set per gene set.
+  await panel.getByRole('button', { name: 'Score as signature' }).click();
+  await expect(page.locator('#analysis-header-signature')).toHaveAttribute('aria-expanded', 'true');
+  const { geneSets, groupBy } = await page.evaluate(() => window._comparisonModule.getUI('signature').getOptions());
+  expect(groupBy).toBe('cluster');
+  expect(geneSets).toEqual([
+    { name: 'T cells', genes: ['CD3E', 'CD8A'] },
+    { name: 'B cells', genes: ['MS4A1', 'CD79A'] },
+    { name: 'Myeloid', genes: ['LYZ'] },
+  ]);
+  expect(errors).toEqual([]);
+});
+
+// One opening: each step draws the plot of the step before another way.
+test('dot plot: the matrix and stacked-violin drawings, the groups split by a second field, and a gene renamed in the sidebar', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const panel = await openDotplot(page);
 
   await test.step('matrix plot draws the same means as cells', async () => {
     await page.evaluate(() => window._comparisonModule.openAnalysis('dotplot', {
@@ -446,6 +450,8 @@ test('every gene and group is named without one name on another, in the panel an
     await panel.getByRole('button', { name: /Expand/ }).click();
     await expect(full).toBeVisible();
     await expect(modal.locator('.analysis-modal-body')).not.toHaveAttribute('aria-busy', 'true');
+    // The view grows to its size as it opens, and what it holds with it.
+    await settleStyleTransitions(page);
   };
   const view = () => modal.locator('.analysis-modal-content').evaluate(content => {
     const section = content.querySelector('.analysis-modal-plot-section');
@@ -481,7 +487,8 @@ test('every gene and group is named without one name on another, in the panel an
     for (let y = last - 1; y > last - area.height / groups.length * 3; y -= 2) {
       await page.mouse.move(area.x + area.width * across / GENES.length, y);
       // The label's shape as it is drawn: the box a browser gives of a stroked shape may add room for its corners.
-      labels.push(...await full.locator('.hoverlayer .hovertext path').evaluateAll(shownNow => shownNow.map(each => {
+      // Found and measured in one step: the next move of the pointer takes a label away.
+      labels.push(...await full.evaluate(plot => [...plot.querySelectorAll('.hoverlayer .hovertext path')].map(each => {
         const { x, y: up, width, height } = each.getBBox();
         const { left, top, right, bottom } = DOMRect.fromRect(new DOMQuad(...[[x, up], [x + width, up], [x + width, up + height], [x, up + height]]
           .map(([atX, atY]) => new DOMPoint(atX, atY).matrixTransform(each.getScreenCTM()))).getBounds());
@@ -621,10 +628,9 @@ test('ordered by a dendrogram computed of the field, the dot plot and the marker
   expect(errors).toEqual([]);
 });
 
-test('without a dendrogram, 3,000 groups by 300 genes are clustered off the page\'s thread, in the order the clustering gives', async ({ page }) => {
-  test.setTimeout(120_000);
+/** The clustering case: a dot plot of 3,000 groups by 300 genes, ordered without a dendrogram, in the page as `window.__dotplotCase`. */
+async function openClusteringCase(page) {
   await openPlotHarness(page);
-  await page.evaluate(installFrameWatch, null);
   await page.evaluate(() => {
     const groups = 3000;
     const genes = 300;
@@ -642,32 +648,31 @@ test('without a dendrogram, 3,000 groups by 300 genes are clustered off the page
       },
     };
   });
-  const cluster = () => page.evaluate(async () => {
-    const { dotplotGroupOrder } = await import('/assets/js/app/analysis/ui/analysis-types/dotplot-ui.js');
-    const watch = window.__cellucidFrameWatch;
-    watch.start('clustering', { held: true });
-    const from = performance.now();
-    const order = await dotplotGroupOrder(window.__dotplotCase.summary, { groupOrder: 'dendrogram' }, null);
-    const ms = performance.now() - from;
-    const { held, machineHeld } = await watch.end();
-    return { order, ms, heldMs: held.clustering, machineMs: machineHeld.clustering };
-  });
-  // A hold over the frame of which the machine's part (the watch's sentinel held as well: a hosted runner given a
-  // fraction of its cores) is the excess says nothing of the page, and the call is measured again; a hold whose
-  // page part alone is over the frame is the answer, as is any hold within it. Five calls are seconds on a hosted
-  // runner, and a measurement over the frame is never passed.
-  const measurements = [];
-  let measured;
-  do {
-    measured = await cluster();
-    measurements.push(measured);
-  } while (measured.heldMs > 50 && measured.heldMs - measured.machineMs <= 50 && measurements.length < 5);
-  const check = await page.evaluate(async order => {
-    const hierarchy = await import('/assets/js/numerics/hierarchy.js');
-    const { groups, genes, sum, measuredCells } = window.__dotplotCase;
-    // The same arithmetic on this thread, as the dot plot once ordered its groups: correlation between the groups'
-    // mean profiles, average linkage.
-    const onThread = performance.now();
+}
+
+test('without a dendrogram, 3,000 groups by 300 genes are clustered by the workers, in the order the clustering gives', async ({ page }) => {
+  test.setTimeout(120_000);
+  await openClusteringCase(page);
+  const clustered = await page.evaluate(async () => {
+    const [{ dotplotGroupOrder }, { getComputeManager }, hierarchy] = await Promise.all([
+      import('/assets/js/app/analysis/ui/analysis-types/dotplot-ui.js'),
+      import('/assets/js/app/analysis/operations/compute-manager.js'),
+      import('/assets/js/numerics/hierarchy.js'),
+    ]);
+    const { groups, genes, sum, measuredCells, summary } = window.__dotplotCase;
+    const manager = getComputeManager();
+    const { execute } = manager;
+    const tasks = [];
+    manager.execute = async function countedExecute(operation, payload, ...rest) {
+      const task = { operation, rows: payload.rowFrom === undefined ? null : [payload.rowFrom, payload.rowTo] };
+      tasks.push(task);
+      const answer = await Reflect.apply(execute, this, [operation, payload, ...rest]);
+      task.backend = answer._compute.backend;
+      return answer;
+    };
+    const order = await dotplotGroupOrder(summary, { groupOrder: 'dendrogram' }, null);
+    delete manager.execute;
+    // The same arithmetic on this thread: correlation between the groups' mean profiles, average linkage.
     const profiles = new Float64Array(groups * genes);
     for (let group = 0; group < groups; group++) {
       for (let gene = 0; gene < genes; gene++) {
@@ -677,12 +682,34 @@ test('without a dendrogram, 3,000 groups by 300 genes are clustered off the page
     }
     const distances = hierarchy.pairwiseDistanceRows(profiles, groups, genes, 'correlation', 0, groups - 1);
     const { left, right } = hierarchy.linkage([distances], [[0, groups - 1]], groups, 'average');
-    const onThreadMs = performance.now() - onThread;
-    return { onThreadMs, same: JSON.stringify(order) === JSON.stringify(Array.from(hierarchy.dendrogramLeafOrder(left, right, groups))), groups: new Set(order).size };
-  }, measured.order);
-  const said = measurements.map(({ ms, heldMs, machineMs }) => `${ms.toFixed(0)} ms, the page's thread held at most ${heldMs.toFixed(0)} ms (the machine's part ${machineMs.toFixed(0)})`);
-  console.log(`dot plot of 3,000 groups by 300 genes, clustered: ${said.join('; again: ')}; on the thread ${check.onThreadMs.toFixed(0)} ms`);
-  expect(check.groups).toBe(3000);
-  expect(check.same, 'the clustering\'s order').toBe(true);
-  expect(measured.heldMs, `the longest the page's thread was held (${said.join('; ')})`).toBeLessThanOrEqual(50);
+    return { tasks, same: JSON.stringify(order) === JSON.stringify(Array.from(hierarchy.dendrogramLeafOrder(left, right, groups))), groups: new Set(order).size };
+  });
+  expect(clustered.groups).toBe(3000);
+  expect(clustered.same, 'the clustering\'s order').toBe(true);
+  expect(new Set(clustered.tasks.map(({ backend }) => backend)), 'where each task ran').toEqual(new Set(['worker']));
+  // The rows of the distances, cut among the tasks: each row once, to the last that has a pair; then the merges, one task.
+  const distances = clustered.tasks.filter(({ operation }) => operation === 'COMPUTE_PAIRWISE_DISTANCES').map(({ rows }) => rows).sort(([a], [b]) => a - b);
+  expect(distances[0][0]).toBe(0);
+  expect(distances.slice(1).map(([from]) => from)).toEqual(distances.slice(0, -1).map(([, to]) => to));
+  expect(distances.at(-1)[1]).toBe(2999);
+  expect(clustered.tasks.filter(({ rows }) => rows === null).map(({ operation }) => operation)).toEqual(['COMPUTE_AGGLOMERATION']);
+});
+
+test('clustering 3,000 groups by 300 genes for a dot plot\'s order holds the page\'s thread no longer than a frame', { tag: BROWSER_ALONE_TAG }, async ({ page }) => {
+  test.setTimeout(120_000);
+  await openClusteringCase(page);
+  await page.evaluate(installFrameWatch, null);
+  const { ms, heldMs, machineMs } = await page.evaluate(async () => {
+    const { dotplotGroupOrder } = await import('/assets/js/app/analysis/ui/analysis-types/dotplot-ui.js');
+    const watch = window.__cellucidFrameWatch;
+    watch.start('clustering', { held: true });
+    const from = performance.now();
+    await dotplotGroupOrder(window.__dotplotCase.summary, { groupOrder: 'dendrogram' }, null);
+    const ms = performance.now() - from;
+    const { held, machineHeld } = await watch.end();
+    return { ms, heldMs: held.clustering, machineMs: machineHeld.clustering };
+  });
+  const said = `${ms.toFixed(0)} ms, the page's thread held at most ${heldMs.toFixed(0)} ms (the machine's part ${machineMs.toFixed(0)})`;
+  console.log(`dot plot of 3,000 groups by 300 genes, clustered: ${said}`);
+  expect(heldMs, `the longest the page's thread was held (${said})`).toBeLessThanOrEqual(50);
 });

@@ -30,6 +30,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { hostname } from 'node:os';
 import path from 'node:path';
 
+import { relativePath } from './relative-path.mjs';
+
 /** The table's shape; a table of another version is read as empty. */
 const VERSION = 2;
 
@@ -56,7 +58,7 @@ export function durationsFile(root, env = process.env) {
 
 /** A file's key in the table: its path from the checkout, with forward slashes on every system. */
 function keyOf(root, file) {
-  return path.relative(root, file).split(path.sep).join('/');
+  return relativePath(root, file);
 }
 
 /** A file's record in the table, or undefined for a file it does not hold. */

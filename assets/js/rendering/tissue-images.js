@@ -12,6 +12,11 @@
  * A figure draws the same rectangles at its own size (`drawStill`), and waits
  * for every tile that suits it.
  *
+ * The color of the images under the cells (`toneOf`) is of all of a layout's,
+ * so the coarsest size of each is read for it whether or not a pane shows
+ * it: a pane out of sight draws nothing, and one zoomed in shows one of
+ * several.
+ *
  * @module rendering/tissue-images
  */
 
@@ -76,8 +81,10 @@ export function partMatrix(mvp, [sx, sy, ox, oy]) {
  * @param {WebGL2RenderingContext} options.gl
  * @param {() => void} options.invalidateFrame
  * @param {() => boolean} options.isContextLost
+ * @param {() => void} [options.onToneChanged] - more of what the color under
+ *   the cells is made of is read (`toneOf`)
  */
-export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
+export function createTissueImages({ gl, invalidateFrame, isContextLost, onToneChanged = () => {} }) {
   /** By the key of the layout. @type {ReadonlyMap<string, ShownImages>} */
   let shown = new Map();
   /** @type {Map<import('./tissue-image-tiles.js').ImageLevel, Map<string, Tile>>} */
@@ -88,6 +95,8 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
   const tones = new Map();
   /** The tiles each view's pane showed when it was last drawn. @type {Map<string, Set<Tile>>} */
   const wanted = new Map();
+  /** The tiles being read for the color under the cells (`toneOf`). @type {Set<Tile>} */
+  const toneReads = new Set();
   /** Made with the first image drawn. @type {{program: WebGLProgram, corners: WebGLVertexArrayObject, uniforms: Record<string, WebGLUniformLocation|null>}|null} */
   let drawing = null;
   let turn = 0;
@@ -142,6 +151,7 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
     tile.pixels = null;
     if (tile.texture !== null && !isContextLost()) deleteTextureTracked(gl, tile.texture);
     tile.texture = null;
+    toneReads.delete(tile);
     const held = tiles.get(tile.level);
     held?.delete(`${tile.column},${tile.row}`);
     if (held?.size === 0) tiles.delete(tile.level);
@@ -157,11 +167,16 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
       if (tile.reading !== reading) return;
       tile.reading = null;
       tile.pixels = pixels;
-      if (!copies.has(tile.level) && isCoarsest(tile.level)) copies.set(tile.level, smallCopyOf(pixels, tile.width, tile.height));
+      const copied = !copies.has(tile.level) && isCoarsest(tile.level);
+      if (copied) copies.set(tile.level, smallCopyOf(pixels, tile.width, tile.height));
+      // No pane may want it, and then only the copy is kept.
+      if (toneReads.delete(tile)) settle();
       invalidateFrame();
+      if (copied) onToneChanged();
     }, error => {
       if (tile.reading !== reading) return;
       tile.reading = null;
+      toneReads.delete(tile);
       if (isCancellation(error) && cancellationKind(error) === 'released') {
         invalidateFrame();
         return;
@@ -173,9 +188,29 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
     });
   }
 
-  /** Stop the reads no pane wants, and let go of the longest unseen tiles past the room for them. */
+  /**
+   * Read the coarsest size, whole, of each of these images no copy is made of
+   * yet. One that could not be read is not asked for again.
+   *
+   * @param {ShownImages} own
+   * @returns {boolean} whether any is still to come
+   */
+  function readForTone(own) {
+    let reading = false;
+    for (const { levels: [level] } of own.images) {
+      if (copies.has(level)) continue;
+      const tile = tileOf(level, { column: 0, row: 0 });
+      if (tile.failed) continue;
+      toneReads.add(tile);
+      read(tile);
+      reading = true;
+    }
+    return reading;
+  }
+
+  /** Stop the reads nothing wants, and let go of the longest unseen tiles past the room for them. */
   function settle() {
-    const inUse = new Set([...wanted.values()].flatMap(own => [...own]));
+    const inUse = new Set([...[...wanted.values()].flatMap(own => [...own]), ...toneReads]);
     const unseen = [];
     let pixels = 0;
     for (const held of [...tiles.values()]) {
@@ -254,8 +289,8 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
 
     /**
      * The typical color of a layout's images under its cells
-     * (`tissue-tone.js`), of those read so far; null where it shows none, or
-     * none is read yet.
+     * (`tissue-tone.js`), of those read so far, the others begun to be read
+     * here (`isToneBehind`); null where it shows none, or none is read yet.
      *
      * @param {string|null} layoutKey
      * @param {{positions: Float32Array, dimension: number}} cells - as the layout places them
@@ -264,12 +299,24 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
     toneOf(layoutKey, cells) {
       const own = this.of(layoutKey);
       if (own === null) return null;
+      readForTone(own);
       const read = own.images.filter(({ levels }) => copies.has(levels[0]));
       const held = tones.get(layoutKey);
       if (held?.own === own && held.positions === cells.positions && held.read === read.length) return held.tone;
       const tone = toneUnderCells(read.map(image => ({ image, copy: copies.get(image.levels[0]) })), cells);
       tones.set(layoutKey, { own, positions: cells.positions, read: read.length, tone });
       return tone;
+    },
+
+    /**
+     * Whether `toneOf` a layout still waits for an image, begun to be read
+     * here if nothing has. It needs no pane drawn.
+     *
+     * @param {string|null} layoutKey
+     */
+    isToneBehind(layoutKey) {
+      const own = this.of(layoutKey);
+      return own !== null && readForTone(own);
     },
 
     /**
@@ -428,6 +475,7 @@ export function createTissueImages({ gl, invalidateFrame, isContextLost }) {
       for (const held of [...tiles.values()]) for (const tile of [...held.values()]) forget(tile);
       shown = new Map();
       wanted.clear();
+      toneReads.clear();
       copies.clear();
       tones.clear();
       if (drawing !== null && !isContextLost()) {

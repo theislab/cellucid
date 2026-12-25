@@ -34,6 +34,12 @@
  * the reason behind its (i), and `onRefused` is called when it changes. A
  * refused value that another option's change makes right is taken.
  *
+ * Names of genes a person gives are taken by those of the data. While these
+ * are still read, the control shows what was given and the record keeps the
+ * value before: `naming()` says which option waits and settles once it is
+ * taken, the option's part of the form is busy until then, `onNaming` is
+ * called when one begins to, and the caller holds its Run until then.
+ *
  * What of it is open is how a person arranges the page, no setting of the
  * analysis: it is reported through `onViewChange` and kept in the page's
  * layout (`options/form-folds.js`).
@@ -59,7 +65,9 @@ import {
   readWholeInput,
   writeDecimalInput
 } from '../../../ui/components/controls.js';
+import { holdBusy } from '../../../ui/components/busy.js';
 import { createControlMark, markElement, missingMark } from '../../../ui/components/control-mark.js';
+import { placeChildren, writeText } from '../../../utils/dom-utils.js';
 import { createDomId } from '../../../utils/dom-id.js';
 import { createGroupPicker } from './group-picker.js';
 import { createCategoriesPicker } from './categories-picker.js';
@@ -74,6 +82,29 @@ import { AMONG_OF_NAMED, choiceUnusable, choicesOf, describeValue, heldNameKey, 
 import { AUTOMATIC_CELLS, cellScopeParts, pageNamedBy } from '../../shared/cell-scope.js';
 import { acceptField, focusField, refuseField } from '../../../ui/core/focus-field.js';
 import { ALL_OPEN_CELLS, VISIBLE_CELLS } from '../../../../words/data-names.js';
+
+/**
+ * The toggles of a row, one a value and in this order: a value keeps its toggle while others come and go beside it, so
+ * the one a person is on stays theirs while the data is read again.
+ *
+ * @param {HTMLElement} row
+ * @param {ReadonlyArray<string>} values
+ * @returns {HTMLButtonElement[]}
+ */
+function flagButtons(row, values) {
+  const there = new Map([...row.children].map(button => [/** @type {HTMLElement} */ (button).dataset.value, /** @type {HTMLButtonElement} */ (button)]));
+  const buttons = values.map(value => {
+    const kept = there.get(value);
+    if (kept !== undefined) return kept;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'analysis-flag';
+    button.dataset.value = value;
+    return button;
+  });
+  placeChildren(row, buttons);
+  return buttons;
+}
 
 /** What the line at a form's Run says while a box shows what its option refuses. */
 export const REFUSED_VALUE_LINE = 'A value needs correcting';
@@ -189,8 +220,9 @@ function labelledSelectField(entry, select) {
  *   list shows first, and `fileBeside(entry)` → the file beside the dataset an `automatic` of
  *   `beside` reads, or null; for `fields`: `numericFields()` →
  *   the keys of the numeric columns of the cells; for `variable`: `createVariableControl(entry,
- *   value, onChange)` → `{root, set, refresh?, destroy?}` (`refresh`: list
- *   the data's variables again, keeping what is chosen); for `dataset`:
+ *   value, onChange, onNaming)` → `{root, set, refresh?, naming?, handOn?, destroy?}` (`refresh`: list
+ *   the data's variables again, keeping what is chosen; `onNaming`: a gene
+ *   entered waits for names still read); for `dataset`:
  *   `createDatasetControl(entry, value, onChange)` → `{root, set,
  *   markInvalid, focus, destroy}`; for an option of another dataset
  *   (`source: 'reference'`), its kind's call on `reference`, that dataset's
@@ -238,6 +270,7 @@ function labelledSelectField(entry, select) {
  * @param {(record: object, key: string) => void} [options.onChange]
  * @param {(view: {more: boolean, groups: string[]}) => void} [options.onViewChange]
  * @param {() => void} [options.onRefused] - What `refused()` answers changed
+ * @param {() => void} [options.onNaming] - What a person gave waits for the names of the genes (`naming()`)
  */
 export function renderOptionsForm({
   schema,
@@ -247,6 +280,7 @@ export function renderOptionsForm({
   onChange = null,
   onViewChange = null,
   onRefused = null,
+  onNaming = null,
 }) {
   // A form is a draft: an option it needs (`required`) may be left unchosen until it runs.
   let record = schema.normalize(value, undefined, null, DRAFT);
@@ -267,11 +301,19 @@ export function renderOptionsForm({
   /**
    * Each option's control: its block, `set` to show a value, and what its kind has of `refreshChoices` (choices the
    * data offers), `markInvalid` (a refusal said on it; null clears it), `unfinished` (the field a choice begun
-   * and not finished stands at, or null), `focus`, `sayRefused` (the reason said at the box) and `destroy`.
+   * and not finished stands at, or null), `naming` (settles once what was given is taken by the names still read, or
+   * null), `handOn` (take it as it was given), `focus`, `sayRefused` (the reason said at the box) and `destroy`.
    * @type {Map<string, {block: HTMLElement, set: (value: unknown) => void, refreshChoices?: () => void, unfinished?: () => string|null,
-   *   markInvalid?: (reason: string|null) => void, focus?: () => void, sayRefused?: (reason: string) => void, destroy?: () => void}>}
+   *   naming?: () => Promise<void>|null, handOn?: () => void, markInvalid?: (reason: string|null) => void, focus?: () => void, sayRefused?: (reason: string) => void, destroy?: () => void}>}
    */
   const controls = new Map();
+
+  /** What the option `key` was given waits for the names of the genes. */
+  const waitsForNames = key => {
+    const { block, naming } = controls.get(key);
+    void holdBusy(block, naming);
+    onNaming?.();
+  };
 
   /** The categories the option `key` holds that the data does not have (`options/named-groups.js`), to be shown as missing. */
   const goneOf = key => currentContext.groupsGone?.(schema.entry(key), record) ?? [];
@@ -558,11 +600,11 @@ export function renderOptionsForm({
         const take = text => commit(key, nullable && text === '' ? null : text);
         // A list of genes takes the names people use for them (`PD-1`), where the form says which genes there are.
         const said = entry.genes !== true || typeof currentContext.shownGenes !== 'function' ? null
-          : bindTypedGenes({ input, genes: () => currentContext.shownGenes(), read: readCommonNames, take, signal: abort.signal });
+          : bindTypedGenes({ input, genes: () => currentContext.shownGenes(), read: readCommonNames, take, signal: abort.signal, onNaming: () => waitsForNames(key) });
         if (said === null) input.addEventListener('change', () => take(input.value.trim()), { signal: abort.signal });
         const block = createField({ label: entry.label, control: input, tip: entry.tip });
-        if (said !== null) block.append(said);
-        return { block, set: v => { input.value = v ?? ''; }, ...boxRefusal(input) };
+        if (said !== null) block.append(said.line);
+        return { block, set: v => { input.value = v ?? ''; }, ...(said === null ? {} : { naming: said.naming, handOn: said.handOn }), ...boxRefusal(input) };
       }
       case 'latent':
       case 'embedding':
@@ -663,20 +705,12 @@ export function renderOptionsForm({
           ));
           select.value = several ? SEVERAL_CHOICE : value === null ? '' : value === false ? EXPLICIT_NONE_CHOICE : list[0];
           row.hidden = !several;
-          const values = [...choices.map(choice => choice.value), ...list.filter(item => !isOffered(item))];
-          const kept = [...row.children];
-          const same = kept.length === values.length && kept.every((button, at) => /** @type {HTMLElement} */ (button).dataset.value === values[at]);
-          const buttons = same ? /** @type {HTMLButtonElement[]} */ (kept) : values.map(item => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'analysis-flag';
-            button.dataset.value = item;
-            const text = choices.find(choice => choice.value === item)?.label ?? missingText(item);
-            button.append(text, ...(isOffered(item) || own() === null ? [] : [markElement(missingMark())]));
-            return button;
-          });
+          const buttons = flagButtons(row, [...choices.map(choice => choice.value), ...list.filter(item => !isOffered(item))]);
           buttons.forEach(button => {
             const item = /** @type {string} */ (button.dataset.value);
+            const text = choices.find(choice => choice.value === item)?.label ?? missingText(item);
+            const missing = !isOffered(item) && own() !== null;
+            if (button.firstChild?.textContent !== text || (button.childElementCount > 0) !== missing) button.replaceChildren(text, ...(missing ? [markElement(missingMark())] : []));
             const pressed = list.includes(item);
             const last = pressed && list.length === 1;
             // One that cannot be taken, or not beside those on, says why, as in the select; one on already can be turned off.
@@ -686,10 +720,9 @@ export function renderOptionsForm({
             else if (reason !== null) button.title = reason;
             else button.removeAttribute('title');
             if (reason === null) button.removeAttribute('aria-label');
-            else button.setAttribute('aria-label', unusableLabel(choices.find(choice => choice.value === item)?.label ?? missingText(item), reason));
+            else button.setAttribute('aria-label', unusableLabel(text, reason));
             button.setAttribute('aria-pressed', String(pressed));
           });
-          if (!same) row.replaceChildren(...buttons);
         };
         select.addEventListener('change', () => {
           if (select.value !== SEVERAL_CHOICE) {
@@ -746,12 +779,6 @@ export function renderOptionsForm({
           },
           onWaiting: () => tellUnfinished(key),
         });
-        const option = (value, label) => {
-          const element = document.createElement('option');
-          element.value = value;
-          element.textContent = label;
-          return element;
-        };
         /** The value last drawn: a value set from outside (a session) drops a field still waiting for its categories. */
         let drawn = record[key];
         const refreshChoices = () => {
@@ -763,12 +790,12 @@ export function renderOptionsForm({
           const waiting = categories.pending() !== null;
           // Automatic says which of the two it stands for now.
           const stands = NAMED[currentContext.resolvedChoice?.(entry, record)];
-          which.replaceChildren(
-            option(AUTOMATIC_CELLS, stands === undefined ? 'Automatic' : `Automatic: ${stands}`),
-            option('all', NAMED.all), option('visible', NAMED.visible),
-            ...[...new Set([...pages.map(name => `page:${name}`), ...(page === null ? [] : [page])])].map(value => option(value, `Page: ${pageNamedBy(value)}${AMONG_OF_NAMED[cellScopeParts(value).among] ?? ''}`)),
-            ...(fields.length > 0 || fieldOf(held) !== null || waiting ? [option(CATEGORIES, 'Categories of…')] : []),
-          );
+          setOptions(which, [
+            optionElement(AUTOMATIC_CELLS, stands === undefined ? 'Automatic' : `Automatic: ${stands}`),
+            optionElement('all', NAMED.all), optionElement('visible', NAMED.visible),
+            ...[...new Set([...pages.map(name => `page:${name}`), ...(page === null ? [] : [page])])].map(value => optionElement(value, `Page: ${pageNamedBy(value)}${AMONG_OF_NAMED[cellScopeParts(value).among] ?? ''}`)),
+            ...(fields.length > 0 || fieldOf(held) !== null || waiting ? [optionElement(CATEGORIES, 'Categories of…')] : []),
+          ]);
           const name = fieldOf(held);
           which.value = name === null && !waiting ? held : CATEGORIES;
           categories.root.hidden = name === null && !waiting;
@@ -843,7 +870,7 @@ export function renderOptionsForm({
           if (finds) {
             // What Automatic reads now; where it finds none, a person must name one.
             const { automatic, reads } = currentContext.controlChoice(entry, record);
-            which.options[0].textContent = reads === null ? CHOOSE_LABEL : automatic;
+            writeText(which.options[0], reads === null ? CHOOSE_LABEL : automatic);
             which.options[0].disabled = reads === null;
           }
           which.value = held === null && !waiting ? FOUND : CATEGORIES;
@@ -900,21 +927,12 @@ export function renderOptionsForm({
           const choices = choicesOf(entry, currentContext, record) ?? [];
           // Gene families say how many genes of the matrix read each one names ("Mitochondrial (13)").
           const counts = currentContext.familyCounts?.(entry, record) ?? null;
-          // The same choices keep their buttons, so the one a person is on stays theirs while the data is read again.
-          const kept = [...row.children];
-          const same = kept.length === choices.length && kept.every((button, at) => /** @type {HTMLElement} */ (button).dataset.value === choices[at].value);
-          const buttons = same ? /** @type {HTMLButtonElement[]} */ (kept) : choices.map(choice => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'analysis-flag';
-            button.dataset.value = choice.value;
-            return button;
-          });
+          const buttons = flagButtons(row, choices.map(choice => choice.value));
           choices.forEach((choice, at) => {
             const button = buttons[at];
             const count = counts?.[choice.value];
             const text = count === undefined ? choice.label : `${choice.label} (${formatCount(count)})`;
-            if (button.textContent !== text) button.textContent = text;
+            writeText(button, text);
             const pressed = record[key].includes(choice.value);
             // A flag the data rules out cannot be turned on, and says why; one that is on can still be turned off.
             const reason = choiceUnusable(choice, currentContext, record);
@@ -924,7 +942,6 @@ export function renderOptionsForm({
             else button.title = title;
             button.setAttribute('aria-pressed', String(pressed));
           });
-          if (!same) row.replaceChildren(...buttons);
         };
         row.addEventListener('click', event => {
           const target = /** @type {Element} */ (event.target);
@@ -955,7 +972,7 @@ export function renderOptionsForm({
         const refreshChoices = () => picker.setGroups(currentContext.groupsFor(entry, record), currentContext.minCellsFor?.(entry, record) ?? null, goneOf(key));
         return {
           block: labelBlock(entry, picker.root, labelId),
-          set: v => picker.setValue(v),
+          set: v => picker.setValue(v, goneOf(key)),
           refreshChoices,
           destroy: () => picker.destroy(),
         };
@@ -1004,11 +1021,14 @@ export function renderOptionsForm({
           getOrganism: typeof currentContext.geneOrganism === 'function' ? () => currentContext.geneOrganism() : null,
           single: entry.single === true,
           onChange: next => commit(key, next),
+          onNaming: () => waitsForNames(key),
         });
         return {
           block: labelBlock(entry, editor.root),
           set: v => editor.setValue(shown(v)),
           refreshChoices: () => editor.refresh(),
+          naming: editor.naming,
+          handOn: editor.handOn,
           destroy: () => editor.destroy(),
         };
       }
@@ -1016,7 +1036,7 @@ export function renderOptionsForm({
         if (typeof currentContext.createVariableControl !== 'function') {
           throw new TypeError(`Option "${key}" needs context.createVariableControl`);
         }
-        const control = currentContext.createVariableControl(entry, record[key], next => commit(key, next));
+        const control = currentContext.createVariableControl(entry, record[key], next => commit(key, next), () => waitsForNames(key));
         // The control lists the data's variables itself: it lists them again when the form is given the data again.
         let listed = contextChanges;
         return {
@@ -1027,6 +1047,8 @@ export function renderOptionsForm({
             listed = contextChanges;
             control.refresh?.();
           },
+          naming: () => control.naming?.() ?? null,
+          handOn: () => control.handOn?.(),
           destroy: () => control.destroy?.()
         };
       }
@@ -1148,7 +1170,7 @@ export function renderOptionsForm({
       }), { signal: abort.signal });
       control.block.append(button);
     }
-    button.textContent = beside.label;
+    writeText(button, beside.label);
     button.title = beside.title;
   }
 
@@ -1163,10 +1185,10 @@ export function renderOptionsForm({
     for (const { group, part, count } of groupParts) {
       const changed = schema.changedKeys(record, currentContext, group.id);
       total += changed.length;
-      count.textContent = countText(changed);
+      writeText(count, countText(changed));
       part.root.hidden = schema.group(group.id).every(entry => controls.get(entry.key).block.hidden);
     }
-    if (moreCount !== null) moreCount.textContent = countText({ length: total });
+    if (moreCount !== null) writeText(moreCount, countText({ length: total }));
     if (resetButton !== null) resetButton.hidden = total === 0;
   }
 
@@ -1217,10 +1239,27 @@ export function renderOptionsForm({
       }
       return null;
     },
+    /** The first option shown that waits for the names of the genes a person gave it, and what settles once it is taken; null when none does. */
+    naming() {
+      for (const [key, control] of controls) {
+        const read = control.block.hidden ? null : control.naming?.() ?? null;
+        if (read !== null) return { key, read };
+      }
+      return null;
+    },
+    /** Take what waits for its names as it was given: the form goes. */
+    handOn() {
+      for (const control of controls.values()) control.handOn?.();
+    },
     /** Show another record (a restored session, a preset). */
     setValue(next) {
+      const before = record;
       record = schema.normalize(next, undefined, null, DRAFT);
-      for (const key of controls.keys()) show(key);
+      for (const [key, control] of controls) {
+        // What a person gave and waits for its names follows the value before it, which this record still holds.
+        if ((control.naming?.() ?? null) !== null && sameOptionValue(before[key], record[key])) continue;
+        show(key);
+      }
       refresh();
     },
     /**

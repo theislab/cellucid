@@ -22,6 +22,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const MODULES_DIR = fileURLToPath(
   new URL('../assets/js/app/ui/modules/', import.meta.url)
 );
@@ -126,7 +128,7 @@ test('every community annotation label is associated with the control it names',
       total += 1;
       if (site.declaresFor || site.nestsControl) continue;
       offenders.push(
-        `${path.relative(MODULES_DIR, file)}:${site.line} builds a <label> ` +
+        `${relativePath(MODULES_DIR, file)}:${site.line} builds a <label> ` +
         'with no for= and no nested control'
       );
     }
@@ -150,12 +152,12 @@ test('DOM ids come from the one owner rather than ad-hoc generators', () => {
     const source = readFileSync(file, 'utf8');
     if (/Math\.random\(\)/.test(source)) {
       offenders.push(
-        `${path.relative(MODULES_DIR, file)} mints ids with Math.random()`
+        `${relativePath(MODULES_DIR, file)} mints ids with Math.random()`
       );
     }
     if (/^function createDomId\s*\(/m.test(source) && !file.endsWith('dom.js')) {
       offenders.push(
-        `${path.relative(MODULES_DIR, file)} re-declares createDomId()`
+        `${relativePath(MODULES_DIR, file)} re-declares createDomId()`
       );
     }
   }

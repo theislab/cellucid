@@ -13,7 +13,7 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
 import { chooseNavigationMode, whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
@@ -35,7 +35,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // A phone opens on the plot: the panel these tests drive is opened from
   // its bar first, as a person does.
   await openPhoneSheet(page);
@@ -471,7 +471,7 @@ test.describe('on a phone', () => {
       await expect(page.locator('#box-step-controls')).toHaveCount(0);
       expect((await selectModeOf(page)).enabled).toBe(true);
       await page.keyboard.press('Escape');
-      expect((await selectModeOf(page)).enabled).toBe(false);
+      await expect.poll(async () => (await selectModeOf(page)).enabled).toBe(false);
       await expect(page.locator('#select-bar-mode'))
         .toHaveAttribute('aria-checked', 'false');
       expect(productErrors).toEqual([]);
@@ -542,8 +542,9 @@ test.describe('on a tablet in multiview', () => {
     // With Select mode off, a finger on that pane focuses it before moving
     // its camera, as a mouse press there does.
     await page.keyboard.press('Escape');
+    await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
     await page.keyboard.press('Escape');
-    expect((await selectModeOf(page)).enabled).toBe(false);
+    await expect.poll(async () => (await selectModeOf(page)).enabled).toBe(false);
     await touchGesture(page, [line(point, { x: point.x + 60, y: point.y + 40 })]);
     await expect.poll(focusOf).toBe(pointPane);
     expect(productErrors).toEqual([]);
@@ -629,8 +630,9 @@ test.describe('with a mouse', () => {
     });
     expect((await unifiedState(page)).candidates).toContain(point.cellIndex);
     await page.keyboard.press('Escape');
+    await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
     await page.keyboard.press('Escape');
-    expect((await selectModeOf(page)).enabled).toBe(false);
+    await expect.poll(async () => (await selectModeOf(page)).enabled).toBe(false);
     await expect(page.locator('#select-bar')).toBeHidden();
 
     // With Select mode off again, a plain drag orbits and selects nothing.

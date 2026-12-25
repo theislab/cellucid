@@ -23,7 +23,7 @@ import * as relayWorker from '../relay/worker.js';
 import { DEFAULT_RELAY_ORIGIN } from '../assets/js/app/agent/bridge/relay-client.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { parsePage } from './helpers/parsed-page.mjs';
-import { cellsRunning, readWorkflow } from './helpers/workflow.mjs';
+import { cellsRunning, readWorkflow, runsOf } from './helpers/workflow.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relative => readFileSync(path.join(ROOT, relative), 'utf8');
@@ -38,7 +38,7 @@ test('the relay bundle is what the web sources make now', async () => {
   assert.ok(current === expected, 'relay/generated/bundle.js is stale: run node scripts/generate-relay-bundle.mjs');
   const index = read('index.html');
   assert.equal(parsePage(index).querySelector('meta[name="cellucid-version"]').getAttribute('content'), RELAY_BUNDLE.appVersion);
-  assert.equal(RELAY_BUNDLE.appOrigin, 'https://www.cellucid.com');
+  assert.equal(RELAY_BUNDLE.appOrigin, 'https://app.cellucid.com');
   assert.ok(Object.isFrozen(RELAY_BUNDLE) && Object.isFrozen(RELAY_BUNDLE.tools));
 });
 
@@ -82,7 +82,7 @@ test('the relay bundle check is an npm script pinned to the annotation Worker\'s
   assert.equal(relay.match(/wrangler@[\d.]+/)[0], worker.match(/wrangler@[\d.]+/)[0]);
   // Once a run, on Linux, in the contract job.
   const workflow = readWorkflow('test.yml');
-  const once = Object.fromEntries(Object.keys(workflow.on).map(event => [event, ['Linux']]));
+  const once = Object.fromEntries(runsOf(workflow).map(run => [run, ['Linux']]));
   assert.deepEqual(cellsRunning(workflow, 'node', 'npm run test:relay-bundle'), once);
   const readme = read('relay/README.md');
   assert.ok(readme.includes('npx --yes wrangler@4.115.0'));

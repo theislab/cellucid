@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { setSimulatedGpu } from './helpers/device.mjs';
@@ -49,7 +49,7 @@ test.describe(`on a GPU that takes ${GPU_MS} ms a frame`, () => {
     const reports = async () => (await readReports()).map(report => report.kind);
     const readReports = await recordFrameCost(page);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     // 120 cells are below the ladder's first count (every level is every
     // cell), and the opening's framing holds every cell: nothing the page
     // could turn on would draw fewer, so no frame is asked for to measure it
@@ -85,7 +85,7 @@ test('level of detail turned on by a caller ends the opening\'s measurement; the
   // The start dataset is drawn on the fixture's fast GPU: nothing is
   // turned on.
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   // A caller of the viewer turns level of detail on at a forced level, and
   // the GPU turns slow; the next opening is drawn at that level.
@@ -132,7 +132,7 @@ test.describe('on a GPU whose time follows the cells drawn', () => {
     test.setTimeout(240_000);
     await recordFrameCost(page);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await loadSyntheticDataset(page, { pointCount: 200_000, pattern: 'atlas' });
     await expectPerformance(page, {
       lod: true,
@@ -167,7 +167,7 @@ test.describe('on the runner\'s own renderer', () => {
     test.setTimeout(600_000);
     const reports = await recordFrameCost(page);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     const rasterizer = classifyRasterizer(await pageRenderer(page));
     test.skip(rasterizer.kind === 'hardware', `the subject is a software renderer; ${rasterizer.reason}`);
     await loadSyntheticDataset(page, { pointCount: 1_000_000, pattern: 'atlas' });

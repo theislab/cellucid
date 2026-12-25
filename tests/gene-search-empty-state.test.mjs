@@ -32,7 +32,7 @@ test('a gene search with no match explains the dataset gene panel', () => {
   // It states, exactly, which list it searched: how many genes, named by what.
   assert.match(
     text,
-    new RegExp(`Searched the ${(6).toLocaleString()} genes of this dataset, named by its var index;`)
+    /Searched the 6 genes of this dataset, named by its var index;/
   );
   // It says where other names are chosen, naming no column it would guess.
   assert.match(text, /; another var column of the file \(symbols\) can name them instead\./);
@@ -143,7 +143,7 @@ test('the published gene count counts exported genes only', () => {
   const text = emptyState(dom).readText();
   assert.match(
     text,
-    new RegExp(`Searched the ${(3).toLocaleString()} genes of this dataset`)
+    /Searched the 3 genes of this dataset/
   );
 });
 
@@ -185,7 +185,7 @@ test('the empty state is announced through one persistent status region', () => 
   assert.match(region.textContent, /No gene matches your search/);
   assert.match(
     region.textContent,
-    new RegExp(`Searched the ${(6).toLocaleString()} genes of this dataset`)
+    /Searched the 6 genes of this dataset/
   );
 
   // The announcement is query-independent, so extending a no-match query does

@@ -31,9 +31,10 @@
  *   cellucid-r (where `CELLUCID_PYTHON`/`CELLUCID_RSCRIPT` name them) hold the
  *   same graph, layout, clusters and PAGA; a session's figures are read and
  *   left alone by the apply;
- * - the steps alone, kept in this browser, replay on the Garcia sample
+ * - the same steps alone, kept in this browser, replay on the Garcia sample
  *   (219,731 cells): every step runs there, on Garcia's own scVI latent, and
- *   PAGA is of Garcia's clusters.
+ *   PAGA is of Garcia's clusters (a test of its own: its computing takes as
+ *   long as the rest of the walk).
  *
  * The workflow with a real model is `live-agents/workflow4.spec.mjs`.
  */
@@ -45,7 +46,7 @@ import path from 'node:path';
 import { expect, test, closeContextWithApplicationRetirement } from './helpers/test.mjs';
 import { callsOfChat, observeProductErrors, openChat, sayAllowing, stepFacts } from './helpers/agent-chat.mjs';
 import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
-import { dismissWelcome, continueWhereLeftOff } from './helpers/welcome.mjs';
+import { expectStarted, continueWhereLeftOff } from './helpers/start.mjs';
 import { waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
@@ -71,7 +72,8 @@ const ASK = 'Cluster this atlas from its scVI latent, find each cluster\'s marke
 const CELL_TYPE = 'cell_type';
 
 // The cores this run may use (a job's cpuset, never the whole node's), as a person's browser has them: the walk
-// computes on Garcia's 219,731 cells too.
+// computes on Garcia's 219,731 cells too. The state it saves is waited for on a busy disk, where the page would
+// refuse the save after its five seconds.
 test.use({ device: { hardwareConcurrency: os.availableParallelism() } });
 
 /**
@@ -138,7 +140,7 @@ const headStep = async page => Number((await page.evaluate(() => window._celluci
 /** Open sample `id` from the served catalog and wait until every cell is open and the page is at rest. */
 async function openSample(page, server, { id, cells }) {
   await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=${id}&acceptance=agent-workflow4`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 180_000 }).toBe(cells);
   await waitForHistory(page);
   await whenActionsDone(page);
@@ -267,7 +269,7 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
   skipWithoutSample(test, 'he');
   skipWithoutSample(test, 'garcia');
 
-  test('on He from its scVI latent: the chain run by the agent, shown as cards, reopened, exported, shared, applied in Python and R, and replayed on Garcia', async ({ page, browser, browserName }, testInfo) => {
+  test('on He from its scVI latent: the chain run by the agent, shown as cards, reopened, exported, shared, and applied in Python and R', async ({ page, browser, browserName }, testInfo) => {
     test.setTimeout(12 * 60_000);
     const errors = observeProductErrors(page);
     await page.addInitScript(installWorkflowModel);
@@ -339,7 +341,7 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
       // again from its recipe (a diagnostic whose result's values are not here says so, and Make draws it).
       await whenHistoryKept(page);
       await page.goto(page.url(), { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
+      await expectStarted(page);
       await waitForHistory(page);
       await page.evaluate(watchLoadOrder);
       await continueWhereLeftOff(page);
@@ -361,12 +363,14 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
       // asks for its picture: the card draws when PAGA's values are here first, else says so and Make draws it.
       const plotLine = plotCard.locator('.chat-figure-status-text');
       await expect(plotLine).toHaveText(new RegExp(`^(After step ${step}|Not made here)$`));
-      const afterReload = await plotLine.textContent();
-      console.log(`[agent-workflow4] ${browserName} the diagnostic's card after the reload: ${afterReload}`);
-      if (afterReload === 'Not made here') {
-        await plotCard.locator('.chat-figure-action').click();
-        await expect(plotLine).toHaveText(`After step ${step}`);
-      }
+      // Looked at and pressed in one go: PAGA's values may land in between, which takes Make away.
+      const pressed = await plotCard.locator('.chat-figure-action').evaluate(make => {
+        if (make.hidden) return false;
+        make.click();
+        return true;
+      });
+      console.log(`[agent-workflow4] ${browserName} the diagnostic's card after the reload: ${pressed ? 'Make was pressed' : 'drawn'}`);
+      await expect(plotLine).toHaveText(`After step ${step}`);
       await expect.poll(() => pictureDrawn(plotCard)).toBe(true);
       await idle(page);
 
@@ -416,9 +420,11 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
         cards: [[viewId, 'shown'], [plotId, 'shown']], made: ['neighbors', 'umap', 'leiden', 'paga'],
       });
       expect(madeOnOpen, 'the load itself made the results its state needs').toEqual(expect.arrayContaining(['neighbors', 'umap', 'leiden']));
-      await idle(onOpen.page);
-      expect((await asPerson(onOpen.page, 'compute.list')).results.map(row => [row.method, row.state]), 'every result computed on open')
+      // The run that makes a result leaves the queue before the page takes the values in from the browser's storage
+      // (`computed-data.js` `make`), so the results are asked for until each stands; one the page never takes in stays not made.
+      await expect.poll(async () => (await asPerson(onOpen.page, 'compute.list')).results.map(row => [row.method, row.state]), 'every result computed on open')
         .toEqual([['neighbors', 'ready'], ['umap', 'ready'], ['leiden', 'ready'], ['paga', 'ready']]);
+      await idle(onOpen.page);
       await expect(onOpen.page.locator(`#agent-chat-log figure.chat-figure[data-figure="${plotId}"] .chat-figure-status-text`)).toHaveText(`After step ${step}`);
       expect(onOpen.errors).toEqual([]);
       await closeContextWithApplicationRetirement(onOpen.context);
@@ -450,8 +456,36 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
         }
         await rm(folder, { recursive: true, force: true });
       }
+      expect(errors).toEqual([]);
+    } finally {
+      await stopServing(server);
+    }
+  });
 
-      // 8. The steps alone, kept in this browser, replayed on Garcia: every step runs there.
+  test('its steps alone, kept in this browser, replayed on Garcia from Garcia\'s own scVI latent', async ({ page, browserName }) => {
+    test.setTimeout(12 * 60_000);
+    const errors = observeProductErrors(page);
+    const server = await serveDatasets({ held: [SAMPLES.he] });
+    try {
+      await openSample(page, server, HE);
+      const before = await headStep(page);
+      // The steps the agent takes above. A UMAP of few epochs is a step as one of many is, and is run again on
+      // Garcia's 219,731 cells.
+      const { arrays: ofGraph } = await asPerson(page, 'compute.neighbors', { use_rep: 'scvi' });
+      const graph = ofGraph.find(array => array.slot === 'obsp' && array.key.endsWith('connectivities')).key;
+      await asPerson(page, 'compute.umap', { graph, maxiter: 30, show: true });
+      const { arrays: ofLeiden } = await asPerson(page, 'compute.leiden', { graph, show: true });
+      const clusters = ofLeiden.find(array => array.slot === 'obs').key;
+      await asPerson(page, 'analysis.markers.set', { options: { groupBy: clusters } });
+      await asPerson(page, 'analysis.run', { analysis: 'markers' });
+      await asPerson(page, 'compute.paga', { graph, groups: clusters });
+      await asPerson(page, 'setting.set', { setting: 'paga-overlay-enabled', value: true });
+      await asPerson(page, 'color.by', { field: { source: 'obs', key: CELL_TYPE } });
+      await idle(page);
+      const steps = (await stepFacts(page)).filter(step => Number(step.id.slice(1)) > before);
+      expect(steps.filter(step => /^(compute|analysis)\./.test(step.type)).map(step => step.type))
+        .toEqual(expect.arrayContaining(['compute.neighbors', 'compute.umap', 'compute.leiden', 'analysis.run', 'compute.paga']));
+
       const plan = await asPerson(page, 'history.save', { content: 'steps', name: 'Workflow 4 on He' });
       await stopServing(server);
       const garcia = await serveDatasets({ held: [SAMPLES.garcia] });

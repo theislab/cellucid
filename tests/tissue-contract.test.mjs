@@ -249,7 +249,7 @@ function figuresOf(t, { state, client }) {
   };
   const viewer = {
     getAntialiasing: () => true, getCentroidFlags: () => ({ points: false, labels: false }), getLiveViewLabel: () => 'Live', getPointCount: () => N,
-    getPresentedScaleBarLength: () => bar.get('opening') ?? null, getPresentedSmoke: () => null, getPresentedTissueImages: () => null,
+    getPresentedScaleBarLength: () => bar.get('opening') ?? null, getPresentedSmoke: () => null, getPresentedTissueImages: () => null, isBackdropBehind: () => false,
     getPresentedViewState: presented, getFigureConnectivityEdges: () => null, getSnapshotViews: () => [], getViewLayout: () => ({ mode: 'grid', liveViewHidden: false }),
     getViewName: () => null,
     withBorrowedViewData: (_viewId, read) => read({

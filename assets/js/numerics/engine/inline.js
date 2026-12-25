@@ -89,7 +89,7 @@ export const STREAM_SLOTS = 2;
 
 /**
  * The kernels a program's units call, for the memory they point into (the
- * arena, or a memory of the worker's own: `scratch.js` `kernelScratchHere`):
+ * arena, or a small memory outside it: `scratch.js` `kernelScratchHere`):
  * the binary instantiated on it (the 64-bit build on a 64-bit memory), or
  * what a twin's factory makes of its buffer.
  *
@@ -404,6 +404,9 @@ function firstByteDifference(now, was, from, to) {
   return -1;
 }
 
+/** The bytes of a word the guard compares at once: the widest a script reads that tells every pattern of its bits apart (a float64 does not). */
+const WORD_BYTES = BigInt64Array.BYTES_PER_ELEMENT;
+
 /** The first word of `[from, to)` where `now` differs from `was`, or -1. */
 function firstWordDifference(now, was, from, to) {
   const a = now.subarray(from, to);
@@ -424,22 +427,22 @@ class WriteGuard {
     this.layout = layout;
     this.bytes = bytes;
     this.before = bytes.slice();
-    // The same bytes four at a time: the guard reads the whole arena after every unit, so it compares words and looks
+    // The same bytes a word at a time: the guard reads the whole arena after every unit, so it compares words and looks
     // at the bytes of a word only where the word differs or a range starts or ends inside it.
-    this.words = new Int32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4));
-    this.wordsBefore = new Int32Array(this.before.buffer, 0, Math.floor(this.before.byteLength / 4));
+    this.words = new BigInt64Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / WORD_BYTES));
+    this.wordsBefore = new BigInt64Array(this.before.buffer, 0, Math.floor(this.before.byteLength / WORD_BYTES));
   }
 
   /** The first byte of `[from, to)` that differs from the copy, or -1: the words wholly inside it, its edges by byte. */
   firstChange(from, to) {
     const { bytes, before, words, wordsBefore } = this;
-    const firstWord = Math.ceil(from / 4);
-    const endWord = Math.max(firstWord, Math.floor(to / 4));
-    const head = firstByteDifference(bytes, before, from, Math.min(to, firstWord * 4));
+    const firstWord = Math.ceil(from / WORD_BYTES);
+    const endWord = Math.max(firstWord, Math.floor(to / WORD_BYTES));
+    const head = firstByteDifference(bytes, before, from, Math.min(to, firstWord * WORD_BYTES));
     if (head >= 0) return head;
     const word = firstWordDifference(words, wordsBefore, firstWord, endWord);
-    if (word >= 0) return firstByteDifference(bytes, before, word * 4, word * 4 + 4);
-    return firstByteDifference(bytes, before, Math.max(from, endWord * 4), to);
+    if (word >= 0) return firstByteDifference(bytes, before, word * WORD_BYTES, (word + 1) * WORD_BYTES);
+    return firstByteDifference(bytes, before, Math.max(from, endWord * WORD_BYTES), to);
   }
 
   /** The call's units must declare bytes no other unit of the call declares (an output's scattered elements aside). */
@@ -558,7 +561,7 @@ function readOnly(specs, stream, slot, read, row) {
   const seen = shareBlock(specs, stream, slot, rects, row);
   const kept = shareBlock(specs, stream, slot, rects, row);
   const bytes = view => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  return { seen, unchanged: () => Object.keys(seen).every(part => bytes(seen[part]).every((byte, i) => byte === bytes(kept[part])[i])) };
+  return { seen, unchanged: () => Object.keys(seen).every(part => firstByteDifference(bytes(seen[part]), bytes(kept[part]), 0, seen[part].byteLength) < 0) };
 }
 
 /**

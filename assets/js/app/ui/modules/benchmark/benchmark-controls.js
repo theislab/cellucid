@@ -31,6 +31,7 @@ import { acceptField, refuseField } from '../../core/focus-field.js';
 import { settlePublishedDatasetUi } from '../../../dataset-reload-outcome.js';
 import { prepareUrlForDataSource } from '../../../url-state.js';
 import { copyText } from '../../../utils/clipboard.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { PLACES } from '../../../../words/place-names.js';
 import { syntheticRepresentations } from './representations.js';
 
@@ -362,7 +363,7 @@ export function initBenchmarkControls({
 
   /** Write a reading where it differs from the one shown, so a view at rest paints nothing. */
   const writeReading = (element, text) => {
-    if (element && element.textContent !== text) element.textContent = text;
+    if (element) writeText(element, text);
   };
 
   const renderBenchmarkStats = (stats, hpStats, datasetSnapshot) => {
@@ -1103,7 +1104,7 @@ export function initBenchmarkControls({
       bottleneckAnalyzeBtn.disabled = true;
       // The analysis turns the drawing's settings on and off: a report taken meanwhile would describe none of them.
       if (benchmarkReportBtn) benchmarkReportBtn.disabled = true;
-      bottleneckAnalyzeBtn.textContent = 'Analyzing…';
+      writeText(bottleneckAnalyzeBtn, 'Analyzing…');
       if (bottleneckProgress) bottleneckProgress.hidden = false;
       if (bottleneckResults) bottleneckResults.hidden = true;
 
@@ -1320,7 +1321,7 @@ export function initBenchmarkControls({
       } finally {
         bottleneckAnalyzeBtn.disabled = false;
         if (benchmarkReportBtn) benchmarkReportBtn.disabled = false;
-        bottleneckAnalyzeBtn.textContent = analyzeLabel;
+        writeText(bottleneckAnalyzeBtn, analyzeLabel);
       }
     }, { signal: applicationSignal });
   }

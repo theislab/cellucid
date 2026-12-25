@@ -11,7 +11,7 @@ import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
@@ -98,7 +98,7 @@ function observeProductErrors(page) {
 async function openComposition(page) {
   await serve(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator('#analysis-header-composition');
@@ -220,15 +220,11 @@ test('composition: its fields, counts without a condition, a test across samples
     await expect.poll(() => emptyAreas(modal)).toEqual([]);
     // Bars are drawn at any size: they fill what the view gives them, and it scrolls nowhere.
     // Sizes of the layout, which the view's scaling as it opens leaves alone.
-    const drawnIn = await modal.locator('.analysis-modal-plot-section').evaluate(section => {
+    await expect.poll(() => modal.locator('.analysis-modal-plot-section').evaluate(section => {
       const { paddingTop, paddingBottom } = getComputedStyle(section);
-      return {
-        room: section.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom), overflow: section.scrollHeight - section.clientHeight,
-        plot: section.querySelector('.js-plotly-plot').offsetHeight,
-      };
-    });
-    expect(Math.abs(drawnIn.plot - drawnIn.room)).toBeLessThanOrEqual(2);
-    expect(drawnIn.overflow).toBe(0);
+      const room = section.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+      return { fills: Math.abs(section.querySelector('.js-plotly-plot').offsetHeight - room) <= 2, overflow: section.scrollHeight - section.clientHeight };
+    })).toEqual({ fills: true, overflow: 0 });
     await modal.getByLabel('Plot', { exact: true }).selectOption({ label: 'Per sample' });
     await expect(modal.locator('.analysis-modal-plot .js-plotly-plot .boxlayer')).toHaveCount(1);
     // The analysis's display options stand beside the plot's, through a change of the plot's,
@@ -284,11 +280,10 @@ test('composition: its fields, counts without a condition, a test across samples
       const boxes = [...node.querySelectorAll('.boxlayer .trace path.box')].map(middle);
       return [...node.querySelectorAll('.scatterlayer .textpoint')].map(mark => Math.min(...boxes.map(box => Math.abs(box - middle(mark)))));
     });
-    await expect.poll(async () => (await middles()).length).toBe(4);
-    for (const away of await middles()) expect(away).toBeLessThan(1.5);
+    const overTheirBoxes = async () => (await middles()).map(away => away < 1.5);
+    await expect.poll(overTheirBoxes).toEqual([true, true, true, true]);
     await plot.locator('.legendtoggle').nth(1).click();
-    await expect.poll(async () => (await middles()).length).toBe(2);
-    for (const away of await middles()) expect(away).toBeLessThan(1.5);
+    await expect.poll(overTheirBoxes).toEqual([true, true]);
     await page.keyboard.press('Escape');
     await expect(modal).toHaveCount(0);
     await panel.locator('select[name="cellTypes"]').selectOption('cell_type');

@@ -94,7 +94,7 @@ test('its picture: a niche a row and a type a column, by share or against all th
     cells: { $array: Int32Array.of(60, 40), shape: [2] }, type_cells: { $array: Int32Array.of(50, 50, 0), shape: [3] },
   };
   const [diagnostic] = NICHES.diagnostics;
-  const drawn = choice => DIAGNOSTIC_BUILDERS[diagnostic.id].draw({}, diagnostic, {
+  const drawn = choice => DIAGNOSTIC_BUILDERS[diagnostic.id]({}, diagnostic, {
     method: NICHES, element: async () => ({ value }), choice, names: async (role, names) => (role === 'labels' ? ['rim', names[1]] : names),
   });
   const { plot, table, picks, notes } = await drawn({});

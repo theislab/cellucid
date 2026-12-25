@@ -15,7 +15,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
@@ -49,12 +49,13 @@ function dataset() {
 }
 
 /**
- * The plot as drawn once the viewer has settled: how many pixels are a
+ * The plot as drawn once what was asked of the page is applied and the viewer has settled: how many pixels are a
  * category's color exactly, and how many are that color mixed `TINT` of the
  * way to white, rounded to a byte (within half a byte of the exact mix in
  * every channel: a mix halfway between two bytes may round to either).
  */
 async function countColors(page, rgb) {
+  await whenActionsDone(page);
   return page.evaluate(async ([color, tint]) => {
     const { redrawnViewerPixels } = await import('/tests/browser/helpers/settled-frame.mjs');
     const pixels = await redrawnViewerPixels(window._cellucidViewer);
@@ -147,7 +148,7 @@ async function cellOf(page, code) {
 test('a highlight tints the other cells toward the background; the switch, a filter hiding it and Clear take the tint away', async ({ page }) => {
   await serveSyntheticCatalog(page, ROOT, dataset());
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#filter-count')).toHaveText(`Showing all ${CELLS.toLocaleString('en-US')} cells`);
   await page.locator('#categorical-field').selectOption({ label: 'organ' });
   // The look the pixels are read in: white paper, flat dots.

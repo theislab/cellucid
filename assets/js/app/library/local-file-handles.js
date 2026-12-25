@@ -42,6 +42,7 @@
 import { explainedFailure } from '../../data/data-source.js';
 import { readFolderHandle } from '../../data/local-folder.js';
 import { writeMade } from '../../data/kept/room.js';
+import { storageSilent } from '../../utils/indexed-db-open.js';
 import { indexedDbKeyValueStore } from '../../utils/indexed-db-store.js';
 import { askOnPress } from '../../utils/storage-wait.js';
 import { awaitPerson } from '../../utils/person-wait.js';
@@ -284,6 +285,27 @@ function reopenFailureOf(cause) {
   return 'unreadable';
 }
 
+/**
+ * Ask the person, inside their press, for leave to read the file or folder
+ * kept for `datasetId`, for a reader that comes later than a browser lets a
+ * press ask (`readKeptLocalFile`, which then finds it given, or says that it
+ * was not). Never throws.
+ *
+ * @param {string} datasetId
+ * @param {import('../../utils/indexed-db-store.js').KeyValueStore|null} [store]
+ * @returns {Promise<boolean>} Whether one is kept, or may be: the storage gave no answer
+ */
+export async function askToReadKept(datasetId, store = defaultStore()) {
+  try {
+    const record = await keptLocalFileInTime(datasetId, store);
+    if (record === null) return false;
+    if (await readPermissionOf(record) !== 'granted') await awaitPerson(Promise.resolve(record.handle.requestPermission({ mode: 'read' })));
+  } catch {
+    // The reader says why it cannot be read.
+  }
+  return true;
+}
+
 /** The failure of a reopen, saying why and what to do: choose it again. */
 function reopenFailure(reason, record, cause = null) {
   const choose = `Choose it with Open… › ${record.kind === 'folder' ? 'Folder…' : 'File…'}`;
@@ -374,6 +396,19 @@ export async function listLocalFiles(store = defaultStore()) {
       openedAt: Number.isFinite(value.openedAt) ? value.openedAt : 0,
     }))
     .sort((a, b) => b.openedAt - a.openedAt || (a.key < b.key ? -1 : 1));
+}
+
+/**
+ * `listLocalFiles` for a press that needs the handles, waited for by itself
+ * (`askOnPress`): rejects where the browser's storage gives no answer
+ * (`storageSilent`).
+ *
+ * @param {import('../../utils/indexed-db-store.js').KeyValueStore|null} [store]
+ */
+export async function readLocalFiles(store = defaultStore()) {
+  const listed = await askOnPress(() => listLocalFiles(store), null);
+  if (listed === null) throw storageSilent(DB_NAME);
+  return listed;
 }
 
 /**

@@ -80,13 +80,16 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
    * The continuous legend shows the field's state as it is now: its color
    * scale, switches and visible range (a change made by an undo, an agent or
    * a notebook reaches it here). Null while no continuous legend is drawn.
-   * @type {(() => void)|null}
+   * `another`: the field is another object now, in other values or of another view.
+   * @type {((options?: {another?: boolean}) => void)|null}
    */
   let syncContinuous = null;
   /**
-   * The continuous legend drawn: its field, and what its range sliders and
-   * notes were built from (`continuousBasisOf`); null while none is drawn.
-   * @type {{field: object, basis: {source: unknown, min: number, max: number, positiveMin: number|null}}|null}
+   * The continuous legend drawn: the field it shows, which fields that is of
+   * (obs or genes) and in which dataset; null while none is drawn. A field
+   * is one legend's by its key: a gene in other values (normalized), or in
+   * another view, is another object.
+   * @type {{field: object, source: unknown, dataset: unknown}|null}
    */
   let shownContinuous = null;
   // Counts change on every visibility frame; while the legend's panel is
@@ -125,16 +128,6 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
     displayOptionsContainer.hidden = !field;
   }
 
-  /** What a continuous legend's range sliders and notes are built from, beside its field: the rest follows the state (`syncContinuous`). */
-  function continuousBasisOf(model) {
-    return {
-      source: state.activeFieldSource,
-      min: model.stats?.min,
-      max: model.stats?.max,
-      positiveMin: model.positiveStats?.min ?? null,
-    };
-  }
-
   function render(field) {
     if (destroyed) return;
     if (!legendEl) return;
@@ -147,17 +140,17 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
     ) {
       throw new TypeError('Legend renderer requires an exact legend model');
     }
-    // A continuous field chosen again keeps its legend: drawn from the same
-    // data range, it follows the field's state in place, as after an undo.
-    if (model?.kind === 'continuous' && shownContinuous?.field === field) {
-      const basis = continuousBasisOf(model);
-      const shown = shownContinuous.basis;
-      if (Object.is(basis.source, shown.source) && Object.is(basis.min, shown.min)
-        && Object.is(basis.max, shown.max) && Object.is(basis.positiveMin, shown.positiveMin)) {
-        setDisplayOptionsVisibility(field);
-        syncContinuous?.();
-        return;
-      }
+    // A continuous field chosen again keeps its legend and follows the
+    // field's state in place, as after an undo, also in other values or in
+    // another view: a legend made anew would take a press, the open list of
+    // palettes and a bound half typed with it.
+    if (model?.kind === 'continuous' && shownContinuous !== null && shownContinuous.field.key === field.key
+      && shownContinuous.source === state.activeFieldSource && shownContinuous.dataset === state.getDatasetGeneration()) {
+      const another = shownContinuous.field !== field;
+      shownContinuous.field = field;
+      setDisplayOptionsVisibility(field);
+      syncContinuous?.({ another });
+      return;
     }
     renderLifecycleController.abort();
     renderLifecycleController = new AbortController();
@@ -183,7 +176,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       // legend): every change below is dispatched (`app/actions/`), and the
       // legend follows the state (`syncContinuous`).
       const source = state.activeFieldSource;
-      const fieldRef = () => ({ source, key: field.key });
+      const drawn = { field, source, dataset: state.getDatasetGeneration() };
+      const fieldRef = () => ({ source, key: drawn.field.key });
       // How the range sliders map onto values, re-drawn when the log switch
       // changes it (set with the range filter below).
       let remapSliders = null;
@@ -220,7 +214,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       // opens: a palette set elsewhere (an undo, an agent, a notebook) is
       // the one marked, and choosing the one marked changes nothing.
       function renderColormapMenu() {
-        const activeId = state.getLegendModel(field)?.colormap?.id ?? model.colormap?.id;
+        const activeId = state.getLegendModel(drawn.field)?.colormap?.id ?? model.colormap?.id;
         colormapMenu.innerHTML = '';
         colormapOptions.forEach((cm) => {
           const option = document.createElement('button');
@@ -381,8 +375,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       /** The bar's colors: another array where the scale is another, or starts elsewhere on another background. */
       let shownStops = null;
       function refreshColorbarLabels() {
-        if (destroyed || renderSignal.aborted || state.getActiveField() !== field) return;
-        const activeModel = state.getLegendModel(field);
+        if (destroyed || renderSignal.aborted || state.getActiveField() !== drawn.field) return;
+        const activeModel = state.getLegendModel(drawn.field);
         if (!activeModel || activeModel.kind !== 'continuous') return;
         const cMin = activeModel.colorbar?.min ?? activeModel.stats.min;
         const cMax = activeModel.colorbar?.max ?? activeModel.stats.max;
@@ -514,7 +508,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       // How many open cells a gene is read for, as a link to where that is
       // chosen (Session › Open data, `gene-read-control.js`).
       const geneReadLink = createGeneReadLink(state, renderSignal);
-      if (geneReadLink !== null) colorSection.appendChild(geneReadLink);
+      if (geneReadLink !== null) colorSection.appendChild(geneReadLink.root);
       // A diverging map over data spanning 0 is centered there: said here, or of two groups on another map, which side is which.
       const centreNote = document.createElement('p');
       centreNote.className = 'field-help legend-center-note';
@@ -526,13 +520,6 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       };
       syncCentreNote(model);
       colorSection.appendChild(centreNote);
-      // A column with no value among the open cells draws every cell as missing.
-      if (!Number.isFinite(model.stats?.min)) {
-        const emptyNote = document.createElement('p');
-        emptyNote.className = 'field-help legend-empty-note';
-        emptyNote.textContent = 'No value among the open cells: every cell is drawn gray, as missing.';
-        colorSection.appendChild(emptyNote);
-      }
       colorSection.appendChild(zeroGrayRow);
       colorSection.appendChild(createInfoRow(
         logSwitch.root,
@@ -545,14 +532,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
 
       // The bounds of the filter, exact: a slider moves one, a number box
       // types one, and only the bound moved changes (`legend/range-bounds.js`).
-      const dataRange = { min: model.stats.min, max: model.stats.max };
-      const scaleOf = activeModel => createRangeScale({
-        min: activeModel.stats.min,
-        max: activeModel.stats.max,
-        positiveMin: activeModel.positiveStats?.min ?? null,
-        log: Boolean(activeModel.logEnabled)
-      });
-      let sliderScale = scaleOf(model);
+      let dataRange = { min: model.stats.min, max: model.stats.max, positiveMin: model.positiveStats?.min ?? null };
+      let sliderScale = createRangeScale({ ...dataRange, log: Boolean(model.logEnabled) });
       const bounds = { min: model.filter.min, max: model.filter.max };
       const filterSection = document.createElement('div');
       filterSection.className = 'legend-section legend-filter';
@@ -762,11 +743,40 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         rangeDispatch.push({ field: fieldRef(), min: bounds.min, max: bounds.max });
       }
 
-      syncContinuous = () => {
-        if (destroyed || renderSignal.aborted || state.getActiveField() !== field) return;
+      /**
+       * The sliders and boxes stand for the range the field's values reach
+       * now: further once more cells are read, another one when a gene is
+       * shown in other values. Where it only reaches further, a bound moved
+       * and not filtered yet stays; the other is the filter's.
+       */
+      function followDataRange({ stats: { min, max }, positiveStats, logEnabled, filter }) {
+        const before = dataRange;
+        const positiveMin = positiveStats?.min ?? null;
+        if (min === before.min && max === before.max && positiveMin === before.positiveMin) return;
+        dataRange = { min, max, positiveMin };
+        sliderScale = createRangeScale({ ...dataRange, log: Boolean(logEnabled) });
+        if (min <= before.min && max >= before.max && !rangeDispatch.pending && resetsApplying === 0) {
+          if (bounds.min === shownFilter.min) bounds.min = filter.min;
+          if (bounds.max === shownFilter.max) bounds.max = filter.max;
+          shownFilter = { min: filter.min, max: filter.max };
+        }
+        showBounds();
+      }
+
+      syncContinuous = ({ another = false } = {}) => {
+        if (destroyed || renderSignal.aborted || state.getActiveField() !== drawn.field) return;
         refreshColorbarLabels();
+        // A bound moved and not filtered yet was of the values, or the view, before.
+        if (another) {
+          geneReadLink?.sync();
+          bounds.min = shownFilter.min;
+          bounds.max = shownFilter.max;
+          showBounds();
+        }
+        const activeModel = state.getLegendModel(drawn.field);
+        followDataRange(activeModel);
         if (rangeDispatch.pending || colorRangeDispatch.pending || resetsApplying > 0) return;
-        const filter = state.getLegendModel(field).filter;
+        const { filter } = activeModel;
         if (filter.min === shownFilter.min && filter.max === shownFilter.max) return;
         shownFilter = { min: filter.min, max: filter.max };
         bounds.min = filter.min;
@@ -777,14 +787,14 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       // The color scale's switch changes how the sliders map (log or not),
       // never the bounds.
       remapSliders = activeModel => {
-        sliderScale = scaleOf(activeModel);
+        sliderScale = createRangeScale({ ...dataRange, log: Boolean(activeModel.logEnabled) });
         showBounds();
       };
 
       setLiveFiltering(liveFilteringEnabled);
       // Rendering only reads state: the bounds shown are the filter's, exactly.
       showBounds();
-      shownContinuous = { field, basis: continuousBasisOf(model) };
+      shownContinuous = drawn;
     }
   }
 

@@ -13,7 +13,7 @@
  * @returns {string}
  */
 function normalizeForCompare(value) {
-  return String(value ?? '').trim().toLocaleLowerCase();
+  return String(value ?? '').trim().toLowerCase();
 }
 
 /**

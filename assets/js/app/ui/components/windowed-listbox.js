@@ -19,8 +19,16 @@
  * The active entry has the `active` class; which entry is the chosen value
  * (`selected`) and what choosing does are the caller's.
  *
+ * What is read while the list is open (other names of the genes, the other
+ * modalities) has its owner list the entries again. That goes through
+ * `whenNotPressed`, so the entry a person is pressing stays until they let go,
+ * and a person whose focus is on a message's button keeps it (`keepingFocus`).
+ *
  * @module ui/components/windowed-listbox
  */
+
+import { returnFocus } from '../core/kept-focus.js';
+import { createPressHold } from '../core/press-hold.js';
 
 /** Entries built at a time, when the list opens, scrolls or is arrowed. */
 const PAGE_ENTRIES = 100;
@@ -74,6 +82,8 @@ export function createWindowedListbox({
   let rowHeight = 0;
   /** The built options, in entry order: entries [windowStart, windowEnd). */
   let nodes = [];
+  /** Whether the list is changing what it holds: a focus that goes with what it takes away has not left it. */
+  let changing = false;
   const topSpacer = createSpacer();
   const bottomSpacer = createSpacer();
 
@@ -234,6 +244,25 @@ export function createWindowedListbox({
   }
 
   /**
+   * Change what the list holds. A message shown in it may hold a button or a
+   * link; the focus on one goes to its like in what is shown now, else back
+   * to the input: a list drawn again unasked loses nobody their place.
+   *
+   * @param {() => void} change
+   */
+  function keepingFocus(change) {
+    const controls = () => [...listbox.querySelectorAll('button, a[href]')];
+    const held = !listbox.hidden && listbox.contains(ownerDocument.activeElement) ? controls().indexOf(ownerDocument.activeElement) : null;
+    changing = true;
+    try {
+      change();
+    } finally {
+      changing = false;
+    }
+    if (held !== null) returnFocus(controls()[held] ?? input);
+  }
+
+  /**
    * List `entryCount` entries from the top, none active; the first page is
    * built. `note`: a line about the list, kept in sight below its entries. It
    * is no entry, so its owner says it to a screen reader.
@@ -245,7 +274,18 @@ export function createWindowedListbox({
     if (!Number.isSafeInteger(entryCount) || entryCount < 0) {
       throw new TypeError('Windowed listbox entry count must be a non-negative safe integer.');
     }
-    count = entryCount;
+    keepingFocus(() => {
+      empty();
+      count = entryCount;
+      if (count === 0) return;
+      listbox.replaceChildren(topSpacer, bottomSpacer, ...(note === null ? [] : [createNote(note)]));
+      showRange(0, PAGE_ENTRIES);
+    });
+  }
+
+  /** Take everything out of the list. */
+  function empty() {
+    count = 0;
     activeIndex = -1;
     windowStart = 0;
     windowEnd = 0;
@@ -255,12 +295,7 @@ export function createWindowedListbox({
     // longer one would otherwise build its next page unasked.
     listbox.scrollTop = 0;
     input.removeAttribute('aria-activedescendant');
-    if (count === 0) {
-      listbox.replaceChildren();
-      return;
-    }
-    listbox.replaceChildren(topSpacer, bottomSpacer, ...(note === null ? [] : [createNote(note)]));
-    showRange(0, PAGE_ENTRIES);
+    listbox.replaceChildren();
   }
 
   /**
@@ -271,9 +306,11 @@ export function createWindowedListbox({
    * @param {Node} node
    */
   function showMessage(node) {
-    reset(0);
-    listbox.dataset.message = '';
-    listbox.replaceChildren(node);
+    keepingFocus(() => {
+      empty();
+      listbox.dataset.message = '';
+      listbox.replaceChildren(node);
+    });
   }
 
   /**
@@ -312,7 +349,7 @@ export function createWindowedListbox({
 
   listbox.addEventListener('mousedown', event => event.preventDefault(), { signal });
   const leave = event => {
-    if (event.relatedTarget !== input && !listbox.contains(event.relatedTarget)) onLeave();
+    if (!changing && event.relatedTarget !== input && !listbox.contains(event.relatedTarget)) onLeave();
   };
   input.addEventListener('focusout', leave, { signal });
   // A message shown in the list may hold a button (`showMessage`).
@@ -339,6 +376,8 @@ export function createWindowedListbox({
   return {
     reset,
     showMessage,
+    /** Runs what lists the entries again unasked: now, or once a press in the list has ended (the last one asked for). */
+    whenNotPressed: createPressHold(listbox, signal),
     setActive,
     handleKeydown,
     getActiveIndex: () => activeIndex,

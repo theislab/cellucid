@@ -8,6 +8,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { expect } from './test.mjs';
+import { whenNotified } from './what-pages-said.mjs';
 
 /**
  * The next "Save AnnData with this state…" `page` starts, armed before it
@@ -76,7 +77,7 @@ export async function saveAnnDataCopy(page, browserName) {
   await expect(where.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   expect(await ended(), 'the save ended without a failure').toBeNull();
-  await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
+  await whenNotified(page, /Saved .*\.zarr\.zip/);
   if (!dialog) return readFile(await (await downloaded).path());
   const base64 = await page.evaluate(async () => {
     const name = window.__copyNames.at(-1);

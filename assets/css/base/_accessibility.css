@@ -127,6 +127,20 @@
     background: CanvasText !important;
   }
 
+  /* The logo's letters follow the theme's ground, whichever theme the app is
+     in. */
+  @media (prefers-color-scheme: light) {
+    :is(.brand-logo, .sidebar-logo) {
+      content: url("../../img/cellucid-logo.svg?v=2b3303c1e17e") !important;
+    }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :is(.brand-logo, .sidebar-logo) {
+      content: url("../../img/cellucid-logo-dark.svg?v=f39d154b4252") !important;
+    }
+  }
+
   /* An arrow is two sides of a box, the other two transparent: a color the
      theme would draw. */
   .accordion-section summary::before,

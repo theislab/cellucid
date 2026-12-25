@@ -110,8 +110,8 @@
  *   from arrays in hand or handed over by a kernel run (a handoff's port
  *   transferred) and answers its digest; `computedFinish(write, {recipe,
  *   method, summary, made})` its record; `computedAbort(write)` drops it;
- *   `computedRecord(id, code)` answers `{id, code, method, elements}` of a kept result, each element with the digest
- *   of its values, or null, with no claim;
+ *   `computedRecord(id, code, {pressed})` answers `{id, code, method, elements}` of a kept result, each element with the
+ *   digest of its values, null for one that is not kept, or undefined while the browser's storage gives no answer, with no claim;
  *   `computedRead(id, {slot, key, modality}, {code, columns, rows})` answers one
  *   element whole, or some columns or rows of a table (`{parts, literals}`,
  *   the arrays transferred); `computedRefer(holder,
@@ -275,6 +275,13 @@
  *   reads, requests, bytes fetched, chunks decoded, progress, outcome), live
  *   while it runs (at most every `ACTIVITY_INTERVAL_MS`) and once when it ends.
  *
+ * - A computed result that waited for the browser's storage no longer does
+ *   (`kept/computed-store.js` `keep`): `{event: 'computed-settled', id, code,
+ *   path, noRoom, waits, againMs}`, where it is kept (null: in memory) and
+ *   how long it lasts (`kept/computed-format.js` `lastsAs`).
+ * - The browser's storage answers after computed results were looked for
+ *   while it did not: `{event: 'computed-answered'}`. A result that a mount
+ *   found not made may be there.
  * - A single-stream file (an R object, a MatrixMarket folder) is read once
  *   into a store kept for the tab's life (`anndata/transcode/`):
  *   `{event: 'transcoded', directory, state}` says where (`writing` when
@@ -291,7 +298,7 @@
  *   `{choice: request, answer}` or `{choice: request, error}`.
  * - A remote file behind a sign-in or an expiring link (Google Drive,
  *   OneDrive) names its access, `{provider, ref, stale, changed, unreadable,
- *   limited, versioned}` (`sources/access.js`); the page owns it.
+ *   limited, versioned, copy}` (`sources/access.js`); the page owns it.
  *   The worker asks the page for the URL and headers to read from with
  *   `{event: 'source-access', request, provider, ref, refresh}` and is
  *   answered `{sourceAccess: request, target}` (`{url, headers?, expiresAt?}`)
@@ -344,7 +351,9 @@ import { namedTotalsAgree } from './anndata/reader/named-totals.js';
 import { heldPassWithin } from './anndata/reader/held-passes.js';
 import { describeAnnDataStore } from './anndata/probe.js';
 import { readDroplets } from './anndata/droplets.js';
+import { accessesOf } from './sources/access.js';
 import { keptAbout } from './anndata/transcode/kept-format.js';
+import { lastsAs } from './kept/computed-format.js';
 import { createComputedStore } from './kept/computed-store.js';
 import { createOpaqueId } from '../utils/opaque-id.js';
 import { linkIdentity } from '../formats/io/link-credentials.js';
@@ -790,6 +799,17 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   const accesses = new Map();
   const accessRequests = new Map();
   let nextAccessRequest = 1;
+  /**
+   * How long an opening of `source` waits for this browser's storage: what
+   * its page left of the budget (`storageMs`). What is kept of a file opened
+   * from this browser's copy is waited for beyond that, until the storage
+   * answers or its host may be read, whichever is first.
+   */
+  const waitForStorage = (source, storageMs) => {
+    const copy = accessesOf(source).find(access => access.copy === true) ?? null;
+    storageWaitOf().orElse(copy === null ? null : () => sourceAccess(copy).target({ refresh: false, patient: true }));
+    if (storageMs !== null) storageWaitOf().startFrom(storageMs);
+  };
   const sourceAccess = descriptor => {
     const ref = descriptor?.ref;
     if (typeof ref !== 'string' || ref === '' || typeof descriptor.provider !== 'string') {
@@ -805,10 +825,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         isChanged: status => changed.has(status),
         unreadable: typeof descriptor.unreadable === 'string' ? descriptor.unreadable : null,
         limited: typeof descriptor.limited === 'string' ? descriptor.limited : null,
-        target: ({ refresh }) => new Promise((resolve, reject) => {
+        target: ({ refresh, patient = false }) => new Promise((resolve, reject) => {
           const request = nextAccessRequest++;
           accessRequests.set(request, { resolve, reject });
-          post({ event: 'source-access', request, provider: descriptor.provider, ref, refresh });
+          post({ event: 'source-access', request, provider: descriptor.provider, ref, refresh, ...(patient ? { patient } : {}) });
         }),
         confirmUnreadable: () => new Promise((resolve, reject) => {
           const request = nextAccessRequest++;
@@ -1193,7 +1213,15 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   const computedStore = () => {
     if (computedOf === null) throw Object.assign(new Error('No AnnData file is open in the reader.'), { code: 'reader-no-file-open' });
     // Between the pieces of an array being stored, what the page waits for is read.
-    computed ??= createComputedStore({ ...computedOf, betweenPieces: () => reader?.yieldToForeground() ?? Promise.resolve() });
+    computed ??= createComputedStore({
+      ...computedOf,
+      betweenPieces: () => reader?.yieldToForeground() ?? Promise.resolve(),
+      onSettled: record => {
+        reader?._resultSettled(record);
+        post({ event: 'computed-settled', id: record.id, code: record.code, path: record.path, ...lastsAs(record) });
+      },
+      onAnswered: () => post({ event: 'computed-answered' }),
+    });
     // What the reader presents of the computed results, it opens from this store.
     if (reader !== null) reader.computed = computed;
     return computed;
@@ -1407,9 +1435,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     computedDropSpill: (_context, id) => computedStore().dropSpill(id),
     // Whether the values of a code of a result (without one, any) are kept, asked with no claim: nothing is held,
     // locked or written.
-    computedRecord: async (_context, id, code) => {
-      const record = await computedStore().record(id, code);
-      return record === null ? null : {
+    computedRecord: async (_context, id, code, options) => {
+      const record = await computedStore().record(id, code, options);
+      return record == null ? record : {
         id: record.id, code: record.code, method: record.method, elements: record.elements.map(({ slot, key, modality = null, digest }) => ({ slot, key, modality, digest })),
       };
     },
@@ -1513,7 +1541,6 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       source: sent = null, heldSource = false, expect = null, fromLink = false, cellSubset = null, tab = null, reopen = false, hostLink = null,
       resumed = false, title = null, handed = [], storageMs = null, droplets = null,
     }) {
-      if (storageMs !== null) storageWaitOf().startFrom(storageMs);
       // Read again with other cells (`AnnDataReaderClient.reopenCells`): the
       // source is the one this worker holds, not a copy of it sent again. A
       // file picked from this computer, copied to this worker a second
@@ -1523,6 +1550,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         throw Object.assign(new Error('The reader holds no dataset to read again with other cells.'), { code: 'reader-nothing-to-reopen' });
       }
       const source = heldSource ? openSource : sent;
+      waitForStorage(source, storageMs);
       // Only the newest opening is kept: one asked for before it stops now.
       const opening = { stop: new AbortController() };
       newestOpening?.stop.abort(cancelled('superseded', 'A newer opening of the dataset superseded this one.'));
@@ -1771,7 +1799,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
      * if any, is untouched.
      */
     async describe({ signal }, { source, expect = null, tab = null, title = null, opensAs = null, storageMs = null }) {
-      if (storageMs !== null) storageWaitOf().startFrom(storageMs);
+      waitForStorage(source, storageMs);
       // A catalog's files are on a web host: its refusals advise as a link's.
       const opened = await openDatasetStore({ source, expect, fromLink: true, droplets: 'every' }, {
         decodedChunkCacheBytes: 0,
@@ -2257,6 +2285,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       leaving = true;
       tellTotals.cancel();
       cancel(leave, 'closed', 'The reader was closed.');
+      // Nobody waits for what is kept of its file any more.
+      storageWaitOf().orElse(null);
       for (const controller of running.values()) controller.abort(cancelled('closed', 'The reader was closed.'));
       stopMatrixShare('page-left');
       setLaterMatrices(null, 'page-left');

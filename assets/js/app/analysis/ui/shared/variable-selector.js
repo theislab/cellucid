@@ -57,6 +57,9 @@ const TYPES = Object.freeze({
   categorical: VariableType.CATEGORICAL_OBS, continuous: VariableType.CONTINUOUS_OBS, gene: VariableType.GENE_EXPRESSION
 });
 
+/** @param {ReadonlyArray<{key: string, label?: string}>} a @param {ReadonlyArray<{key: string, label?: string}>} b */
+const sameChoices = (a, b) => a.length === b.length && a.every((choice, at) => choice.key === b[at].key && choice.label === b[at].label);
+
 /**
  * VariableSelectorComponent Class
  *
@@ -74,6 +77,7 @@ class VariableSelectorComponent {
    * @param {string} [options.idPrefix='var-selector'] - Prefix used to generate unique element IDs
    * @param {((gene: string, signal: AbortSignal) => Promise<unknown>)|null} [options.prefetchGene] - Loads a gene about
    *   to be chosen (default: one of the gene list; null: none is loaded before it is chosen)
+   * @param {() => void} [options.onNaming] - Enter on a gene waits for names still read (`naming`)
    */
   constructor(options) {
     this.dataLayer = options.dataLayer;
@@ -89,8 +93,13 @@ class VariableSelectorComponent {
       ? async (gene, signal) => (this.dataLayer.getVariableInfo('gene_expression', gene) === null ? null
         : this.dataLayer.ensureGeneExpressionLoaded(gene, { signal, priority: 'low' }))
       : options.prefetchGene;
+    this.onNaming = options.onNaming ?? (() => {});
     /** The gene list shown, while one is. @type {ReturnType<typeof createGeneExpressionSelector>|null} */
     this._geneList = null;
+    /** The genes that list offers, and what it finds them by. @type {{entries: ReadonlyArray<{key: string, label?: string}>, identities: Object}|null} */
+    this._genesListed = null;
+    /** What the lists drawn offer (`_offered`); null where what is shown is no list. @type {string|null} */
+    this._drawn = null;
     this._destroyed = false;
 
     // State
@@ -126,8 +135,10 @@ class VariableSelectorComponent {
    * Render the variable selector (two-step flow)
    */
   render() {
-    this.container.innerHTML = '';
+    this.container.replaceChildren();
+    this._geneList?.destroy();
     this._geneList = null;
+    this._drawn = null;
 
     try {
       // Step 1: Type selector
@@ -137,6 +148,7 @@ class VariableSelectorComponent {
       if (this._selectedType) {
         this._renderVariableSelector();
       }
+      if (this._selectedType !== 'gene' || this._geneList !== null) this._drawn = this._offered();
     } catch (err) {
       console.error('[VariableSelectorComponent] Failed to render:', err);
       this.container.replaceChildren(createStatusLine({
@@ -182,6 +194,29 @@ class VariableSelectorComponent {
       control: select,
       className: 'field-select'
     }));
+  }
+
+  /**
+   * What the lists offer, in one text: the kinds, and the fields of the kind chosen with whether the one held is
+   * among them. Two times the same is the same lists. The genes are compared for themselves (`refresh`).
+   */
+  _offered() {
+    const type = this._selectedType;
+    const fields = type === '' || type === 'gene' ? null : this.dataLayer.getAvailableVariables(TYPES[type]).map(({ key }) => key);
+    const held = this._currentSelection.variable;
+    return JSON.stringify([this.allowedTypes.map(kind => this._labelOf(kind)), type, fields, fields === null || !held || fields.includes(held) ? null : held]);
+  }
+
+  /** Whether the lists drawn stand for what there is now; the genes themselves aside, which their list takes in place. */
+  _offersTheSame() {
+    if (this._drawn === null) return false;
+    try {
+      return this._drawn === this._offered()
+        && (this._geneList === null || this._genesListed.identities === geneIdentities(this.dataLayer.state?.varData));
+    } catch {
+      // Drawing them says what is wrong.
+      return false;
+    }
   }
 
   /** What a kind of variable is called: the genes of a dataset that measured proteins too are listed with them. */
@@ -257,7 +292,7 @@ class VariableSelectorComponent {
    */
   _renderGeneSelector() {
     const { entries: geneVars, features, read } = this.dataLayer.geneChoices();
-    if (!read) this._readOtherModalities();
+    const listing = read ? null : this._readOtherModalities();
 
     if (geneVars.length === 0) {
       const state = this.dataLayer.state;
@@ -286,10 +321,11 @@ class VariableSelectorComponent {
       ? this._currentSelection.variable
       : '';
 
+    const identities = geneIdentities(this.dataLayer.state?.varData);
     this._geneList = createGeneExpressionSelector({
       genes: geneVars,
       features,
-      identities: geneIdentities(this.dataLayer.state?.varData),
+      identities,
       selectedValue,
       label: '', // No label needed - type already shown in first dropdown
       ariaLabel: this._labelOf('gene'),
@@ -297,21 +333,35 @@ class VariableSelectorComponent {
       onChange: (variable) => this._handleVariableChange(VariableType.GENE_EXPRESSION, variable),
       prefetch: this.prefetchGene,
       findNames: (names, options) => this.dataLayer.state.findGeneNamesChoice(names, options),
-      readNames: readCommonNames
+      readNames: readCommonNames,
+      listing,
+      onNaming: this.onNaming
     });
 
+    this._genesListed = { entries: geneVars, identities };
     this.container.appendChild(this._geneList.root);
+  }
+
+  /** Offer the genes there are now in the list shown, where they are others: a search under way in it goes on. */
+  _listGenes() {
+    const choices = this.dataLayer.geneChoices();
+    const { entries } = this._genesListed;
+    this._genesListed = { ...this._genesListed, entries: choices.entries };
+    if (!sameChoices(entries, choices.entries)) this._geneList.list(choices);
+    return choices;
   }
 
   /**
    * Read the names of the other modalities' features, which the gene list
    * holds from then on: a search under way in it goes on.
+   *
+   * @returns {Promise<void>} Once they are listed, or why not is said
    */
   _readOtherModalities() {
-    this.dataLayer.state.otherFeatures().then(() => {
+    return this.dataLayer.state.otherFeatures().then(() => {
       if (this._destroyed || this._selectedType !== 'gene') return;
       if (this._geneList === null) this.render();
-      else this._geneList.list(this.dataLayer.geneChoices());
+      else this._listGenes();
     }, error => {
       if (!isQuietFailure(error)) reportActionFailure(error, { category: 'analysis' });
     });
@@ -395,10 +445,30 @@ class VariableSelectorComponent {
   }
 
   /**
-   * Refresh variable lists (call when data changes)
+   * Offer what there is to choose from now (the fields, the genes, their
+   * names). Lists that offer the same stay as they are, and the genes' own
+   * list takes other genes in place: a gene half typed, the focus and a press
+   * hold when something else on the page changed.
    */
   refresh() {
-    this.render();
+    if (!this._offersTheSame()) {
+      this.render();
+      return;
+    }
+    if (this._geneList === null) return;
+    const { entries, read } = this._listGenes();
+    if (entries.length === 0) this.render();
+    else if (!read) this._readOtherModalities();
+  }
+
+  /** Settles once a gene entered that waits for names still read is chosen, or nothing is; null when none waits. */
+  naming() {
+    return this._geneList?.naming() ?? null;
+  }
+
+  /** Choose nothing by a gene entered that waits. */
+  giveUp() {
+    this._geneList?.giveUp();
   }
 
   /**
@@ -406,11 +476,12 @@ class VariableSelectorComponent {
    */
   destroy() {
     this._destroyed = true;
+    this._geneList?.destroy();
     this._unsubscribeGenesListed?.();
     this._unsubscribeGenesListed = null;
     this._selectedType = '';
     this._currentSelection = { type: '', variable: '' };
-    this.container.innerHTML = '';
+    this.container.replaceChildren();
   }
 }
 
@@ -435,9 +506,10 @@ export function createVariableSelectorComponent(options) {
  * @param {string} of.idPrefix
  * @param {((gene: string, signal: AbortSignal) => Promise<unknown>)|null} [of.prefetchGene]
  * @param {string} [of.startType] - The kind it opens on, before a value is chosen (default: none)
- * @returns {{root: HTMLElement, set: (value: {type: string, key: string}|null) => void, refresh: () => void, destroy: () => void}}
+ * @param {() => void} [of.onNaming] - Enter on a gene waits for names still read (`naming`)
+ * @returns {{root: HTMLElement, set: (value: {type: string, key: string}|null) => void, refresh: () => void, naming: () => Promise<void>|null, handOn: () => void, destroy: () => void}}
  */
-export function createVariableControl({ dataLayer, entry, value, onChange, idPrefix, prefetchGene, startType = null }) {
+export function createVariableControl({ dataLayer, entry, value, onChange, idPrefix, prefetchGene, startType = null, onNaming = undefined }) {
   const root = document.createElement('div');
   root.className = 'control-block';
   const kinds = { categorical_obs: 'categorical', continuous_obs: 'continuous', gene_expression: 'gene' };
@@ -448,6 +520,7 @@ export function createVariableControl({ dataLayer, entry, value, onChange, idPre
     idPrefix,
     typeLabel: entry.label,
     prefetchGene,
+    onNaming,
     onVariableChange: () => {
       const selected = selector.getSelectedVariable();
       onChange(selected.type && selected.variable ? { type: selected.type, key: selected.variable } : null);
@@ -460,5 +533,5 @@ export function createVariableControl({ dataLayer, entry, value, onChange, idPre
     else selector.setSelectedVariable(next.type, next.key);
   };
   set(value);
-  return { root, set, refresh: () => selector.refresh(), destroy: () => selector.destroy() };
+  return { root, set, refresh: () => selector.refresh(), naming: () => selector.naming(), handOn: () => selector.giveUp(), destroy: () => selector.destroy() };
 }

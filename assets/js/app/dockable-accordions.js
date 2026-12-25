@@ -15,6 +15,7 @@ import { ActionRefused } from './actions/dispatcher.js';
 import { quoteName } from './actions/targets/names.js';
 import { createShape } from './ui/components/shape.js';
 import { sectionStepName } from './state-serializer/ui-controls.js';
+import { writeText } from './utils/dom-utils.js';
 
 const DRAG_THRESHOLD_PX = 6;
 const DETACH_DISTANCE_PX = 30;     // Distance from sidebar right edge to detach
@@ -234,7 +235,8 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
    * window, along the bottom (there never more than half the height: a chat
    * as tall as a short window would leave the windows none). No window is put
    * over them, so none is ever covered; a phone's window sheets stand on the
-   * bar (`--phone-bar-space`), and its chat is reached with them closed; a
+   * bar (`--phone-bar-space`) and leave the strip at the top of the screen
+   * (`--phone-strip`), and its chat is reached with them closed; a
    * floated panel as tall as the screen would otherwise cover the open
    * panel's close button.
    *
@@ -534,7 +536,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     const text = floating.length === 1
       ? `Dock ${sectionTitle(floating[0])}`
       : `Dock all ${floating.length} panels`;
-    button.textContent = text;
+    writeText(button, text);
     button.title = `${text} back into the sidebar`;
     button.setAttribute('aria-label', `${text} back into the sidebar`);
   }

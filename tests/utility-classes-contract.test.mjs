@@ -14,6 +14,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WRITTEN = /(?:\bclass(?:Name)?\s*[:=]\s*|\bclassList\.\w+\(\s*)(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/g;
 
@@ -62,7 +64,7 @@ test('every utility class is worn by an element of a page or a module', () => {
   const unworn = [];
   for (const file of filesUnder(path.join(ROOT, 'assets', 'css', 'utilities'), ['.css'])) {
     for (const name of classesStyled(readFileSync(file, 'utf8'))) {
-      if (!written.has(name)) unworn.push(`${path.relative(ROOT, file)} .${name}`);
+      if (!written.has(name)) unworn.push(`${relativePath(ROOT, file)} .${name}`);
     }
   }
   assert.deepEqual(unworn, [], 'no page and no module gives an element this class: drop its rule');

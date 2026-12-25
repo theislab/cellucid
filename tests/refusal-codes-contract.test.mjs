@@ -32,6 +32,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ACTION_REFUSAL_CODES } from '../assets/js/app/actions/refusal-codes.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { countRaised, findCodeOnlyChecks, findWrappingRefusals } from './helpers/refusal-causes.mjs';
 import { findRefusalPhraseChecks, phraseChecksOfFile } from './helpers/refusal-phrase-checks.mjs';
 import { findRefusalSentences } from './helpers/refusal-sentences.mjs';
@@ -70,7 +71,7 @@ test('no test tells a refusal apart by the words of its message', async () => {
   const found = [];
   for (const file of await scriptFiles(TESTS)) {
     for (const { line, phrase } of await phraseChecksOfFile(file, TESTS)) {
-      found.push(`${path.relative(REPOSITORY_ROOT, file)}:${line} /${phrase.slice(0, 60)}/`);
+      found.push(`${relativePath(REPOSITORY_ROOT, file)}:${line} /${phrase.slice(0, 60)}/`);
     }
   }
   assert.deepEqual(
@@ -100,7 +101,7 @@ test('a rule has one code wherever it is checked', async () => {
     for (const { line, code, sentence } of findRefusalSentences(await textOf(file))) {
       if (!codes.has(sentence)) codes.set(sentence, new Map());
       const at = codes.get(sentence);
-      at.set(code, [...(at.get(code) ?? []), `${path.relative(REPOSITORY_ROOT, file)}:${line}`]);
+      at.set(code, [...(at.get(code) ?? []), `${relativePath(REPOSITORY_ROOT, file)}:${line}`]);
     }
   }
   assert.ok(codes.size > 0, 'The scan reads the refusals.');
@@ -114,7 +115,7 @@ test('a check of a refusal that wraps another asserts what it wraps', async () =
   const wrapping = new Map();
   for (const file of modules) {
     for (const { line, code } of findWrappingRefusals(await textOf(file))) {
-      wrapping.set(code, [...(wrapping.get(code) ?? []), `${path.relative(REPOSITORY_ROOT, file)}:${line}`]);
+      wrapping.set(code, [...(wrapping.get(code) ?? []), `${relativePath(REPOSITORY_ROOT, file)}:${line}`]);
     }
   }
   assert.ok(wrapping.size > 0, 'The scan reads the refusals that wrap another.');
@@ -130,7 +131,7 @@ test('a check of a refusal that wraps another asserts what it wraps', async () =
     for (const { line, code } of findCodeOnlyChecks(await textOf(file))) {
       // A code also raised where nothing is wrapped names a rule there, which the check may mean.
       if (wrapping.has(code) && raised.get(code) === wrapping.get(code).length) {
-        bare.push(`${path.relative(REPOSITORY_ROOT, file)}:${line} ${code} (${wrapping.get(code).join(', ')})`);
+        bare.push(`${relativePath(REPOSITORY_ROOT, file)}:${line} ${code} (${wrapping.get(code).join(', ')})`);
       }
     }
   }

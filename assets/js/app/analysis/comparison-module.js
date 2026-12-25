@@ -38,6 +38,7 @@ import { GeneUnavailableError, describeUnavailableGene } from '../utils/gene-loo
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { lowerFirst } from '../../utils/text-case.js';
 import { createListenerSet } from '../../utils/listener-set.js';
+import { writeText } from '../utils/dom-utils.js';
 import { createShape } from '../ui/components/shape.js';
 
 /** @typedef {import('./ui/analysis-ui-manager.js').AnalysisUIManager} AnalysisUIManager */
@@ -410,7 +411,7 @@ export class ComparisonModule {
     const show = () => {
       const title = this._modeToggleContainer?.querySelector(`#analysis-header-${rowId} .disclosure-title`);
       const held = count();
-      if (title) title.textContent = held === 0 ? row.title : `${row.title} (${formatCount(held)})`;
+      if (title) writeText(title, held === 0 ? row.title : `${row.title} (${formatCount(held)})`);
     };
     this._rowCounts.set(rowId, show);
     show();

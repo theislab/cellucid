@@ -1,7 +1,7 @@
 /**
  * A file or folder opened from this computer reopens with one click, where the
  * browser hands the page a handle of it (Chromium): after
- * a reload, from the start's window, and when a session saved on it is
+ * a reload, from the empty viewer, and when a session saved on it is
  * loaded. The click is what lets the browser ask for leave to read it again;
  * what the browser already lets be read opens without one: by itself behind
  * the window, and for a session saved on it. Firefox and WebKit give no
@@ -32,7 +32,7 @@ import {
   chooseSessionFile,
   readRecord,
 } from './helpers/dataset-loading.mjs';
-import { dismissWelcome, publishSite, shownWelcome, visitSite } from './helpers/welcome.mjs';
+import { expectStarted, holdStart, publishSite, startWays, visitSite } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { answerPickers as answerPickersWith, pickWithFileItem } from './helpers/local-file-pickers.mjs';
 import { appUrl } from './helpers/origins.mjs';
@@ -57,7 +57,7 @@ function answerPickers(page) {
 
 async function reload(page) {
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
 }
 
@@ -75,6 +75,14 @@ async function expectFileToReopen(page) {
   })).toHaveLength(1);
 }
 
+/** The dataset `name` is the last opened that My datasets keeps: what the next visit starts from. */
+async function expectKeptAsLast(page, name) {
+  await expect.poll(() => page.evaluate(async () => {
+    const { listMyDatasets } = await import('/assets/js/app/library/my-datasets.js');
+    return (await listMyDatasets())[0]?.name ?? null;
+  })).toBe(name);
+}
+
 function offer(page, text) {
   return page.locator('#notification-center .notification').filter({ hasText: text });
 }
@@ -85,20 +93,19 @@ async function restores(page) {
   return new Set(notifications.filter(entry => /Session fully restored/.test(entry.text)).map(entry => entry.id)).size;
 }
 
-test('a file picked in the start\'s window is first in it at the next visit, and its click reopens it', async ({ page, browserName }) => {
+test('a file picked in the empty viewer is first there at the next visit, and its click reopens it', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', CHROMIUM_ONLY);
   await answerPickers(page);
   const productErrors = await observePage(page);
   await publishSite(page);
   await visitSite(page);
-  await shownWelcome(page).locator('.start-open-file').click();
-  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await startWays(page).locator('.start-open-file').click();
   await expectSettledOn(page, H5AD);
   // The picker shows every file: a filter would hide those whose ending it refuses (a session file's).
   expect(await page.evaluate(() => window.__pickerAsked)).toEqual([null]);
   await expectFileToReopen(page);
 
-  const first = shownWelcome(page).locator('.start-recent-row').first();
+  const first = startWays(page).locator('.start-recent-row').first();
   await visitSite(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
   await expect(page.locator('#dataset-name')).toHaveText(NONE.name);
@@ -107,6 +114,15 @@ test('a file picked in the start\'s window is first in it at the next visit, and
   await expectSettledOn(page, H5AD);
   // Asked once, for reading, inside the click.
   expect(await page.evaluate(() => window.__reopenAsked)).toEqual([{ mode: 'read', inClick: true }]);
+
+  // Pressed while the page still starts, it is asked in that click too, and the file opens once the page can.
+  const start = await holdStart(page);
+  await visitSite(page);
+  await first.click();
+  await expect.poll(() => page.evaluate(() => window.__reopenAsked)).toEqual([{ mode: 'read', inClick: true }]);
+  await start.goOn();
+  await expectSettledOn(page, H5AD);
+  expect(await page.evaluate(() => window.__reopenAsked)).toHaveLength(1);
 
   // A storage that answers later than anybody waits for it: the start waits no longer, and the click works once it does.
   await silenceDatabases(page, { only: 'cellucid-local-files' });
@@ -118,7 +134,39 @@ test('a file picked in the start\'s window is first in it at the next visit, and
   await first.click();
   await expectSettledOn(page, H5AD);
   await expectNoFailureAnnounced(page);
-  expect(productErrors).toEqual([]);
+
+  await test.step('while that storage gives no answer, what would forget the file says so, and forgets nothing; then it is forgotten', async () => {
+    await visitSite(page);
+    await expectStarted(page);
+    const NO_ANSWER = 'This browser\'s storage gives no answer yet';
+    await page.locator('#kept-stores-manage-btn').click();
+    await expect(page.locator('#kept-stores-dialog')).toBeVisible();
+    await page.locator('#kept-stores-list [data-library-remove]').click();
+    const question = page.getByRole('dialog', { name: /My datasets/ });
+    await question.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(question).toBeHidden();
+    await expect(page.locator('#kept-stores-status')).toContainText(`Not everything could be removed: ${NO_ANSWER}`);
+    await expect(page.locator('#kept-stores-list [data-library-remove]')).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#kept-stores-dialog')).toBeHidden();
+    await page.locator('#my-datasets-btn').click();
+    await page.locator('[data-my-datasets-all]').click();
+    const row = page.locator('#my-datasets-dialog .library-row').filter({ hasText: H5AD.name });
+    const forget = async () => {
+      await row.locator('[data-library-action="forget"]').click();
+      await page.locator('#my-datasets-dialog [data-library-action="forget-confirmed"]').click();
+    };
+    await forget();
+    await expect(page.locator('#my-datasets-dialog-status')).toContainText(`${H5AD.name} could not be forgotten: ${NO_ANSWER}`);
+    await expect(row).toHaveCount(1);
+    await databasesAnswer(page);
+    await forget();
+    await expect(page.locator('#my-datasets-dialog-status')).toContainText(`Forgot ${H5AD.name}.`);
+    await expect(row).toHaveCount(0);
+    expect(await keptHandles(page)).toEqual([]);
+  });
+  // The dialog says why in the console too.
+  expect(productErrors.filter(error => !/Forgetting failed/.test(JSON.stringify(error)))).toEqual([]);
 });
 
 test('a session saved on a picked file reopens it with one click, then applies; once allowed, without one', async ({
@@ -135,6 +183,8 @@ test('a session saved on a picked file reopens it with one click, then applies; 
   const sessionPath = testInfo.outputPath('picked.cellucid-session');
   await (await download).saveAs(sessionPath);
 
+  // The handle is what the page after the reload reopens the file by.
+  await expectFileToReopen(page);
   await reload(page);
   await chooseSessionFile(page, sessionPath);
   const reopen = offer(page, SESSION_OFFER);
@@ -189,9 +239,9 @@ test('a real folder dropped on the viewer keeps its handle, and a session reads 
   await expect.poll(() => restores(page)).toBe(1);
 
   // The browser still lets it be read at the next visit: it opens by itself.
+  await expectKeptAsLast(page, ZARR_FOLDER.name);
   await publishSite(page);
   await visitSite(page);
-  await expect(shownWelcome(page).locator('.start-carry-on')).toContainText(ZARR_FOLDER.name);
   await expectSettledOn(page, ZARR_FOLDER);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);
@@ -211,18 +261,28 @@ test('without handles, Open… uses the file inputs, and the next visit says the
   expect((await chooser).isMultiple()).toBe(false);
   await (await chooser).setFiles(H5AD_PATH);
   await expectSettledOn(page, H5AD);
-  await expect.poll(() => keptHandles(page)).toEqual([]);
+  await expectKeptAsLast(page, H5AD.name);
+  expect(await keptHandles(page)).toEqual([]);
 
   await publishSite(page);
   await visitSite(page);
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
   await expect(page.locator('#dataset-name')).toHaveText(NONE.name);
-  const row = shownWelcome(page).locator('.start-recent-row').first();
+  const row = startWays(page).locator('.start-recent-row').first();
   await expect(row).toContainText(H5AD.name);
   await expect(row).toContainText('File · choose it again');
   const again = page.waitForEvent('filechooser');
   await row.click();
   await (await again).setFiles(H5AD_PATH);
+  await expectSettledOn(page, H5AD);
+
+  // Pressed while the page still starts, it asks for the file at once: the browser opens that dialog only shortly after a press.
+  const start = await holdStart(page);
+  await visitSite(page);
+  const early = page.waitForEvent('filechooser');
+  await row.click();
+  await (await early).setFiles(H5AD_PATH);
+  await start.goOn();
   await expectSettledOn(page, H5AD);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);

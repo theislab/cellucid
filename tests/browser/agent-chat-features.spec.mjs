@@ -19,8 +19,8 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { START, TRAJECTORY, expectSettledOn, startUrl } from './helpers/dataset-loading.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { tabKey } from './helpers/dialog-keys.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { answerByKey, tabKey } from './helpers/dialog-keys.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { pricesDay } from '../../assets/js/app/agent/providers/prices.js';
 import {
@@ -165,8 +165,7 @@ test.describe('agent chat features', () => {
       // WebKit on macOS moves to buttons with Option-Tab (Tab alone skips them, as Safari does by default).
       await page.keyboard.press(tabKey(browserName));
       await expect.poll(() => card.evaluate(element => element.contains(document.activeElement) && element !== document.activeElement)).toBe(true);
-      await card.locator('.agent-confirm-allow-here').focus();
-      await page.keyboard.press('Enter');
+      await answerByKey(card.locator('.agent-confirm-allow-here'));
       await waitForTurnEnd(page);
       await expect(card).toHaveCount(0);
       await expect(page.locator('#agent-chat-input')).toBeFocused();
@@ -372,6 +371,7 @@ test.describe('agent chat features', () => {
 
     // `/` outside a field: the collapsed chat opens; open, it focuses the message.
     await page.locator('#agent-chat-collapse').click();
+    await expect(page.locator('#agent-chat-panel')).toBeHidden();
     await page.locator('body').press('/');
     await expect(page.locator('#agent-chat-panel')).toBeVisible();
     await page.locator('#agent-chat-title').click();
@@ -510,7 +510,7 @@ test.describe('agent chat features', () => {
   test('the chat belongs to the tab, a history to its dataset: the agent opening another dataset goes on there; the person opening one stops the turn', async ({ page }) => {
     const errors = observeProductErrors(page);
     await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expectSettledOn(page, START);
     await openChat(page);
     const log = page.locator('#agent-chat-log');

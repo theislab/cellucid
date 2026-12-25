@@ -2,8 +2,10 @@ import { defineConfig, devices } from '@playwright/test';
 
 import { browserGl, browserLaunchOptions } from './scripts/lib/browser-launch.mjs';
 import { resolveBrowserTestPorts } from './scripts/browser-test-ports.mjs';
-import { BROWSER_ALONE_TAG, smokeSpecs } from './scripts/test-suites.mjs';
+import { RUN_RECORD_VARIABLE } from './scripts/lib/browser-run-record.mjs';
+import { BROWSER_ALONE_TAG, PACKAGES_SET, SUO_TAG, browserSetsOf, specsOfSet } from './scripts/test-suites.mjs';
 import { runOutputDir, webkitEnvironment } from './tests/browser/helpers/run-results.mjs';
+import { onItsSystem } from './tests/browser/helpers/mac-webkit.mjs';
 
 // The server this config launches reads the same environment, so both halves of
 // a run agree on the address without the port appearing twice.
@@ -69,9 +71,8 @@ const firefoxBounceTrackerPreferences = Object.freeze({
 });
 
 // The control walk's spec files (`tests/browser/helpers/control-walk.mjs`).
-// Its tests take minutes each, and Playwright shards by test count, so in the
-// browser job's shards its few long tests would all fall into one shard
-// (Chromium 3/8 ran about 50 of its 75 minutes in CI run 42334173086). CI
+// Its tests take minutes each, and one of its files as long as a whole part of
+// the suite, so no dealing out could make parts with it even. CI
 // runs them in a job of their own instead, a share a job: the browser job
 // sets `CELLUCID_CONTROL_WALK=apart` (every spec but the walk), the walk job
 // `only` (the walk's files alone, `--shard=k/<files>` a file each). Unset, a
@@ -86,6 +87,14 @@ if (!['', 'apart', 'only'].includes(controlWalk)) {
 // engine runs:
 // - `smoke` (`npm run test:browser:smoke`): its smoke specs only, the short
 //   walk from start to export that answers while code is being changed;
+// - `mac` and `windows`: the smoke specs and the specs whose answer that system
+//   decides, which a push asks there; `mac-night` and `windows-night`: the
+//   others of those, which the nightly asks (`scripts/lib/system-specs.mjs`).
+//   Sets of whole files join, as `mac+mac-night` or `smoke+mac-night`;
+// - `packages`: the specs that need the real Python and R packages or a
+//   published sample, for a machine that has them all
+//   (`scripts/lib/package-specs.mjs`), without the tests on Suo (`SUO_TAG`),
+//   which compute for minutes each;
 // - `alone`: only the tests that compare a time with a price or a budget
 //   (tagged `BROWSER_ALONE_TAG`), one engine a run on a machine that runs
 //   nothing else, since a time taken beside other work measures that work too;
@@ -93,11 +102,9 @@ if (!['', 'apart', 'only'].includes(controlWalk)) {
 // No other run holds a test tagged alone, so neither CI nor a plain run
 // compares a time it took beside other work.
 const browserSet = process.env.CELLUCID_BROWSER_SET ?? '';
-if (!['', 'smoke', 'alone'].includes(browserSet)) {
-  throw new Error(`CELLUCID_BROWSER_SET is "smoke", "alone" or unset, not "${browserSet}".`);
-}
+browserSetsOf(browserSet);
 if (browserSet !== '' && controlWalk !== '') {
-  throw new Error(`CELLUCID_BROWSER_SET=${browserSet} and CELLUCID_CONTROL_WALK cannot both be set: the control walk is in neither set.`);
+  throw new Error(`CELLUCID_BROWSER_SET=${browserSet} and CELLUCID_CONTROL_WALK cannot both be set: the control walk is in no set.`);
 }
 // `CELLUCID_BROWSER_GL` (`scripts/lib/browser-launch.mjs`, `browserGl`) says
 // what Chromium draws WebGL with:
@@ -115,9 +122,13 @@ const chromiumLaunch = browserGl() === 'hardware'
 
 // Playwright matches a project's `grep` against the test's titles and tags,
 // joined by spaces.
-const ALONE = new RegExp(`(?:^|\\s)${BROWSER_ALONE_TAG}(?:\\s|$)`);
+const tagged = tag => new RegExp(`(?:^|\\s)${tag}(?:\\s|$)`);
+const ALONE = tagged(BROWSER_ALONE_TAG);
 const ofSet = engine => (browserSet === 'alone' ? { grep: ALONE }
-  : { grepInvert: ALONE, ...(browserSet === 'smoke' ? { testMatch: smokeSpecs(engine) } : {}) });
+  : {
+    grepInvert: browserSet === PACKAGES_SET ? [ALONE, tagged(SUO_TAG)] : ALONE,
+    ...(browserSet === '' ? {} : { testMatch: specsOfSet(browserSet, engine) }),
+  });
 
 export default defineConfig({
   testDir: './tests/browser',
@@ -131,24 +142,20 @@ export default defineConfig({
   ],
   fullyParallel: false,
   forbidOnly: true,
-  // Deliberately zero, in CI as well as locally, matching the policy stated in
-  // the browser job of `.github/workflows/`: tests are neither retried nor
-  // skipped, mocked, or given more time. A retry that turns a red gate green
-  // buys nothing here — this suite is the only thing standing between a
-  // renderer defect and the published site, and a failure it absorbed is a
-  // failure nobody read.
-  //
-  // The cost is real and worth naming: a push runs this suite in many jobs —
-  // the browser job's shards of every engine on Linux and of WebKit on
-  // macOS, the control walk's six shares, and the smoke specs served the other way in
-  // each engine — and a single stall on a shared runner marks the whole gate
-  // red. When that happens the failure is a
-  // timeout in a spec unrelated to the change, on a different engine and shard
-  // each time. Re-run the job and read what it says the second time; if the
-  // same spec fails twice, it is the code.
+  // Zero everywhere: Playwright never tries a test again by itself. On a
+  // hosted machine, where the workflow asks for it
+  // (`CELLUCID_SECOND_TRIES=1`), the runners do (`scripts/lib/browser-runs.mjs`):
+  // a test that failed runs again alone, with a browser, a web server and a
+  // Playwright of its own, which `retries` does not give, and is red only if
+  // it fails every time. One that passes then is unstable: named with its
+  // first error in the job's summary, its evidence kept, and worked off
+  // (`scripts/list-unstable-tests.py`), since a failure that does not come
+  // back is often a defect of the app that only a slow moment shows. In a
+  // local run and in the gate the first failure is red.
   retries: 0,
   workers: 1,
-  reporter: [['line']],
+  // The runners that try a test again read what became of each one.
+  reporter: [['line'], ...(process.env[RUN_RECORD_VARIABLE] ? [['./scripts/lib/browser-run-record.mjs']] : [])],
   timeout: 90_000,
   // Each run keeps what its tests leave in a folder of its own, in its port's
   // slot: Playwright empties outputDir when a run starts, so neither a run
@@ -191,13 +198,13 @@ export default defineConfig({
     {
       name: 'chromium',
       ...ofSet('chromium'),
-      use: { ...devices['Desktop Chrome'], ...chromiumLaunch },
+      use: { ...onItsSystem(devices['Desktop Chrome'], 'chromium'), ...chromiumLaunch },
     },
     {
       name: 'firefox',
       ...ofSet('firefox'),
       use: {
-        ...devices['Desktop Firefox'],
+        ...onItsSystem(devices['Desktop Firefox'], 'firefox'),
         launchOptions: {
           firefoxUserPrefs: {
             ...firefoxWebGLPreferences,

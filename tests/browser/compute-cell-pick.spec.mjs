@@ -23,12 +23,13 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 import { expectPriced, openRows } from './helpers/compute-rows.mjs';
 import { showMap } from './helpers/shown-map.mjs';
 
@@ -43,7 +44,7 @@ async function openDataset(page) {
     root: ROOT, datasetId: DATASET_ID, name: 'Cell pick fixture', cellCount: CELL_COUNT,
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Cell pick fixture');
   await showMap(page, 3);
@@ -132,11 +133,11 @@ async function canvasPixels(page) {
   await readyForGesture(page);
   const ratio = await page.evaluate(() => window.devicePixelRatio);
   const box = await page.locator('#glcanvas').boundingBox();
-  const image = decodePng(await page.locator('#glcanvas').screenshot());
+  const image = decodePng(await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES));
   return { ...image, ratio, box };
 }
 
-test('a click picks the cell under it and the marker rings it; a drag picks nothing; Escape cancels and leaves select mode on; with the lasso on, the click draws no lasso', async ({ page }) => {
+test('a click picks the cell under it and the marker rings it; a refused cell is said and the pick stays armed', async ({ page }) => {
   await openDataset(page);
 
   await test.step('a click picks the cell under the pointer, by its original position, and says so', async () => {
@@ -202,6 +203,22 @@ test('a click picks the cell under it and the marker rings it; a drag picks noth
     await page.evaluate(() => window._cellucidViewer.setCellMarker('spec', null));
   });
 
+  await test.step('a refused cell is said and the pick stays armed', async () => {
+    const cell = await findCell(page);
+    await armPick(page, { refuse: await originalOf(page, cell.cellIndex) });
+    await page.mouse.click(cell.x, cell.y);
+    const after = await heard(page);
+    expect(after.said.at(-1)).toBe('That cell is not one the form takes.');
+    expect(after.picked).toBeNull();
+    expect(await isArmed(page)).toBe(true);
+    await page.evaluate(() => window.__pickHandle.cancel());
+    expect((await heard(page)).ended).toEqual(['cancelled']);
+  });
+});
+
+test('a drag turns the view and picks nothing; Escape cancels and leaves select mode on; with the lasso on, the click draws no lasso', async ({ page }) => {
+  await openDataset(page);
+
   await test.step('a drag past the slop turns the view and picks nothing; the click after it picks', async () => {
     const cell = await findCell(page);
     await armPick(page);
@@ -217,18 +234,6 @@ test('a click picks the cell under it and the marker rings it; a drag picks noth
     const again = await findCell(page);
     await page.mouse.click(again.x, again.y);
     expect((await heard(page)).picked).toEqual({ original: await originalOf(page, again.cellIndex), viewId: again.viewId });
-  });
-
-  await test.step('a refused cell is said and the pick stays armed', async () => {
-    const cell = await findCell(page);
-    await armPick(page, { refuse: await originalOf(page, cell.cellIndex) });
-    await page.mouse.click(cell.x, cell.y);
-    const after = await heard(page);
-    expect(after.said.at(-1)).toBe('That cell is not one the form takes.');
-    expect(after.picked).toBeNull();
-    expect(await isArmed(page)).toBe(true);
-    await page.evaluate(() => window.__pickHandle.cancel());
-    expect((await heard(page)).ended).toEqual(['cancelled']);
   });
 
   await test.step('with select mode and the lasso on, Escape cancels the pick and leaves select mode on', async () => {
@@ -465,6 +470,7 @@ test('the root form: Needs a root; a category\'s earliest cell marked once price
 
   await test.step('the pick ends when the row closes: nothing armed, nothing marked', async () => {
     await pick.click();
+    await expect(pick).toHaveAttribute('aria-pressed', 'true');
     expect(await isArmed(page)).toBe(true);
     await page.evaluate(() => window.__rootRow.unmount());
     expect(await isArmed(page)).toBe(false);

@@ -33,7 +33,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
-import { diagnosticOf, diagnosticsOf } from '../assets/js/app/compute/diagnostics.js';
+import { diagnosticsOf } from '../assets/js/app/compute/diagnostic-marks.js';
+import { diagnosticOf } from '../assets/js/app/compute/diagnostics.js';
 import { INGEST_KERNEL, sharedGenes } from '../assets/js/app/compute/kernels/ingest.js';
 import { keysAt, outputsOf, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { INGEST } from '../assets/js/app/compute/methods/ingest.js';

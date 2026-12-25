@@ -24,10 +24,11 @@
  */
 
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsShown } from './helpers/dataset-ready.mjs';
 
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { expectMapOf, showDimension as showDimensionOf, showMap } from './helpers/shown-map.mjs';
 
@@ -86,7 +87,7 @@ async function openWithKeptView(page) {
     `/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}&acceptance=user-defined-kept-views-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-cells')).toHaveText(String(CELL_COUNT));
   await showMap(page, 3);
@@ -158,7 +159,8 @@ function legendRow(page, label) {
  * draws for it: its centroid labels in the order drawn, which must be the
  * categories with cells, in category order, at the means of their cells.
  */
-function readViews(page) {
+async function readViews(page) {
+  await whenActionsShown(page);
   return page.evaluate(fieldKey => {
     const state = window._cellucidState;
     const focused = state.activeViewId;

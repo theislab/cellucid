@@ -45,7 +45,7 @@
  * The tab is this checkout's Cellucid page, opened on the browser tests' small
  * demo catalog, in the same site as the relay, since a claim carries the
  * relay's `SameSite=Strict` approver cookie: for the deployed relay the page
- * is served as https://www.cellucid.com (Playwright answers that origin from
+ * is served as https://app.cellucid.com (Playwright answers that origin from
  * the local server; the relay allows it), for a local relay (`--relay
  * http://127.0.0.1:8787`, `wrangler dev` with `--host 127.0.0.1:8787`:
  * relay/README.md, "A local relay") it is http://127.0.0.1:8000, pointed at
@@ -82,7 +82,7 @@ const SAMPLE_PORT = PORT + 1;
 const LOCAL = `http://127.0.0.1:${PORT}`;
 // The page and the relay are one site: the deployed site's address, or the local relay's host.
 const LOCAL_RELAY = new URL(RELAY).protocol === 'http:';
-const APP = LOCAL_RELAY ? LOCAL : 'https://www.cellucid.com';
+const APP = LOCAL_RELAY ? LOCAL : 'https://app.cellucid.com';
 const PAGE_URL = `${APP}/?sampleCatalog=${encodeURIComponent(`${APP}/tests/browser/fixtures/demo-catalog/`)}&dataset=synthetic-cell-types-2d`;
 const MCP = RELAY;
 
@@ -225,7 +225,7 @@ function startServer() {
   });
 }
 
-/** A browser (a context) whose www.cellucid.com is this checkout's page, served by the local server. */
+/** A browser (a context) whose app.cellucid.com is this checkout's page, served by the local server. */
 async function newBrowser(browser) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: 'block' });
   if (!LOCAL_RELAY) {

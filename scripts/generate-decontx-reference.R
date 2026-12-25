@@ -35,7 +35,7 @@ raw <- if ("--export" %in% args) args[match("--export", args) + 1L] else NULL
 unknown <- setdiff(args, c("--check", "--export", raw))
 if (length(unknown) > 0L || (!is.null(raw) && is.na(raw))) stop("It takes --check, or --export and the raw 10x file.", call. = FALSE)
 here <- normalizePath(".")
-if (!file.exists(file.path(here, "scripts", "generate-decontx-reference.R"))) stop("Run from the cellucid repository's root.")
+if (!file.exists(file.path(here, "scripts", "generate-decontx-reference.R"))) stop("Run from the root of Cellucid's web repository.")
 source(file.path(here, "scripts", "lib", "reference-platform.R"))
 reference_platform_hold("generate-decontx-reference.R")
 folder <- file.path(here, "tests", "fixtures", "compute", "decontx-reference")

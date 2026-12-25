@@ -30,7 +30,7 @@ function element(extra = {}) {
 
 test('cells.open whose reading fails ends as a failure already said, with no step', async () => {
   const previous = { window: globalThis.window, Option: globalThis.Option };
-  globalThis.window = { location: { href: 'https://www.cellucid.com/', search: '' }, history: { replaceState() {} } };
+  globalThis.window = { location: { href: 'https://app.cellucid.com/', search: '' }, history: { replaceState() {} } };
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {
     const { getActions, getStateDomains } = await import('../assets/js/app/actions/index.js');
@@ -76,7 +76,7 @@ test('cells.open whose reading fails ends as a failure already said, with no ste
 
 test('the spatial Embedding menu and cells.open offer only what of the file the data mapping shows in 2D or 3D, its 2D default first', async () => {
   const previous = { window: globalThis.window, Option: globalThis.Option };
-  globalThis.window = { location: { href: 'https://www.cellucid.com/', search: '' }, history: { replaceState() {} } };
+  globalThis.window = { location: { href: 'https://app.cellucid.com/', search: '' }, history: { replaceState() {} } };
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   try {
     const { getActions } = await import('../assets/js/app/actions/index.js');

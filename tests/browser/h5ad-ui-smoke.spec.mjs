@@ -6,10 +6,12 @@ import { expect, test } from './helpers/test.mjs';
 import { isFirefoxSafeResolveReorderingWarning } from './helpers/engine-console.mjs';
 import { shownDomainValue, startingViewBytes } from './helpers/session-files.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { expectMapOf } from './helpers/shown-map.mjs';
+import { whenActionsDone, waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 const FORMS_CATALOG_URL = appUrl('/tests/browser/fixtures/forms-catalog/');
 const catalogPath = path.join(
@@ -46,7 +48,7 @@ test('session restore rebuilds saved smoke once after retiring current snapshots
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=session-smoke-replay-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectPlanarCurrentDataset(page, 'Current UI fixture');
   await page.locator('#smoke-grid').evaluate(input => {
@@ -92,18 +94,12 @@ test('session restore rebuilds saved smoke once after retiring current snapshots
   await expect.poll(
     () => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length),
   ).toBe(0);
-  await page.evaluate(() => new Promise(resolve => {
-    let remainingFrames = 5;
-    const advance = () => {
-      remainingFrames -= 1;
-      if (remainingFrames === 0) {
-        resolve();
-      } else {
-        requestAnimationFrame(advance);
-      }
-    };
-    requestAnimationFrame(advance);
-  }));
+  // The session whole, its volume built and its frames only the smoke's own drift: a second build would have been
+  // asked for by then.
+  await whenNotified(page, /Session fully restored/);
+  await expect.poll(() => page.evaluate(() => window.__sessionSmokeBuildCount)).toBeGreaterThan(0);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page);
   expect(await page.evaluate(() => window.__sessionSmokeBuildCount)).toBe(1);
   expect(browserErrors).toEqual([]);
 });
@@ -120,7 +116,7 @@ test('session restore catches a real control-owner failure: that part is not res
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=session-control-owner-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectPlanarCurrentDataset(page, 'Current UI fixture');
 
@@ -212,7 +208,7 @@ test(
       `/?sampleCatalog=${encodeURIComponent(FORMS_CATALOG_URL)}&dataset=forms-zarr&acceptance=session-field-owner-ci`,
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#dataset-name')).toHaveText('Forms — Zarr folder');
     await expect(page.locator('#dataset-cells')).toHaveText('48');
@@ -316,7 +312,7 @@ test(
       `/?sampleCatalog=${encodeURIComponent(FORMS_CATALOG_URL)}&dataset=forms-zarr&acceptance=session-field-owner-ci`,
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     // The read of the first coloring is held above: the opening's history begins once the codes are let go.
     await openCollapsedPanels(page, { opening: 'held' });
     await expect(page.locator('#dataset-cells')).toHaveText('48');
@@ -397,7 +393,7 @@ test('a published no-vector sample replaces a prior vector-field select generati
   const applicationUrl =
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=vector-state-replacement-ci`;
   await page.goto(applicationUrl, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectPlanarCurrentDataset(page, 'Current UI fixture');
 
@@ -464,7 +460,7 @@ test('a published no-vector sample replaces a prior vector-field select generati
     ),
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expectPlanarCurrentDataset(page, 'Current UI vector fixture');
   await expect(page.locator('#velocity-field')).toHaveValue('velocity');
@@ -477,6 +473,8 @@ test('a published no-vector sample replaces a prior vector-field select generati
   await expect(page.locator('#velocity-field')).toHaveValue('');
   await expect(page.locator('#velocity-field option')).toHaveCount(0);
   await expect.poll(() => stateRequests).toBe(1);
+  // The view it holds applied: what could not be would have been said by then.
+  await waitForPageAtRest(page);
   await expect(page.getByText(
     /published sample view could not be applied|Session UI select option/i,
   )).toHaveCount(0);
@@ -505,7 +503,7 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=viewer-contract-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
@@ -658,7 +656,7 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
     });
 
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#background-select')).toHaveValue('black');
     await expect.poll(() => page.evaluate(() => ({

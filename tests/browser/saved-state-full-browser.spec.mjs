@@ -16,6 +16,7 @@
  * browser), and there the tests are skipped (`emptyPage`).
  */
 import { expect, test } from './helpers/test.mjs';
+import { DEVICE_DEFAULTS } from './helpers/device.mjs';
 
 test.use({
   // The browser's own storage (WebKit keeps files and IndexedDB only in a persistent context).
@@ -32,10 +33,13 @@ const FILLED_IN_TIME = 2 ** 30;
 
 const PAGE = '/saved-state-full-browser.html';
 const WORKER = '/saved-state-full-browser-worker.js';
+/** A page and a worker that are not the app's are given no device: each waits for a busy disk by this. */
+const WAIT_FOR_THE_DISK = `import { holdMachine } from '/assets/js/utils/machine.js';
+  holdMachine({ storageAnswerMs: ${DEVICE_DEFAULTS.storageAnswerMs} });`;
 
 /** An empty page of the site, and what sets the room Chromium gives it; skips the test where the browser gives more than it can fill. */
 async function emptyPage(context, browserName) {
-  await context.route(`**${PAGE}`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>full browser</title>' }));
+  await context.route(`**${PAGE}`, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><title>full browser</title><script type="module">${WAIT_FOR_THE_DISK}</script>` }));
   const page = await context.newPage();
   await page.goto(PAGE);
   const cdp = browserName === 'chromium' ? await context.newCDPSession(page) : null;
@@ -110,7 +114,7 @@ test('a browser full of a gene index no tab uses keeps the history: the index go
       access.close();
       postMessage(at);
     }`;
-    const worker = new Worker(URL.createObjectURL(new Blob([fill], { type: 'text/javascript' })));
+    const worker = window.__filler = new Worker(URL.createObjectURL(new Blob([fill], { type: 'text/javascript' })));
     await new Promise((resolve, reject) => {
       worker.onmessage = resolve;
       worker.onerror = event => reject(new Error(event.message));
@@ -163,6 +167,7 @@ test('the next visit to a browser that gene indexes filled lists the saved state
   await allow(40e6);
   // A reader keeps the indexes of one file after the other, each held by its tab, until the browser gives no more.
   await context.route(`**${WORKER}`, route => route.fulfill({ contentType: 'text/javascript', body: `
+    ${WAIT_FOR_THE_DISK}
     import { keepRun, keptIndexGroup, orderKey } from '/assets/js/data/anndata/kept-column-index.js';
     import { holdTranscodedStore } from '/assets/js/data/anndata/transcode/space.js';
     onmessage = async ({ data: nRows }) => {
@@ -182,7 +187,7 @@ test('the next visit to a browser that gene indexes filled lists the saved state
       postMessage(kept);
     };` }));
   const kept = await page.evaluate(async ([url, nRows]) => {
-    const worker = new Worker(url, { type: 'module' });
+    const worker = window.__filler = new Worker(url, { type: 'module' });
     return new Promise((resolve, reject) => {
       worker.onmessage = event => resolve(event.data);
       worker.onerror = event => reject(new Error(event.message));

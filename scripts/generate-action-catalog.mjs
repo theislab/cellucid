@@ -45,6 +45,7 @@ import { fileURLToPath } from 'node:url';
 import { catalogDocument, createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { mcpToolsDocument } from '../assets/js/app/agent/bridge/local-agents.js';
+import { relativePath } from './lib/relative-path.mjs';
 import { copyPaths, sharedFile } from './shared-files.mjs';
 import { wasStarted } from './lib/started.mjs';
 
@@ -115,16 +116,16 @@ async function main() {
     }
     const current = await readOrNull(target.path);
     if (current === target.text) {
-      console.log(`current ${path.relative(path.join(ROOT, '..'), target.path)}`);
+      console.log(`current ${relativePath(path.join(ROOT, '..'), target.path)}`);
       continue;
     }
     if (check) {
       stale += 1;
-      console.log(`stale   ${path.relative(path.join(ROOT, '..'), target.path)}`);
+      console.log(`stale   ${relativePath(path.join(ROOT, '..'), target.path)}`);
       continue;
     }
     await writeFile(target.path, target.text);
-    console.log(`wrote   ${path.relative(path.join(ROOT, '..'), target.path)}`);
+    console.log(`wrote   ${relativePath(path.join(ROOT, '..'), target.path)}`);
   }
   if (stale > 0) {
     console.log('Run node scripts/generate-action-catalog.mjs and regenerate the packages\' methods.');

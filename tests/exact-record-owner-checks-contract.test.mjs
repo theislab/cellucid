@@ -25,6 +25,7 @@ import {
   requireObjectRecord,
   requirePlainRecord,
 } from '../assets/js/utils/exact-record.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
@@ -54,9 +55,9 @@ test('no owner the app builds is checked as a plain record', async () => {
     const text = await readFile(file, 'utf8');
     for (const match of text.matchAll(OWNER)) {
       if (DATA_RECORDS.has(match[1])) continue;
-      if (PERSISTED_STATE.get(path.relative(ROOT, file).split(path.sep).join('/')) === match[1]) continue;
+      if (PERSISTED_STATE.get(relativePath(ROOT, file)) === match[1]) continue;
       const line = text.slice(0, match.index).split('\n').length;
-      offenders.push(`${path.relative(ROOT, file)}:${line} ${match[0]}`);
+      offenders.push(`${relativePath(ROOT, file)}:${line} ${match[0]}`);
     }
   }
   assert.deepEqual(offenders, []);

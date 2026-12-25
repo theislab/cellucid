@@ -16,7 +16,7 @@ import {
 } from './origins.mjs';
 import { fulfillFile } from './anndata-zarr-zip.mjs';
 import { jsonResponse, serveAnnDataServer } from './anndata-server.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { openCollapsedPanels } from './panels.mjs';
 import { clickSaveSession, clickLoadSession } from './session-buttons.mjs';
 import { notificationsShown } from './what-pages-said.mjs';
@@ -294,7 +294,7 @@ export async function openWithHeldStart(page) {
   const productErrors = await observePage(page);
   const held = await holdOpening(page, START);
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   // The startup dataset is in flight and every data control is live.
   await expect.poll(() => held.started).toBeGreaterThan(0);
   await expect(page.locator('#dataset-select')).toHaveValue(START.select);
@@ -314,7 +314,7 @@ export async function openWithHeldStart(page) {
 export async function openStarted(page) {
   const productErrors = await observePage(page);
   await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expectSettledOn(page, START);
   return productErrors;
 }

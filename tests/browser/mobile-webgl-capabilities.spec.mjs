@@ -12,11 +12,12 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { installIosWebGLCapabilities } from './helpers/ios-webgl-capabilities.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -40,7 +41,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -84,7 +85,7 @@ function differingPixels(left, right) {
 
 async function captureCanvas(page) {
   await settle(page);
-  return decodePng(await page.locator('#glcanvas').screenshot());
+  return decodePng(await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES));
 }
 
 async function expectSmokeUnavailableNotice(page) {
@@ -167,6 +168,8 @@ test('a smoke session restored on an iPhone-class device opens in Points with th
   await openDataset(page);
   await page.locator('#render-mode').selectOption('smoke');
   await expect(page.locator('#render-mode')).toHaveValue('smoke');
+  // The select says smoke before the view draws it, which is what a session keeps.
+  await whenActionsDone(page);
   const downloadPromise = page.waitForEvent('download');
   await clickSaveSession(page);
   const download = await downloadPromise;

@@ -75,7 +75,7 @@ import { quoteName } from '../../actions/targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
 import { TARGET_SUM, cellsNamedBy, groupingFields, medianTargetSum } from '../../compute/methods/define-method.js';
-import { DIAGNOSTIC_BUILDERS } from '../../compute/diagnostics.js';
+import { DIAGNOSTIC_MARKS } from '../../compute/diagnostic-marks.js';
 import { sentenceOf } from '../../actions/catalog.js';
 import { CELL_VALUE_REFUSALS } from '../../actions/refusal-codes.js';
 import { withoutMarked } from '../../actions/schema.js';
@@ -220,12 +220,12 @@ export const SINGLE_CELL_COLUMN = /(^|_)(min|max|minimum|maximum|median|mad|lowe
 
 /**
  * The diagnostics whose table is a row a mark of a plot of single cells
- * (`compute/diagnostics.js` `DIAGNOSTIC_BUILDERS`, `rows: 'cells'`: a bin of
+ * (`compute/diagnostic-marks.js` `DIAGNOSTIC_MARKS`, `rows: 'cells'`: a bin of
  * the cells' places may hold one cell, and its edges are their extremes):
  * `compute.result` sends its diagnostics' tables without them, as the picture
  * of the same diagnostic is refused.
  */
-const CELL_TABLES = Object.freeze(new Set(Object.entries(DIAGNOSTIC_BUILDERS).filter(([, builder]) => builder.rows === 'cells').map(([id]) => id)));
+const CELL_TABLES = Object.freeze(new Set(Object.entries(DIAGNOSTIC_MARKS).filter(([, { rows }]) => rows === 'cells').map(([id]) => id)));
 
 /** The summary numbers of `methods` each declares one cell's own value (`define-method.js` `cellValue`), each once. */
 function cellValueKeys(methods) {

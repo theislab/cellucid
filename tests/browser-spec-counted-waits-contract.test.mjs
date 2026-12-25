@@ -37,6 +37,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const BROWSER_TESTS = fileURLToPath(new URL('./browser/', import.meta.url));
 
 /** Loops whose count or clock is the subject, by file and the trimmed line that opens them. */
@@ -175,7 +177,7 @@ test('no browser spec bounds a wait for a state by a count of frames or a clock 
   const unlisted = [];
   const seen = new Map();
   for (const file of await sources(BROWSER_TESTS)) {
-    const relative = path.relative(BROWSER_TESTS, file).split(path.sep).join('/');
+    const relative = relativePath(BROWSER_TESTS, file);
     for (const [number, line] of findCountedWaits(await readFile(file, 'utf8'))) {
       const allowed = ALLOWED.find(entry => entry.file === relative && entry.line === line);
       if (allowed === undefined) {
@@ -202,7 +204,7 @@ test('no browser spec gives an assertion or a wait less time than the suite does
   const unlisted = [];
   const seen = new Set();
   for (const file of await sources(BROWSER_TESTS)) {
-    const relative = path.relative(BROWSER_TESTS, file).split(path.sep).join('/');
+    const relative = relativePath(BROWSER_TESTS, file);
     for (const [number, line] of findShortTimeouts(await readFile(file, 'utf8'))) {
       const allowed = ALLOWED_SHORT.find(entry => entry.file === relative && entry.line === line);
       if (allowed === undefined) unlisted.push(`${relative}:${number}: ${line}`);

@@ -134,6 +134,26 @@ test('a run asked for before the genes are read is of the cells there were then,
   assert.deepEqual([done, ran], [['cells taken', 'reads'], []]);
 });
 
+test('a run asked for while the genes a person gave wait for their names is of those genes', async () => {
+  const names = deferred();
+  let options = MARKERS;
+  const ui = markers({ promise: Promise.resolve({ groups: [] }) });
+  ui.dataLayer = { ...HOLDS_EVERY_FIELD, deletedGeneKeys: () => new Set(), geneDeletion: () => null, holdsGene: () => true, holdInputs: () => null };
+  const ran = running(ui, MARKERS);
+  ui._requireOptions = () => options;
+  let naming = { key: 'onlyGenesList', read: names.promise };
+  ui._optionsForm = { naming: () => naming };
+  assert.equal(ui.runBlocker(), 'Reading the gene names…');
+  const run = ui.takeRun();
+  await turn();
+  assert.deepEqual(ran, []);
+  options = { ...MARKERS, onlyGenesList: { name: 'Gene list', genes: ['MS4A1'] } };
+  naming = null;
+  names.resolve();
+  assert.deepEqual((await run).form, options);
+  assert.equal(ui.runBlocker(), null);
+});
+
 test('groups that cannot be read refuse the run with why', async () => {
   const described = deferred();
   const ui = markers(described);

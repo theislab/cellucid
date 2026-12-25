@@ -32,7 +32,7 @@ import { writeFileSync } from 'node:fs';
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { writeServedFixture } from './helpers/served-fixture.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
@@ -122,7 +122,7 @@ test.afterAll(() => {
 
 async function openDataset(page) {
   await page.goto(`/?sampleCatalog=${encodeURIComponent(served.root)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS, { timeout: OPENING_TIMEOUT_MS });
   await waitForHistory(page);
   results.renderer = await requireHardwareRenderer(page);

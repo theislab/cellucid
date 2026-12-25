@@ -12,6 +12,7 @@
  */
 import { closeContextWithApplicationRetirement, closePageWithApplicationRetirement, expect, newContextWithoutJavaScript, test } from './helpers/test.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
+import { expectLogoLegible } from './helpers/logo.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 
 /** Every stylesheet the page loaded, imports followed (their paths), and the layer order it declares first. */
@@ -38,11 +39,11 @@ function loadedStylesheets(page) {
 function brandCard(screen) {
   return screen.evaluate(element => {
     const part = selector => element.querySelector(selector) !== null;
-    const card = element.querySelector('.welcome-content');
+    const card = element.querySelector('.brand-card');
     const look = card === null ? null : getComputedStyle(card);
     return {
       fixed: element.classList.contains('page-screen') && element.classList.contains('page-screen-fixed'),
-      parts: ['.welcome-content', '.welcome-header .welcome-logo', '.welcome-title', '.welcome-intro', '.welcome-links'].filter(part),
+      parts: ['.brand-card', '.brand-header .brand-logo', '.brand-title', '.brand-intro', '.brand-links'].filter(part),
       inlineStyle: [element, ...element.querySelectorAll('*')].filter(node => node.hasAttribute('style')).length,
       othersInert: [...document.body.children].filter(child => !child.contains(element) && child.tagName !== 'SCRIPT' && child.tagName !== 'NOSCRIPT').every(child => child.inert),
       look: look === null ? null : [look.backgroundColor, look.borderRadius, look.boxShadow, look.fontFamily],
@@ -73,7 +74,7 @@ function drawnMarks(page) {
   });
 }
 
-const CARD_PARTS = ['.welcome-content', '.welcome-header .welcome-logo', '.welcome-title', '.welcome-intro', '.welcome-links'];
+const CARD_PARTS = ['.brand-card', '.brand-header .brand-logo', '.brand-title', '.brand-intro', '.brand-links'];
 
 // Each page, its heading, and the marks its card draws as it opens.
 const PAGES = [
@@ -95,8 +96,7 @@ for (const [address, heading, marks] of PAGES) {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(address);
-    await expect(page.locator('h1.welcome-title')).toHaveText(heading);
-    await expect(page.locator('.welcome-logo')).toBeVisible();
+    await expect(page.locator('h1.brand-title')).toHaveText(heading);
     // Each mark the card draws is a file of the site the page fetched under
     // its own policy (`img-src 'self'`), an image the engine decodes.
     await expect.poll(async () => (await drawnMarks(page)).filter(mark => !mark.drawn)).toEqual([]);
@@ -106,20 +106,26 @@ for (const [address, heading, marks] of PAGES) {
       () => document.documentElement.scrollWidth <= window.innerWidth,
     )).toBe(true);
 
-    const light = await page.locator('.welcome-content').evaluate(
+    const light = await page.locator('.brand-card').evaluate(
       card => getComputedStyle(card).backgroundColor,
     );
     // The theme chosen in the app is the page's theme too.
     await page.evaluate(() => localStorage.setItem('cellucid_theme', 'dark'));
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    const dark = await page.locator('.welcome-content').evaluate(
+    const dark = await page.locator('.brand-card').evaluate(
       card => getComputedStyle(card).backgroundColor,
     );
     expect(dark).not.toBe(light);
-    expect(await page.locator('.welcome-logo').evaluate(
-      logo => getComputedStyle(logo).filter,
-    )).toContain('invert');
+    // System chosen in the app: the computer's, as it changes, on the backdrop of the theme.
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.evaluate(() => localStorage.setItem('cellucid_theme', 'system'));
+    await page.reload();
+    for (const [colorScheme, background] of [['light', 'studio'], ['dark', 'studio-dark']]) {
+      await page.emulateMedia({ colorScheme });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+      await expect(page.locator('html')).toHaveAttribute('data-viewer-background', background);
+    }
     await page.evaluate(() => localStorage.removeItem('cellucid_theme'));
 
     // Keyboard focus is drawn. WebKit, like Safari, moves to links with
@@ -136,6 +142,14 @@ for (const [address, heading, marks] of PAGES) {
     }
     expect(outline).not.toBe('none');
     expect(errors).toEqual([]);
+
+    // The logo's pictures come after the page's console was read: before each
+    // one Playwright puts an empty style into a WebKit page, which the page's
+    // policy refuses with an error.
+    await expectLogoLegible(page.locator('.brand-logo'));
+    await page.reload();
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+    await expectLogoLegible(page.locator('.brand-logo'));
   });
 }
 
@@ -176,7 +190,7 @@ test('the footer keeps its links to one quiet line and opens each page in a new 
     await expect(link).toHaveAttribute('rel', /\bnoopener\b/);
     const response = await page.request.get(new URL(await link.getAttribute('href'), page.url()).href);
     expect(response.status()).toBe(200);
-    expect(await response.text()).toContain(`class="welcome-title">${heading}</h1>`);
+    expect(await response.text()).toContain(`class="brand-title">${heading}</h1>`);
   }
 });
 
@@ -186,7 +200,7 @@ test('each standalone page is styled by the app\'s own stylesheets, in their one
   expect(app.layers).not.toBeNull();
   for (const [address] of PAGES) {
     await page.goto(address);
-    await expect(page.locator('h1.welcome-title')).toBeVisible();
+    await expect(page.locator('h1.brand-title')).toBeVisible();
     const own = await loadedStylesheets(page);
     // Its entry point is the page stylesheet; every sheet that imports is one the app loads.
     expect(own.paths, `${address} loads the page stylesheet`).toContain('/assets/css/page.css');

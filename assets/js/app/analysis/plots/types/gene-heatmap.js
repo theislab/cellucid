@@ -56,6 +56,7 @@ import { cutToRoom, namesWithin } from '../text-measure.js';
 import { drawTrees, followTrees, treeAxes } from '../grid-trees.js';
 import { drawnWith, rangeFromOptions } from '../plot-view.js';
 import { ContractError } from '../../../../utils/errors.js';
+import { inNextFrame } from '../../../../utils/next-frame.js';
 
 /**
  * The colors a heatmap drawn with `transform` has: the ones chosen, else
@@ -394,7 +395,7 @@ function followRowWindow(figure, definition, data, options, layoutEngine) {
     state.drawing = true;
     try {
       while (state.wanted !== null) {
-        await new Promise(resolve => requestAnimationFrame(resolve));
+        await new Promise(resolve => { inNextFrame(() => resolve(undefined)); });
         if (!figure.isConnected || state.wanted === null) return;
         const next = state.wanted;
         state.wanted = null;

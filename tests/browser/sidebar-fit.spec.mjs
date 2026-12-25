@@ -9,7 +9,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=sidebar-fit`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -34,7 +34,7 @@ function overflowing(locator) {
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   await dispatch(page, 'highlight.category', { field: CELL_TYPE, categories: ['alpha'], page: 'Page 1' });
   await dispatch(page, 'highlight.category', { field: CELL_TYPE, categories: ['beta'], page: 'Page 2' });

@@ -30,7 +30,7 @@
  */
 
 /** The Claude Desktop extension on the site (written by cellucid-python's `scripts/generate_agent_apps.py`). */
-const EXTENSION_ADDRESS = 'https://www.cellucid.com/cellucid.mcpb';
+const EXTENSION_ADDRESS = 'https://app.cellucid.com/cellucid.mcpb';
 
 /**
  * What a person sends an app that can run commands: what it is to set up,
@@ -39,8 +39,8 @@ const EXTENSION_ADDRESS = 'https://www.cellucid.com/cellucid.mcpb';
  * named here); its tests compare the two.
  */
 export const SETUP_REQUEST = 'Set up Cellucid in this app: it analyzes single-cell data on my computer. '
-  + 'Follow https://www.cellucid.com/setup.md. It installs uv (from Astral) and the Cellucid plugin '
-  + '(from the Theis lab, on GitHub), and fetches about 400 MB. Ask me before each.';
+  + 'Follow https://app.cellucid.com/setup.md. It installs uv (from Astral) and the Cellucid plugin '
+  + '(from the Theis lab, on GitHub), and downloads about 130 MB. Ask me before each.';
 
 const CONNECTOR_NAME = 'Cellucid';
 

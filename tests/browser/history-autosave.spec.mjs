@@ -9,7 +9,7 @@
  */
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { continueOffer as offerCard, continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { continueOffer as offerCard, continueWhereLeftOff, expectStarted } from './helpers/start.mjs';
 import { savedStatesOnceSaid, stepsKept, waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-autosave-ci`;
@@ -27,7 +27,7 @@ function productErrors(page) {
 /** Open the dataset and wait for its history. */
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
 }
@@ -45,11 +45,13 @@ async function colorAndKeep(page, select, label) {
 }
 
 /**
- * The obs fields the kept history `id` names, once its record holds every
- * one its state uses: they are read beside the write, and the record is
- * written again with them.
+ * The obs fields the kept history `id` names, once `shown`, the field its last
+ * step colors by, is among them and its record holds every one its state uses:
+ * which fields that state uses and what they hold are read beside the write of
+ * the step, and the record is written again with them. Until then it names
+ * those of the step before.
  */
-async function keptFields(page, id) {
+async function keptFields(page, id, shown) {
   const read = () => page.evaluate(async key => {
     const { defaultHistoryStore } = await import('/assets/js/app/history/autosave-store.js');
     const { header, fields } = (await defaultHistoryStore().list()).find(entry => entry.id === key);
@@ -57,7 +59,7 @@ async function keptFields(page, id) {
   }, id);
   await expect.poll(async () => {
     const { requires, obs } = await read();
-    return requires.filter(key => !obs.some(([known]) => known === key));
+    return [shown, ...requires].filter(key => !obs.some(([known]) => known === key));
   }).toEqual([]);
   return (await read()).obs;
 }
@@ -79,12 +81,12 @@ test('every step is written as it is made, so a closed page loses nothing: reope
     const viewer = window._cellucidViewer;
     return viewer.getPresentedLayout().panes.map(pane => viewer.getViewName(pane.viewId));
   });
-  expect(await presented(page)).toEqual(['Kept']);
+  await expect.poll(() => presented(page)).toEqual(['Kept']);
   await colorAndKeep(page, '#continuous-field', 'score');
   const [kept] = await savedStatesOnceSaid(page);
   const steps = await page.evaluate(() => window._cellucidHistories.current().active.steps.size);
   // What its offer compares with the dataset it is opened on.
-  await keptFields(page, kept.id);
+  await keptFields(page, kept.id, 'score');
 
   // The tab goes (its step was written before: nothing is left to write on the way out).
   const crashed = await context.newPage();
@@ -100,7 +102,7 @@ test('every step is written as it is made, so a closed page loses nothing: reope
   // takes the place of the one that opened (`history.js` `load`): the step made
   // those values, and it is its record that is waited for.
   await expect.poll(() => crashed.evaluate(() => window._cellucidHistories.current().active.steps.size)).toBe(steps);
-  expect(await presented(crashed)).toEqual(['Kept']);
+  await expect.poll(() => presented(crashed)).toEqual(['Kept']);
   // It keeps writing into the same saved state: colored by the categorical field again now.
   await crashed.locator('#categorical-field').selectOption({ label: 'cell_type' });
   await expect.poll(() => activeField(crashed)).toBe('cell_type');
@@ -137,7 +139,7 @@ test('a history kept on other data under this dataset\'s id is offered as such: 
   await expect.poll(() => stepsKept(page)).toBe(2);
   const [kept] = await savedStatesOnceSaid(page);
   // It was written with the digest of cell_type's categories, read from the dataset without its values.
-  expect(await keptFields(page, kept.id)).toContainEqual(['cell_type', { count: expect.any(Number), digest: expect.stringMatching(/^[0-9a-f]{16}$/) }]);
+  expect(await keptFields(page, kept.id, 'cell_type')).toContainEqual(['cell_type', { count: expect.any(Number), digest: expect.stringMatching(/^[0-9a-f]{16}$/) }]);
   await keptOnOtherData(page, kept.id, 'cell_type');
   await openDataset(page);
   await expect(offerCard(page).locator('.notification-message')).toHaveText(
@@ -151,11 +153,17 @@ test('Start fresh is not asked again; a named save is listed beside the autosave
   await openDataset(page);
   // It opens colored by cell_type (its first coloring): score is the step.
   await colorAndKeep(page, '#continuous-field', 'score');
+  const [kept] = await savedStatesOnceSaid(page);
   await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Colored by score'));
   await openDataset(page);
   await expect(offerCard(page)).toBeVisible();
   await offerCard(page).getByRole('button', { name: 'Start fresh' }).click();
   await expect(offerCard(page)).toHaveCount(0);
+  // The card goes at the press; the page is left once the choice is written beside the saved state.
+  await expect.poll(() => page.evaluate(async id => {
+    const { defaultHistoryStore } = await import('/assets/js/app/history/autosave-store.js');
+    return (await defaultHistoryStore().list()).find(entry => entry.id === id)?.offered;
+  }, kept.id)).toBe(false);
   await openDataset(page);
   // Nothing is left to offer for this dataset (the offer a page makes is this decision).
   expect(await page.evaluate(() => window._cellucidHistories.currentAutosave().offerContinue({

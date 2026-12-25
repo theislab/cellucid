@@ -8,8 +8,9 @@
  * stays open; Escape leaves the view as it was.
  */
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { historyFacts, waitForHistory } from './helpers/state-history.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
@@ -61,6 +62,7 @@ function dispatch(page, type, params) {
 
 /** The newest step's label. */
 async function lastLabel(page) {
+  await whenActionsDone(page);
   const facts = await historyFacts(page);
   return facts.labels[facts.head];
 }
@@ -88,13 +90,14 @@ function gridFigure(page) {
 test('a view is named in its row and by view.rename; the name shows on the pane, in the history, a figure and a session', async ({ page }, testInfo) => {
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
 
   // Three views side by side: the live view and two kept views.
   await page.locator('#split-keep-view-btn').click();
+  await whenActionsShown(page);
   await page.locator('#split-keep-view-btn').click();
   await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(3);
   await expect(page.locator('.view-title-chip')).toHaveCount(3);
@@ -124,6 +127,7 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
     await field.fill(name);
     await field.press('Enter');
     await expect(line).toHaveAttribute('title', title);
+    await expect(page.locator('#split-view-badges-list .split-badge').nth(1).locator('.split-badge-select')).toBeFocused();
   }
 
   // F2 on the third row's button names it from the keyboard.

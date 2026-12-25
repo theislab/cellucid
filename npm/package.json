@@ -1,8 +1,8 @@
 {
   "name": "cellucid",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "config": { "cellucid-version-marker": "CELLUCID_VERSION" },
-  "description": "Name reservation for Cellucid, the web app to explore and analyze single-cell data in your browser, released with each Cellucid version. The application runs at https://www.cellucid.com",
+  "description": "Name reservation for Cellucid, the web app to explore and analyze single-cell data in your browser, released with each Cellucid version. The application runs at https://app.cellucid.com",
   "keywords": [
     "single-cell",
     "visualization",
@@ -13,7 +13,7 @@
     "anndata",
     "cellucid"
   ],
-  "homepage": "https://www.cellucid.com",
+  "homepage": "https://app.cellucid.com",
   "bugs": {
     "url": "https://github.com/theislab/cellucid/issues"
   },

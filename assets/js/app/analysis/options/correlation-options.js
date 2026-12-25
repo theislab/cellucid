@@ -3,7 +3,7 @@
  *
  * Context (`CorrelationAnalysisUI._getOptionsContext`):
  *   variableExists(type, key)   whether the dataset has the variable
- *   createVariableControl(entry, value, onChange)  the X / Y picker
+ *   createVariableControl(entry, value, onChange, onNaming)  the X / Y picker
  *   categoricalFields           [{key}] (Color by)
  *
  * Display options (re-drawn without reading again): colorBy.

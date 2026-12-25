@@ -36,7 +36,7 @@ import { anndataZarrZip, mudataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { TRAJECTORY_CELLS, TRAJECTORY_FIXTURE, fixturesOf } from './helpers/compute-first-class.mjs';
 import {
-  act, field, firstClassTests, fixturePath, offered, openFixture, openPicked, rowsOf, runFixture, settled, undoneAndReread,
+  act, field, firstClassTests, fixturePath, offered, openFixture, openPicked, rereadWearing, rowsOf, runFixture, settled, undoneAndRedone,
 } from './helpers/compute-first-class-walks.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 
@@ -66,11 +66,18 @@ async function valuesOf(page, key) {
   return page.evaluate(() => Array.from(window._cellucidState.getActiveField().values, value => (Number.isFinite(value) ? value : null)));
 }
 
-test('every computation of the trajectory is taken back and brought again, and the cells read again under a view that wears what was computed', async ({ page }) => {
+test('every computation of the trajectory is taken back and brought again', async ({ page }) => {
   test.setTimeout(300_000);
   await openFixture(page, TRAJECTORY_FIXTURE);
+  await undoneAndRedone(page, TRAJECTORY_FIXTURE);
+});
+
+test('the cells of the trajectory are read again under a view that wears what was computed', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openFixture(page, TRAJECTORY_FIXTURE);
+  await runFixture(page, TRAJECTORY_FIXTURE);
   const computedOf = key => rowsOf(TRAJECTORY_FIXTURE).find(row => row.computed.key === key).computed;
-  await undoneAndReread(page, TRAJECTORY_FIXTURE, {
+  await rereadWearing(page, TRAJECTORY_FIXTURE, {
     field: computedOf('palantir_fate_probabilities_2'), embedding: computedOf('X_diffmap_2'), overlay: computedOf('paga_2'),
   });
 });

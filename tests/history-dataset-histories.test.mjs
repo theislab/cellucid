@@ -18,7 +18,6 @@ import { listSavedStates, openSavedState, readSavedStates, removeSavedStates } f
 import { isHistoryOpening } from '../assets/js/app/history/current.js';
 import { createDatasetHistories } from '../assets/js/app/history/dataset-history.js';
 import { cancel, cancellationKind } from '../assets/js/utils/abort.js';
-import { afterWelcome, holdStartupFor } from '../assets/js/utils/startup-sequence.js';
 import { resetMemoryModel, workingSetBytes } from '../assets/js/data/memory-budget.js';
 import { takeHeader } from './helpers/history-records.mjs';
 import { setup } from './helpers/history-fixtures.mjs';
@@ -30,13 +29,13 @@ import { settle } from './helpers/virtual-time.mjs';
 
 const CHROME = { pressed: { 'highlight-mode': 'highlight-mode-lasso' } };
 
-function histories({ header = takeHeader, chrome = () => CHROME, cellsHere = null, genesHere = () => true, headerReadsNames = () => false, onHeaderTaken = () => {}, ...options } = {}) {
+function histories({ header = takeHeader, chrome = () => CHROME, cellsHere = null, genesHere = () => true, headerReadsNames = () => false, onHeaderTaken = () => {}, computedRefs = null, ...options } = {}) {
   const base = setup(options);
   const store = createHistoryStore(memoryDatabase());
   const api = createDatasetHistories({
     dispatcher: base.dispatcher, domains: base.domains, notifications: recorder(), header,
     loadSavedHistory: async () => {}, openSavedState: async () => ({ opened: true, problem: null, code: null }), store,
-    chrome: { capture: chrome }, version: () => '0.9.7', cellsHere, genesHere, headerReadsNames, onHeaderTaken,
+    chrome: { capture: chrome }, version: () => '0.9.7', cellsHere, genesHere, headerReadsNames, onHeaderTaken, computedRefs,
   });
   return { ...base, api, store };
 }
@@ -273,7 +272,7 @@ test('a session load under way holds the offer to continue: made once it settled
   await later.destroy();
 });
 
-test('the welcome comes first: "Continue where you left off?" is offered once it is closed, never on top of it; one of the person\'s own datasets goes on with its work behind it, asking nothing', async () => {
+test('a dataset opened anew offers "Continue where you left off?"; one of the person\'s own datasets goes on with its work, asking nothing', async () => {
   const { api, dispatcher, store } = histories();
   const first = api.open({ id: 'demo', name: 'Demo' });
   await api.begin(first);
@@ -289,12 +288,8 @@ test('the welcome comes first: "Continue where you left off?" is offered once it
     chrome: { capture: () => CHROME }, version: () => '0.9.7',
   });
   const continued = notice => /Continue where you left off/.test(notice.message ?? '');
-  let close;
-  holdStartupFor(new Promise(resolve => { close = resolve; }));
-  const second = later.open({ id: 'demo', name: 'Demo' });
-  await later.begin(second);
-  await settle();
-  assert.equal(notifications.shown.filter(continued).length, 0, 'nothing offered while the welcome is up');
+  await later.begin(later.open({ id: 'demo', name: 'Demo' }));
+  await until(() => notifications.shown.filter(continued).length === 1, 'the offer');
   assert.deepEqual(wentOn, [], 'an opening that asked for no work of before waits for the answer');
 
   // The same dataset chosen from the person's own list: its work, at once, with no question.
@@ -302,21 +297,16 @@ test('the welcome comes first: "Continue where you left off?" is offered once it
   let opened;
   later.goOnWith('demo', new Promise(resolve => { opened = resolve; }));
   await later.begin(later.open({ id: 'demo', name: 'Demo' }));
-  await until(() => wentOn.length > 0, 'its work continued while the welcome is up');
+  await until(() => wentOn.length > 0, 'its work continued');
   opened(true);
   await settle();
   assert.deepEqual(wentOn, [[kept.id, { saysRestored: false }]], 'its work is part of what was opened, no news of its own');
-  assert.equal(notifications.shown.filter(continued).length, 0);
+  assert.equal(notifications.shown.filter(continued).length, 1, 'and asks nothing');
   assert.throws(() => later.goOnWith('demo', null), { code: 'history-offer-promise' });
 
   // Asked for once: the next opening of it offers again.
   await later.begin(later.open({ id: 'demo', name: 'Demo' }));
-  close();
-  await until(() => notifications.shown.filter(continued).length > 0, 'the offer once the welcome closed');
-  await settle();
-  assert.equal(notifications.shown.filter(continued).length, 1, 'offered once the welcome closed');
-  // With no welcome up, nothing waits.
-  assert.equal(await Promise.race([afterWelcome().then(() => 'now'), new Promise(resolve => setImmediate(() => resolve('later')))]), 'now');
+  await until(() => notifications.shown.filter(continued).length === 2, 'the next offer');
   await later.destroy();
 });
 
@@ -421,6 +411,46 @@ test('what is done after a removal is kept and offered on its own, with none of 
   await next.dispatcher.dispatch('history.start', { start: 'opened' });
   assert.deepEqual(next.history.shownHashes(), opened);
   await next.api.destroy();
+});
+
+test('a computed result is named by the saved state before its dataset is replaced, and until then leaving the page would lose it', async () => {
+  resetMemoryModel();
+  /** What keeps the results: told by whom they are named, once `hears` lets it. */
+  const hears = Promise.withResolvers();
+  let named = null;
+  let computed = false;
+  const computedRefs = {
+    follow: (_history, { savedId }) => ({
+      sync: async () => {
+        const id = await savedId();
+        if (id === null) return;
+        await hears.promise;
+        named = id;
+      },
+      namedBy: id => !computed || (id !== null && named === id),
+      stop: () => {},
+    }),
+  };
+  const { api, dispatcher, store } = histories({ computedRefs });
+  const history = api.open({ id: 'demo', name: 'Demo' });
+  await history.showValues({ colors: { by: 'starting view', scale: new Float64Array(2) } });
+  await api.begin(history);
+  computed = true;
+  assert.equal(api.resultsUnnamed(), false, 'nothing done yet: no step to lose the result of');
+  await dispatcher.dispatch('highlight.cells', { label: 'T', cells: [1, 2] });
+  assert.equal(api.resultsUnnamed(), true, 'before its step is written');
+  let ready = false;
+  const waited = api.whenResultsNamed().then(() => { ready = true; });
+  await until(async () => (await listSavedStates(store))[0]?.steps === 1, 'the step written');
+  await settle();
+  assert.deepEqual([api.resultsUnnamed(), api.keptHere(), ready], [true, false, false], 'and until the saved state is told');
+  hears.resolve();
+  await waited;
+  assert.deepEqual([api.resultsUnnamed(), api.keptHere()], [false, true]);
+  assert.equal(named, api.currentAutosave().entryId);
+  await api.whenResultsNamed();
+  await api.destroy();
+  resetMemoryModel();
 });
 
 test('a removed history taken back from Recently deleted while its tab is open is kept again, whole', async () => {

@@ -62,6 +62,7 @@ import { PLACES, placePath } from '../../../words/place-names.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { copyText } from '../../utils/clipboard.js';
 import { upperFirst, lowerFirst } from '../../../utils/text-case.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 const DOM_KEYS = Object.freeze([
   'root', 'slider', 'percent', 'count', 'settings', 'method', 'seed',
@@ -363,6 +364,12 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   // Whether the person changed a setting since the control last showed the
   // open cells: a growth step then leaves the settings as they are.
   let edited = false;
+  // Whether the person changed one since the cells were last asked for (the cells the file has then, else null):
+  // the control leaves that as it is when the cells asked for are open.
+  let typedOf = null;
+  // The press of the control that asked for cells whose reading has not begun: an action under way holds it up. Null when
+  // none did.
+  let pressed = null;
   // How the subsample open now represents the field it is judged by (a Details row).
   let represented = null;
   let representationRequest = 0;
@@ -558,7 +565,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     dom.notice.dataset.state = status.growing ? 'growing' : 'settled';
     dom.notice.hidden = status.text === '';
     dom.useBlocks.hidden = pending === null;
-    if (pending !== null) dom.useBlocks.textContent = pending.alternative === 'file' ? "Use the file's order" : 'Use blocks';
+    if (pending !== null) writeText(dom.useBlocks, pending.alternative === 'file' ? "Use the file's order" : 'Use blocks');
     const open = subset?.kept != null;
     const facts = openCellsFacts(asShown(subset), {
       growth,
@@ -641,10 +648,20 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     }, () => {});
   }
 
-  /** Show the cells open now (a dataset was opened or read again). */
+  /** The person changed a setting. */
+  function noteEdit() {
+    edited = true;
+    typedOf = getCellSubset()?.nObs ?? null;
+  }
+
+  /** Show the cells open now (a dataset was opened or read again); the settings show them too, but what the person set while they were read stays. */
   function refresh() {
     const subset = getCellSubset();
-    edited = false;
+    const typed = busy && typedOf !== null && typedOf === subset?.nObs;
+    if (!typed) {
+      edited = false;
+      typedOf = null;
+    }
     represented = null;
     const request = ++representationRequest;
     const key = subset?.kept != null ? judgedField(subset) : null;
@@ -661,6 +678,16 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     geneCostRequest++;
     if (detailsOpen()) askGeneCost();
     fillChoices(subset);
+    const defaults = fileDefaults(subset);
+    // Short enough for the narrowest panel; the (i) tip says what each does.
+    dom.method.options[0].textContent = `File default (${defaults.method})`;
+    dom.seed.placeholder = `This file's (${defaults.seed})`;
+    if (!typed) showSettings(subset, defaults);
+    render();
+  }
+
+  /** Set the settings to the cells open now. */
+  function showSettings(subset, defaults) {
     // A progressive opening shows the share it grows to.
     const openCount = growth !== null ? growth.target : subset?.kept != null ? subset.kept.length : null;
     const shown = openCount !== null && subset !== null ? shareShown(openCount, subset.nObs) : 100;
@@ -668,10 +695,6 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     dom.percent.value = String(shown);
     dom.slider.value = String(shown);
     exactK = openCount !== null && openCount < (subset?.nObs ?? 0) ? openCount : null;
-    const defaults = fileDefaults(subset);
-    // Short enough for the narrowest panel; the (i) tip says what each does.
-    dom.method.options[0].textContent = `File default (${defaults.method})`;
-    dom.seed.placeholder = `This file's (${defaults.seed})`;
     if (subset?.spec) {
       const isDefault = subset.spec.method === defaults.method && subset.spec.seed === defaults.seed;
       dom.method.value = isDefault ? '' : subset.spec.method;
@@ -682,7 +705,6 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
       dom.method.value = tab.mode === 'subsample' ? (tab.method ?? '') : '';
       dom.seed.value = tab.mode === 'subsample' && tab.seed !== undefined ? String(tab.seed) : '';
     }
-    render();
   }
 
   /** What was taken before the last reading, until the cells newly open in it joined what is derived from the file. @type {ReturnType<typeof captureCarried>|null} */
@@ -755,6 +777,16 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     };
   }
 
+  /** Open the cells asked for on the control (`cells.open`). What the person sets from here on is not asked for yet, and stays. */
+  function askFromControl(params) {
+    typedOf = null;
+    const press = pressed = {};
+    // Refused before its reading began, it holds nothing up.
+    void dispatchFromControl('cells.open', params, { failure: 'The cells could not be opened', category: 'data' }).finally(() => {
+      if (pressed === press) pressed = null;
+    });
+  }
+
   /**
    * Apply: the action `cells.open`, a step. Datasets opened next in this tab
    * take the share shown (the control's choice, not the dataset's state).
@@ -764,10 +796,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     const subset = getCellSubset();
     if (subset === null) return;
     setTabCellSubsetRequest(request.mode === 'subsample' ? { ...request, k: undefined, percent: String(percentShown()) } : { mode: 'all' });
-    void dispatchFromControl('cells.open', actionParamsOf(request, subset.nObs), {
-      failure: 'The cells could not be opened',
-      category: 'data',
-    });
+    askFromControl(actionParamsOf(request, subset.nObs));
   }
 
   /** The cells an opening asks for, as the reading takes them; refused where the open dataset cannot be read with them. */
@@ -824,14 +853,17 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     if (busy) throw new ActionRefused('The cells are being read again; wait until that ends.', { code: 'subsample-running' });
     throwIfAborted(signal);
     busy = true;
+    if (pressed === null) typedOf = null;
+    pressed = null;
     render();
     // What reading the cells again asks the person (a sign-in window) is this action's wait on them.
     const unclaim = claimWaitsOnPerson(() => waitOnPerson);
     try {
       // Stopped while the cells are read, the reading is canceled (the cells open before stay).
       const { shown, failure = null, restoring } = await reopenKeeping(exact, { heavy, signal });
-      busy = false;
       refresh();
+      busy = false;
+      render();
       // Stopped, or failed (said where it failed: Apply's line, a notice):
       // the cells open before are still open, and no step says otherwise.
       throwIfAborted(signal);
@@ -855,8 +887,9 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     } finally {
       unclaim();
       if (busy) {
-        busy = false;
         refresh();
+        busy = false;
+        render();
       }
     }
     const now = getCellSubset();
@@ -864,14 +897,14 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   }
 
   on(dom.slider, 'input', () => {
-    edited = true;
+    noteEdit();
     exactK = null;
     acceptField(dom.percent);
     dom.percent.value = dom.slider.value;
     render();
   });
   on(dom.percent, 'input', () => {
-    edited = true;
+    noteEdit();
     exactK = null;
     dom.slider.value = String(percentShown());
     render();
@@ -885,7 +918,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   on(dom.percent, 'change', () => markRefused(dom.percent));
   for (const element of [dom.method, dom.seed, dom.field, dom.balanced, dom.embedding]) {
     on(element, 'change', () => {
-      edited = true;
+      noteEdit();
       render();
       markRefused(element);
     });
@@ -900,7 +933,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     const own = getCellSubset()?.prioritySeed != null;
     dom.method.value = own ? '' : 'blocks';
     if (own) dom.seed.value = '';
-    edited = true;
+    noteEdit();
     render();
   });
   // The disclosure's own listener (`bindDisclosure`) ran first: it is open now when it opened.
@@ -909,7 +942,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   on(dom.openAll, 'click', () => {
     // Every cell of this dataset; the tab keeps fitting datasets opened next.
     if (busy || getCellSubset() === null) return;
-    void dispatchFromControl('cells.open', { mode: 'all' }, { failure: 'The cells could not be opened', category: 'data' });
+    askFromControl({ mode: 'all' });
   });
   /**
    * The open cells changed in place (a growth step, an Apply): the count

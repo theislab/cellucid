@@ -24,10 +24,11 @@ import {
 
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession } from './helpers/session-buttons.mjs';
 import { expectMapOf, showDimension as showDimensionOf, showMap } from './helpers/shown-map.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const FIXTURE_ROOT = appUrl('/tests/browser/fixtures/generated-dimensions/');
 const DATASET_ID = 'deterministic-dimensions';
@@ -98,7 +99,7 @@ function fixtureUrl(acceptance) {
 
 async function openFixture(page, acceptance) {
   await page.goto(fixtureUrl(acceptance), { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
   await expect(page.locator('#filter-count')).toHaveText(
@@ -115,6 +116,8 @@ async function showDimension(page, dimension) {
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getDimensionLevel())
   ).toBe(dimension);
+  // The mode is looked at once the switch has ended: two dimensions can have the same one, which is there before it.
+  await whenActionsDone(page);
 }
 
 test('the dimension rule keeps re-selecting a mode nobody chose; the display reset gives it back; a mode the user picked is remembered for its dimension', async ({
@@ -160,6 +163,7 @@ test('the dimension rule keeps re-selecting a mode nobody chose; the display res
     // happened to start on before any dataset existed. Reset camera keeps the
     // mode: it resets the camera only.
     await page.click('#reset-camera-btn');
+    await whenActionsDone(page);
     await expect(page.locator('#navigation-mode')).toHaveValue('orbit');
     await page.evaluate(async () => {
       const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -240,7 +244,7 @@ test('a published starting state reports its field and leaves the dimension rule
     fixtureUrl('navigation-ownership-published-state'),
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(visitor);
+  await expectStarted(visitor);
   await openCollapsedPanels(visitor);
   await expect(visitor.locator('#dataset-name')).toHaveText(DATASET_NAME);
 

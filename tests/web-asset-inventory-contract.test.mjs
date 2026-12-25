@@ -52,7 +52,6 @@ test('web asset paths use one Windows-portable root-relative grammar', () => {
     'assets/css/main.css',
     'assets/js/app/main.js',
     'assets/img/icon.svg',
-    'browserconfig.xml',
     'site.webmanifest',
   ]) {
     assert.equal(assertPortableAssetPath(path), path);
@@ -109,10 +108,6 @@ test('web inventory MIME types are explicit and never guessed', () => {
     contentTypeForAssetPath('site.webmanifest'),
     'application/manifest+json; charset=utf-8'
   );
-  assert.equal(
-    contentTypeForAssetPath('browserconfig.xml'),
-    'application/xml; charset=utf-8'
-  );
   assert.throws(
     () => contentTypeForAssetPath('assets/data/unknown.data'),
     { code: 'inventory-extension' }
@@ -140,7 +135,6 @@ test('runtime cache policy excludes only the deploy-only social preview', async 
       paths: [
         'assets/img/og-preview.jpg',
         'accessibility.html',
-        'browserconfig.xml',
         'favicon.ico',
         'index.html',
         'privacy.html',
@@ -201,7 +195,7 @@ test('deploy-only social metadata retains its exact public image URL', async () 
     'utf8'
   );
   const imageUrl =
-    'https://www.cellucid.com/assets/img/og-preview.jpg';
+    'https://app.cellucid.com/assets/img/og-preview.jpg';
 
   const page = parsePage(indexHtml);
   assert.equal(page.querySelector('meta[property="og:image"]').getAttribute('content'), imageUrl);
@@ -223,7 +217,6 @@ test('web inventory binds exact bytes to the single index build id', async () =>
   );
   await writeFile(join(rootDir, '404.html'), '<!doctype html><title>Not found</title>\n');
   await writeFile(join(rootDir, 'CITATION.cff'), 'cff-version: 1.2.0\n');
-  await writeFile(join(rootDir, 'browserconfig.xml'), '<browserconfig/>\n');
   await writeFile(join(rootDir, 'favicon.ico'), 'ico\n');
   await writeFile(join(rootDir, 'privacy.html'), '<!doctype html><title>Privacy</title>\n');
   await writeFile(join(rootDir, 'terms.html'), '<!doctype html><title>Terms</title>\n');
@@ -238,7 +231,6 @@ test('web inventory binds exact bytes to the single index build id', async () =>
       'CITATION.cff',
       'assets/js/app.js',
       'accessibility.html',
-      'browserconfig.xml',
       'favicon.ico',
       'index.html',
       'privacy.html',
@@ -261,7 +253,6 @@ test('web inventory binds exact bytes to the single index build id', async () =>
       'CITATION.cff',
       'accessibility.html',
       'assets/js/app.js',
-      'browserconfig.xml',
       'favicon.ico',
       'index.html',
       'privacy.html',
@@ -312,7 +303,6 @@ test('web inventory binds exact bytes to the single index build id', async () =>
         'CITATION.cff',
         'assets/js/app.js',
         'accessibility.html',
-        'browserconfig.xml',
         'favicon.ico',
         'index.html',
         'privacy.html',
@@ -332,7 +322,6 @@ test('web inventory binds exact bytes to the single index build id', async () =>
     buildWebAssetInventory({
       rootDir,
       paths: [
-        'browserconfig.xml',
         'cellucid-web-assets.json',
         'index.html',
         'site.webmanifest',
@@ -787,23 +776,23 @@ test('a page with a boot script starts its sources where its working tree\'s ser
     ...untouched,
   });
   const deployed = {
-    codeCache: `https://www.cellucid.com/${CODE_CACHE}`,
+    codeCache: `https://app.cellucid.com/${CODE_CACHE}`,
     preloaded: ['modulepreload low assets/page/main.ABCDEFGH.js', 'modulepreload low assets/page/chunk.IJKLMNOP.js'],
-    imported: ['https://www.cellucid.com/assets/page/main.ABCDEFGH.js'],
+    imported: ['https://app.cellucid.com/assets/page/main.ABCDEFGH.js'],
     // At an address naming this page's build and the worker's own bytes.
     registered: [CODE_CACHE],
     postedBefore: [0, 0],
     // Every startup file, whether or not the page's resource timing has it; then each other file of assets/ it
     // loads, as it finishes loading (one that finished before, at once), once each.
     kept: [
-      ['https://www.cellucid.com/assets/page/main.ABCDEFGH.js', 'https://www.cellucid.com/assets/page/chunk.IJKLMNOP.js'],
-      ['https://www.cellucid.com/assets/css/main.css?v=0123456789ab'],
-      ['https://www.cellucid.com/assets/workers/anndata-reader-worker.0123456789ab.js'],
+      ['https://app.cellucid.com/assets/page/main.ABCDEFGH.js', 'https://app.cellucid.com/assets/page/chunk.IJKLMNOP.js'],
+      ['https://app.cellucid.com/assets/css/main.css?v=0123456789ab'],
+      ['https://app.cellucid.com/assets/workers/anndata-reader-worker.0123456789ab.js'],
     ],
     failures: [],
     ...untouched,
   };
-  assert.deepEqual(await run('www.cellucid.com'), deployed);
+  assert.deepEqual(await run('app.cellucid.com'), deployed);
   // A package's viewer on this machine serves a published build as it is, or a copy of a marked page made from
   // that server, which names that server's origin: the page bundle and the code cache, as a deployed site.
   for (const mark of [undefined, 'https://localhost:4173']) {
@@ -819,9 +808,9 @@ test('a page with a boot script starts its sources where its working tree\'s ser
   // whose worker (waiting while this page is open) is told the files, not
   // the one that answers the page.
   const sameCode = 'service-worker.js?build=2026-10-01.aaaaaaaa&v=cccccccccccc';
-  assert.deepEqual(await run('www.cellucid.com', { registeredBefore: sameCode, controlled: true }), deployed);
+  assert.deepEqual(await run('app.cellucid.com', { registeredBefore: sameCode, controlled: true }), deployed);
   // A worker whose install fails is told nothing.
-  assert.deepEqual(await run('www.cellucid.com', { installFails: true }), { ...deployed, codeCache: 'later', kept: [] });
+  assert.deepEqual(await run('app.cellucid.com', { installFails: true }), { ...deployed, codeCache: 'later', kept: [] });
   // A worker of other code answers as its code says: it is unregistered
   // before the page's code starts, whether or not it controls the page, and
   // at a scope inside the site as at the site's (a worker's script reaches it
@@ -833,36 +822,36 @@ test('a page with a boot script starts its sources where its working tree\'s ser
     for (const controlled of [true, false]) {
       for (const registeredAt of ['/', '/assets/workers/']) {
         assert.deepEqual(
-          await run('www.cellucid.com', { registeredBefore: otherCode, controlled, registeredAt }),
-          { ...withoutCodeCache, unregistered: [`https://www.cellucid.com/${otherCode}`], startedAtUnregister: [] },
+          await run('app.cellucid.com', { registeredBefore: otherCode, controlled, registeredAt }),
+          { ...withoutCodeCache, unregistered: [`https://app.cellucid.com/${otherCode}`], startedAtUnregister: [] },
           `${otherCode} at ${registeredAt} ${controlled ? 'controls' : 'does not control'} the page`
         );
       }
     }
     // Unregistered by another page, it still controls this one: no code cache either.
     assert.deepEqual(
-      await run('www.cellucid.com', { registeredBefore: otherCode, controlled: true, listed: false }),
+      await run('app.cellucid.com', { registeredBefore: otherCode, controlled: true, listed: false }),
       withoutCodeCache,
     );
     // Unregistered before, and still held by another tab: registering takes it back, so it goes again and no
     // file is named to it; a visit after that tab is closed registers the code cache.
     assert.deepEqual(
-      await run('www.cellucid.com', { registeredBefore: otherCode, takenBack: true }),
-      { ...withoutCodeCache, registered: [CODE_CACHE], unregistered: [`https://www.cellucid.com/${otherCode}`] },
+      await run('app.cellucid.com', { registeredBefore: otherCode, takenBack: true }),
+      { ...withoutCodeCache, registered: [CODE_CACHE], unregistered: [`https://app.cellucid.com/${otherCode}`] },
     );
   }
   // A site in a folder leaves a registration of another site of its host
   // alone, and registers its own.
-  const inFolder = await run('www.cellucid.com', { site: '/cellucid/', registeredBefore: 'other/sw.js', registeredAt: '/other/' });
+  const inFolder = await run('app.cellucid.com', { site: '/cellucid/', registeredBefore: 'other/sw.js', registeredAt: '/other/' });
   assert.deepEqual([inFolder.unregistered, inFolder.registered], [[], [CODE_CACHE]]);
   // A browser that refuses the page its service workers starts the code, and keeps none.
-  assert.deepEqual(await run('www.cellucid.com', { serviceWorkers: false }), { ...deployed, codeCache: 'refused', registered: [], kept: [] });
+  assert.deepEqual(await run('app.cellucid.com', { serviceWorkers: false }), { ...deployed, codeCache: 'refused', registered: [], kept: [] });
   // A page whose stylesheet did not load starts no code: it reports the stylesheet.
-  const unstyled = await run('www.cellucid.com', { styleLoadFailed: true });
+  const unstyled = await run('app.cellucid.com', { styleLoadFailed: true });
   assert.deepEqual(unstyled.imported, []);
   assert.deepEqual(
     unstyled.failures.map(event => [event.type, event.detail]),
-    [['cellucid-code-load-failed', { entry: 'https://www.cellucid.com/assets/css/main.css', stylesheet: true }]],
+    [['cellucid-code-load-failed', { entry: 'https://app.cellucid.com/assets/css/main.css', stylesheet: true }]],
   );
 });
 

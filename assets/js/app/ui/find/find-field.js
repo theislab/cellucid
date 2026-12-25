@@ -14,7 +14,8 @@
  * of the page work at once; a place in the panel takes the focus itself.
  * With nothing typed it lists nothing until ArrowDown asks for all of it.
  * A common name of several genes, or of one these data lack, chooses none by
- * Enter: a line over the list says whose it is, as in the gene search.
+ * Enter: a line over the list says whose it is, as in the gene search. Enter
+ * pressed before every name that could be the one typed is read waits for them.
  *
  * It keeps no list of its own: every query reads what is there, the panel's
  * places once per visit to the box.
@@ -26,6 +27,7 @@ import { ALSO_CALLED } from '../../../words/also-called.js';
 import { PLACES } from '../../../words/place-names.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import { createWindowedListbox } from '../components/windowed-listbox.js';
+import { READING_NAMES_LINE } from '../components/common-names-lookup.js';
 import { focusField } from '../core/focus-field.js';
 import { revealInSidebar } from '../modules/sidebar-controls.js';
 import { commandKey, isApplePlatform } from '../modules/state/shared.js';
@@ -111,6 +113,8 @@ export function createFindField({ input, listbox, keyHint, status, sidebar, sour
   let found = [];
   /** Where the focus was when the box was called by its key. @type {HTMLElement|null} */
   let cameFrom = null;
+  /** The query Enter was pressed on that finds nothing yet, while names of genes it could be are read. @type {string|null} */
+  let entered = null;
 
   function buildOption(at) {
     const each = found[at];
@@ -161,7 +165,7 @@ export function createFindField({ input, listbox, keyHint, status, sidebar, sour
       hide();
       return;
     }
-    genes = blank ? NO_GENES : sources.genes(query, showMore);
+    genes = blank ? NO_GENES : sources.genes(query, () => list.whenNotPressed(showMore));
     found = blank
       ? everything().map(({ of }) => of)
       : rankFound(everything(), { count: genes.count, name: genes.name, called: genes.called, of: at => at }, query);
@@ -178,12 +182,13 @@ export function createFindField({ input, listbox, keyHint, status, sidebar, sour
     }
     const nothing = doc.createElement('div');
     nothing.className = 'dropdown-no-results';
-    nothing.textContent = said ?? 'Nothing found';
+    nothing.textContent = said ?? (entered === query ? READING_NAMES_LINE : 'Nothing found');
     status.textContent = nothing.textContent;
     list.showMessage(nothing);
   }
 
   function hide() {
+    entered = null;
     genes.leave();
     genes.closed();
     found = [];
@@ -222,6 +227,38 @@ export function createFindField({ input, listbox, keyHint, status, sidebar, sour
     act();
   }
 
+  /**
+   * Enter: the entry the person moved to, else the first. Which gene is first
+   * is known once every name it could be is read, and the gene search waits
+   * for them: it is asked by what is typed. Where nothing is found, the box
+   * waits here, for what is typed may be no gene's name.
+   */
+  function enter() {
+    const active = list.getActiveIndex();
+    if (active < 0 && typeof found[0] === 'number') {
+      const { awaited, sure, enter: askGenes } = genes;
+      if (!awaited && !sure) return;
+      giveBack();
+      leave();
+      askGenes();
+      return;
+    }
+    if (active >= 0 || found.length > 0 || !genes.awaited) {
+      choose(Math.max(0, active));
+      return;
+    }
+    const query = input.value;
+    entered = query;
+    const { namesRead } = genes;
+    show();
+    void namesRead().then(() => {
+      if (entered !== query) return;
+      entered = null;
+      show();
+      enter();
+    });
+  }
+
   listbox.addEventListener('click', event => {
     const option = event.target instanceof view.Element ? event.target.closest('[role="option"]') : null;
     if (option !== null) choose(Number(option.getAttribute('aria-posinset')) - 1);
@@ -234,7 +271,10 @@ export function createFindField({ input, listbox, keyHint, status, sidebar, sour
     readPlaces();
   }, { signal });
   input.addEventListener('blur', () => scroller?.toggleAttribute('data-finding', false), { signal });
-  input.addEventListener('input', () => show(), { signal });
+  input.addEventListener('input', () => {
+    entered = null;
+    show();
+  }, { signal });
   input.addEventListener('keydown', event => {
     if (event.isComposing) return;
     if (event.key === 'Escape') {
@@ -243,12 +283,14 @@ export function createFindField({ input, listbox, keyHint, status, sidebar, sour
       leave();
       return;
     }
-    if (list.handleKeydown(event, { isOpen, open: () => show(true) })) return;
+    if (list.handleKeydown(event, { isOpen, open: () => show(true) })) {
+      // Moved to an entry since: theirs to choose.
+      entered = null;
+      return;
+    }
     if (event.key !== 'Enter') return;
     event.preventDefault();
-    const active = list.getActiveIndex();
-    if (active < 0 && typeof found[0] === 'number' && !genes.sure) return;
-    choose(Math.max(0, active));
+    enter();
   }, { signal });
 
   doc.addEventListener('keydown', event => {

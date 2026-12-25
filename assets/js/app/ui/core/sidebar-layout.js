@@ -102,7 +102,7 @@ export function initSidebarLayout({ documentOwner, viewer, actions, datasetOnIts
     layout => selectBarPlacement.place(layout)
   );
   return {
-    /** A dataset was chosen in the start's window. */
+    /** A dataset was chosen in the empty viewer. */
     datasetChosen,
     describeSidebar: () => sidebarControls.describe(),
     // Shown as chosen: on a phone, not whether its sheet is open (chrome, no state).

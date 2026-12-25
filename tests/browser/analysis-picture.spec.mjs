@@ -38,6 +38,8 @@
  *   them, with the script that held each. Its holds are of Suo's size on this
  *   machine, so it is in the alone set only (`BROWSER_ALONE_TAG`), and it
  *   skips where the datasets repository is not beside the checkout.
+ * - A double click on a plot, and on an entry of its legend, is one on a page
+ *   that is busy between the two presses, as it draws or computes.
  */
 import { readFile } from 'node:fs/promises';
 
@@ -235,6 +237,42 @@ test('a volcano zoomed by a person is saved as it is zoomed, and one put back wh
   await expect.poll(xTicks).toEqual(whole);
 });
 
+test('a double click on a plot, and on an entry of its legend, is one while the page is busy between its presses', async ({ page }) => {
+  await openPlotHarness(page);
+  await drawInPanel(page, { type: 'densityplot', data: 'densityplot', options: {} });
+  const ranges = () => page.evaluate(() => {
+    const { xaxis, yaxis } = document.querySelector('#plot-host > :not([aria-hidden])')._fullLayout;
+    return [...xaxis.range, ...yaxis.range].map(value => Number(value.toPrecision(6)));
+  });
+  const marks = () => page.evaluate(() => document.querySelector('#plot-host > :not([aria-hidden])')._fullData.map(({ visible }) => visible));
+  /** The page is busy from the next press, once the plot has heard it, for longer than Plotly waits for a second one. */
+  const busyAfterNextPress = () => page.evaluate(() => {
+    window.addEventListener('mousedown', () => {
+      for (const until = performance.now() + 600; performance.now() < until;);
+    }, { once: true });
+  });
+  const whole = await ranges();
+  const area = page.locator('#plot-host .nsewdrag').first();
+  const box = await area.boundingBox();
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(middle.x - 60, middle.y - 80);
+  await page.mouse.down();
+  await page.mouse.move(middle.x + 60, middle.y + 80, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(ranges).not.toEqual(whole);
+  await busyAfterNextPress();
+  await area.dblclick();
+  await expect.poll(ranges, 'the whole plot again').toEqual(whole);
+
+  const all = await marks();
+  expect(all.length).toBeGreaterThan(1);
+  expect(all.every(visible => visible === true)).toBe(true);
+  await busyAfterNextPress();
+  await page.locator('#plot-host .legendtoggle').first().dblclick();
+  const first = (await page.evaluate(() => document.querySelector('#plot-host .legendtoggle').__data__[0].trace.index));
+  await expect.poll(marks, 'the entry alone').toEqual(all.map((_, index) => (index === first ? true : 'legendonly')));
+});
+
 test('the pointer on a square of a heatmap that has no number reads why, or that it has none, and never 0', async ({ page }) => {
   await openPlotHarness(page);
   /** What the plot says of the square at a place of its axes. */
@@ -412,110 +450,20 @@ test.describe('at Suo', () => {
       // Opened from its sources, not as a deployed bundle: the pictures are drawn by the page's own modules,
       // imported by path, which a bundled page does not share.
       await openSuo(page, server, { context, isolated: true });
-      // The drawings, each of Suo's size: its cells' total counts and genes (cell-level plots, over every cell in
-      // two pages), its 68 cell types by its samples (composition, the bars; clones, a point each), its cell types by its first 40
-      // genes (the dot plot's 2,720 dots, the gene heatmap's cells), by 60 gene sets (the enrichment's 4,080
-      // dots) and by 1,760 windows of a genome, and every gene (the volcano, the running score of a set of 150).
+      // The drawings, each of Suo's size (`suoDrawings`), of its cells, cell types, samples and genes.
       const types = await page.evaluate(async () => {
         const state = window._cellucidState;
         const fieldOf = async key => state.ensureFieldLoaded(state.obsData.fields.findIndex(field => field.key === key), { silent: true });
         const [cellType, sample, totals, genesOf] = await Promise.all(['cell_type', 'sample_ID', 'total_counts', 'n_genes'].map(fieldOf));
-        const cells = cellType.codes.length;
-        const half = Math.floor(cells / 2);
-        const names = cellType.categories.map(String);
-        const labels = Array.from(cellType.codes, code => names[code]);
         // The legend's colors of the cell types, which a categorical page carries (`DataLayer.categoryKeyOf`).
         const { fieldCategoryCss } = await import('/assets/js/app/utils/category-state.js');
-        const categoryKey = names.map((name, index) => ({ value: name, name, color: fieldCategoryCss(cellType, index) }));
-        const continuous = (pageName, values) => ({ pageId: pageName, pageName, values, variableInfo: { name: 'total_counts', kind: 'continuous' } });
-        const categorical = (pageName, values) => ({ pageId: pageName, pageName, values, cellCount: values.length, variableInfo: { name: 'cell_type', kind: 'category' }, categoryKey });
-        const valuesPages = [continuous('First half', Float64Array.from(totals.values.subarray(0, half))), continuous('Second half', Float64Array.from(totals.values.subarray(half)))];
-        const categoryPages = [categorical('First half', labels.slice(0, half)), categorical('Second half', labels.slice(half))];
-        const geneNames = state.varData.fields.map(field => String(field.key));
-        const shown = geneNames.slice(0, 40);
-        const n = names.length * shown.length;
-        const wave = (count, k) => Float64Array.from({ length: count }, (_, i) => (Math.sin(i * k) + 1) / 2);
-        const samples = sample.categories.map(String);
-        const counts = new Float64Array(names.length * samples.length);
-        const typeCounts = new Array(names.length).fill(0);
-        for (let cell = 0; cell < cells; cell++) {
-          counts[cellType.codes[cell] * samples.length + sample.codes[cell]]++;
-          typeCounts[cellType.codes[cell]]++;
-        }
-        for (let bar = 0; bar < samples.length; bar++) {
-          let total = 0;
-          for (let type = 0; type < names.length; type++) total += counts[type * samples.length + bar];
-          for (let type = 0; type < names.length; type++) counts[type * samples.length + bar] /= total || 1;
-        }
-        const sets = Array.from({ length: 60 }, (_, i) => `REGULATION OF PATHWAY ${i + 1}`);
-        const cellsOfSets = sets.length * names.length;
-        const { enrichmentScore, runningSum } = await import('/assets/js/numerics/enrichment/enrichment-score.js');
-        const ranked = Float64Array.from(geneNames, (_, i) => 8 - (16 * i) / geneNames.length);
-        const places = Int32Array.from({ length: 150 }, (_, i) => i + Math.floor((geneNames.length - 150) * (i / 150) ** 2));
-        const weights = ranked.map(Math.abs);
-        const es = enrichmentScore(places, places.length, weights);
-        const { at, sum } = runningSum(places, weights);
-        const pages = {
-          barplot: categoryPages, pieplot: categoryPages, heatmap: categoryPages,
-          boxplot: valuesPages, violinplot: valuesPages, histogram: valuesPages, densityplot: valuesPages,
-          scatterplot: [{ pageId: 'cells', pageName: 'Every cell', xLabel: 'total_counts', yLabel: 'n_genes', xValues: Float64Array.from(totals.values), yValues: Float64Array.from(genesOf.values) }],
-          dotplot: {
-            ...(await import('/tests/helpers/dotplot-blocks.mjs')).drawnAlone(shown), geneSets: [{ name: 'genes', start: 0, end: shown.length }], groups: names,
-            cellCounts: typeCounts,
-            measured: Uint32Array.from({ length: n }, () => cells), color: wave(n, 0.7), fraction: wave(n, 0.3), mean: wave(n, 1.1),
-            maxDotSize: 'auto', layout: 'dot',
-            bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, splits: null, showSingleSetName: true,
-          },
-          'gene-heatmap': { matrix: { values: Float32Array.from(wave(n, 0.9), value => value * 4 - 2), genes: shown, groupNames: names, nRows: shown.length, nCols: names.length, transform: 'zscore' }, clustering: null },
-          'genome-heatmap': (await import('/tests/helpers/made-genome.mjs')).madeGenome(names, 40),
-          volcanoplot: { results: geneNames.map((gene, i) => ({ gene, log2FoldChange: Math.sin(i * 0.37) * 4, pValue: 10 ** -(1 + (i % 97) / 6), adjustedPValue: Math.min(1, 10 ** -((i % 97) / 6)) })) },
-          'differential-counts': {
-            summary: { question: 'groups', number: null, foldChange: { mode: 'log2cpm', base: null } },
-            rows: names.map((name, i) => ({ name, refused: null, tested: geneNames.length, up: (i * 37) % 900, down: (i * 53) % 700, strongest: geneNames[i] })),
-          },
-          enrichment: {
-            layout: 'dots', effectLabel: 'NES', signed: true, strengthLabel: 'Adjusted p', strengthShort: 'adj. p', absentText: 'not tested', emptyText: 'No set to show', sets: sets.map((label, set) => ({ set, name: label, label })),
-            columns: names.map(name => ({ name, up: 'Higher', down: 'Lower' })),
-            effect: Float64Array.from({ length: cellsOfSets }, (_, i) => Math.sin(i * 1.7) * 2.4),
-            strength: Float64Array.from({ length: cellsOfSets }, (_, i) => 10 ** -((i * 7) % 12)),
-            facts: Array.from({ length: cellsOfSets }, () => ['100 genes']), pending: new Uint8Array(cellsOfSets),
-          },
-          'running-score': {
-            name: sets[0], column: names[0], up: 'Higher', down: 'Lower', valueLabel: 'z-score', nes: 2.1, adjusted: 3e-7, pending: false,
-            es, edge: sum.indexOf(es) >> 1, at, sum, places, genes: Array.from(places, place => geneNames[place]), values: ranked,
-          },
-          lineplot: {
-            x: Float64Array.from({ length: 20 }, (_, at) => (at + 1) * 10), xLabel: 'within this distance (units)', yLabel: 'pairs seen over chance',
-            curves: names.map((name, i) => ({ name, color: categoryKey[i].color, y: Float64Array.from({ length: 20 }, (_, at) => 1 + (i - 34) * 0.02 / (at + 1)), said: Array(20).fill('') })),
-          },
-          'donor-forecast': {
-            asked: { change: 2, threshold: 0.001 },
-            forecast: {
-              paired: false, samples: [samples.length, samples.length], genes: geneNames.length, today: 0.2, at: samples.length, twice: { donors: 2 * samples.length, share: 0.4 },
-              curve: { donors: Array.from({ length: 40 }, (_, i) => 3 + 2 * i), share: Array.from({ length: 40 }, (_, i) => 1 - Math.exp(-i / 30)) },
-            },
-          },
-          'clones-plot': {
-            groups: names, conditions: ['Samples'], conditionColors: ['#444444'],
-            points: {
-              group: Int32Array.from(counts, (_, i) => Math.floor(i / samples.length)), condition: new Int32Array(counts.length), cells: Uint32Array.from(counts, () => 500),
-              label: Array.from(counts, (_, i) => samples[i % samples.length]), same: Float64Array.from(counts, (_, i) => 10 ** (-2 + Math.sin(i * 1.7))), none: new Array(counts.length).fill(false),
-              expanded: Float64Array.from(counts, (_, i) => 0.5 + 0.4 * Math.sin(i * 1.7)),
-            },
-            marks: { same: { significance: names.map(() => ''), against: null }, expanded: { significance: names.map(() => ''), against: null } }, expandedFrom: 2, readAt: 500, reference: null, shared: null,
-          },
-          'samples-map': {
-            name: names[0], components: [0.5, 0.2, 0.1, 0.05, 0.02],
-            points: { names: samples, x: samples.map((_, i) => Math.sin(i * 1.3) * 9), y: samples.map((_, i) => Math.cos(i * 2.1) * 6), far: samples.map((_, i) => i === 0), hover: samples },
-            color: { field: 'sample_ID', values: null, categories: samples, colors: samples.map((_, i) => `hsl(${(i * 137) % 360} 60% 50%)`), ofPoints: samples.map((_, i) => i) },
-            rows: state.obsData.fields.map(({ key }, at) => ({ name: key, title: key, told: Array.from({ length: 5 }, (_, component) => Math.abs(Math.sin(at + component))) })),
-            alike: Float64Array.from({ length: state.obsData.fields.length ** 2 }, (_, i) => Math.abs(Math.cos(i))),
-          },
-          'composition-bars': {
-            bars: { types: names, typeColors: names.map((_, i) => `hsl(${(i * 137) % 360} 60% 50%)`), bars: samples.map(label => ({ label, group: '' })), values: counts, among: '', proportions: true },
-            strips: null,
-          },
-        };
+        const { suoDrawings } = await import('/tests/helpers/suo-drawings.mjs');
+        const pages = suoDrawings({
+          types: cellType.categories.map(String), typeColors: cellType.categories.map((_, index) => fieldCategoryCss(cellType, index)), typeOf: cellType.codes,
+          samples: sample.categories.map(String), sampleOf: sample.codes,
+          totals: totals.values, genesOf: genesOf.values,
+          genes: state.varData.fields.map(field => String(field.key)), fields: state.obsData.fields.map(({ key }) => key),
+        });
         const { plotTypes } = await import('/assets/js/app/analysis/plots/plot-picture.js');
         // Plotly evaluated before: its evaluation is one task of the page whenever it first loads, the analysis
         // panel's at its next idle moment (`plotly-loader.js` `prefetchPlotly`), not a picture's.

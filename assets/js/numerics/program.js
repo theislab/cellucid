@@ -444,15 +444,15 @@ export function rateOn(rate, workers) {
   return typeof rate === 'number' ? rate : rate.alone + rate.perOther * (workers - 1);
 }
 
-/** Whether a program's units call the WebAssembly kernels, on its arena or on a memory of the worker's own: it runs with their module. */
+/** Whether a program's units call the WebAssembly kernels, on its arena or on a small memory outside it: it runs with their module. */
 export const callsKernels = (/** @type {Program} */ program) => program.wasm || program.tileKernels;
 
 /**
  * @typedef {Object} Program
  * @property {string} id
  * @property {boolean} wasm - Whether its units call the WebAssembly kernels on the run's arena
- * @property {boolean} tileKernels - Whether they call them on a memory of the worker's own instead, which holds the
- *   scratch declared `forKernels`: a program whose arena may be of any size and whose buffers may be owned or streams,
+ * @property {boolean} tileKernels - Whether they call them on a small memory outside the arena instead, which holds the
+ *   worker's scratch declared `forKernels`: a program whose arena may be of any size and whose buffers may be owned or streams,
  *   and whose units bring a tile of them there
  * @property {(params: Object, inputLengths: Record<string, number>, streams: Record<string, Readonly<Record<string, number>>>) => Record<string, number>} shape
  * @property {(S: Object) => Record<string, Object>} buffers
@@ -681,7 +681,7 @@ export function defineProgram(definition) {
   requireKnownKeys(id, definition, PROGRAM_KEYS, 'a program');
   if (typeof definition.wasm !== 'boolean') refuse(id, 'program-wasm-flag', 'wasm says whether its units call the WebAssembly kernels: true or false.');
   const { tileKernels = false } = definition;
-  if (typeof tileKernels !== 'boolean' || (tileKernels && definition.wasm)) refuse(id, 'program-tile-kernels', 'tileKernels is true for a program whose units call the WebAssembly kernels on a memory of the worker\'s own, and no program calls them there and on the arena (wasm).');
+  if (typeof tileKernels !== 'boolean' || (tileKernels && definition.wasm)) refuse(id, 'program-tile-kernels', 'tileKernels is true for a program whose units call the WebAssembly kernels on a small memory outside the arena, and no program calls them there and on the arena (wasm).');
   requireFunction(id, definition.shape, 'shape');
   requireFunction(id, definition.buffers, 'buffers');
   requireFunction(id, definition.work, 'work');
@@ -1129,7 +1129,7 @@ export function shapeOf(program, params, inputLengths, streams = checkedStreams(
  * @property {boolean} first - An output that only calls which run on the first worker write (`runsOnFirst`): on
  *   handed-over buffers no other worker holds it, where no later step reads it (`engine/held.js`)
  * @property {string|null} keeps - The stream whose entries the run keeps in it (`keptOf`)
- * @property {boolean} forKernels - Scratch in the kernels' memory of the worker's own (`Program.tileKernels`)
+ * @property {boolean} forKernels - Scratch in the kernels' memory outside the arena (`Program.tileKernels`)
  * @property {Readonly<{with: string, part: number, parts: number, whole: boolean}>|null} pair - One of a pair of
  *   state buffers (`pairOf`): its partner, the elements of a part (part `u`: `[u × part, (u + 1) × part)`, the last cut
  *   at its length), how many parts, and whether it is the one declared first (laid out whole on every transport; its
@@ -1441,7 +1441,7 @@ function declaredBuffers(program, S) {
       refuse(id, 'program-buffer-first', `${what}: first is true, of an output that lies over nothing and is not held by rows: only calls that run on the first worker write it.`);
     }
     if (buffer.forKernels !== undefined && (buffer.forKernels !== true || buffer.role !== 'scratch' || !program.tileKernels)) {
-      refuse(id, 'program-buffer-for-kernels', `${what}: forKernels is true, of scratch of a program that calls the kernels on a memory of the worker's own (tileKernels).`);
+      refuse(id, 'program-buffer-for-kernels', `${what}: forKernels is true, of scratch of a program that calls the kernels on a small memory outside the arena (tileKernels).`);
     }
     const stream = buffer.stream ?? null;
     if ((stream !== null) !== (buffer.role === 'stream')) refuse(id, 'program-stream-part-role', `${what}: a stream part, and only one, names its stream (role 'stream', stream: name).`);

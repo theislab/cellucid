@@ -39,7 +39,7 @@ app/
 │   ├── modules/             # The features of the sidebar, a file or a folder each ("UI layer" below)
 │   ├── category-builder/    # The category builder's markup and its intersections
 │   ├── components/          # Reusable controls and dialogs ("UI layer" below)
-│   └── onboarding/          # The start's window and the empty viewer's; the one shortcut table and the page's key listener
+│   └── onboarding/          # The start (the empty viewer's ways to open data, Start over); the one shortcut table and the page's key listener
 ├── session/                 # .cellucid-session files (format 5, the history): session-serializer.js (save, load,
 │                            #   starting views), history-file.js (the format), published-default.js (starting
 │                            #   views), codecs/, bundle/, session-context.js (dataset fingerprint),
@@ -183,7 +183,7 @@ The rest of `ui/`:
 | `components/` | `controls.js` (the control kit), `app-dialog.js` (every modal dialog), `confirm-dialog.js`, `beside-dialog.js` (the cards and an agent's question while a dialog is open) and `phone-fill.js` (what fills a phone's screen, beside which they stand the same way), `menu.js`, `info-tips.js` (the text of every (i)) and `info-popovers.js` (its popover), `windowed-listbox.js`, `inline-editor.js`, `edits.js` (an input being edited is not overwritten), `full-text-reveal.js`, `name-list.js` (the names of a list, each in the room of its row), `result-table.js` (every table of results), `display-format.js` (numbers as text), `drop-zone.js`, `shape.js` (marks) |
 | `row-reorder.js` | Rows a person moves by a grip or the arrow keys (the category builder, Order categories) |
 | `category-builder.js` with `category-builder/` | A categorical field from highlight pages: the builder, its markup (`dom.js`) and the overlaps (`intersections.js`) |
-| `onboarding/` | `start-window.js` (what a visit begins with, called up again by the logo: carry on, Start over), `start-ways.js` (its ways to open data, in the empty viewer too), `quotes.js`, `shortcut-table.js` (every key), `keyboard-shortcuts.js` (the listener and the panel) |
+| `onboarding/` | `start.js` (what a visit begins with in the empty viewer, and Start over), `start-ways.js` (its ways to open data), `shortcut-table.js` (every key), `keyboard-shortcuts.js` (the listener and the panel) |
 | `find/` | The find field in the sidebar's head: `find-field.js` (the box and its key), `find-ranking.js` (which of what it finds comes first), `panel-places.js` (the panels, blocks and controls it leads to, read from the page) |
 | `ui/` itself | `keyboard-move.js` (moving things by keys), `pointer-capture.js` (a drag that leaves its element) |
 

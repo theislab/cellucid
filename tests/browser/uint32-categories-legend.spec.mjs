@@ -7,10 +7,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { chooseCategoricalField, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { chooseCategoricalField, whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
 
 const fixturePath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -29,7 +29,7 @@ test('a field with more categories than uint16 carries loads, and its legend bui
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=browser-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
@@ -58,6 +58,7 @@ test('a field with more categories than uint16 carries loads, and its legend bui
   await beta.locator('.legend-checkbox').uncheck();
   // The fixture's cell_type holds 40 beta cells.
   await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
+  await whenActionsShown(page);
   await list.evaluate(element => { element.scrollTop = element.scrollHeight / 2; });
   await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
   await expect(page.locator('.legend-item', { hasText: 'beta' }).locator('.legend-checkbox')).not.toBeChecked();
@@ -112,7 +113,7 @@ test('a field with more categories than uint16 carries loads, and its legend bui
   });
   await whenActionsDone(page);
   const redrawn = page.locator('.legend-items-container.legend-items-virtual');
-  expect(await redrawn.evaluate(element => element.isConnected && element !== window.__keptLegendRow.closest('.legend-items-container'))).toBe(true);
+  await expect.poll(() => redrawn.evaluate(element => element.isConnected && element !== window.__keptLegendRow.closest('.legend-items-container'))).toBe(true);
   await expect.poll(() => redrawn.evaluate(element => element.scrollTop)).toBe(place);
   await expect(page.locator('.legend-item .legend-label-main', { hasText: shownThere })).toHaveCount(1);
   expect(await page.locator('.legend-item').count()).toBeLessThan(200);

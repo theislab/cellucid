@@ -21,7 +21,7 @@ import { familyRows } from './family-rows.js';
  * @param {any} options.viewer - The plot: a form's cell is picked on it and marked, and a result's root marked
  * @param {() => any} options.getAdapter - The adapter of the dataset shown
  * @param {any} options.compute - Compute's handle (`../actions.js` `installCompute`)
- * @param {{subscribe: Function, value: Function}} options.computed - The computed data
+ * @param {{subscribe: Function, onLastingChange: Function, value: Function}} options.computed - The computed data
  * @param {any} options.state
  * @param {{dispatch: Function}} options.actions
  * @param {() => (any|null)} options.getHistory

@@ -25,7 +25,7 @@ import { notificationsShown } from './helpers/what-pages-said.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
@@ -173,7 +173,7 @@ test('a history recorded on one dataset replays on another, in a new history lin
 
   // ---- Dataset A: the workflow, kept in this browser and saved as a session file.
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=browser-ci`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForDatasetReady(page, 120);
@@ -195,6 +195,7 @@ test('a history recorded on one dataset replays on another, in a new history lin
   await clickSaveSession(page);
   const sessionA = testInfo.outputPath('dataset-a.cellucid-session');
   await (await downloadA).saveAs(sessionA);
+  await whenHistoryKept(page);
 
   // ---- Dataset B, with one step of its own.
   await chooseFiles(page.locator('#user-data-file-input'), OTHER);
@@ -322,10 +323,10 @@ test('a history recorded on one dataset replays on another, in a new history lin
   await clickLoadSession(page);
   await (await load).setFiles(sessionB);
   // Loaded beside the page's own histories: the file's three, named apart, its active one shown.
-  await expect.poll(async () => (await historyFacts(page)).histories.length, { timeout: 60_000 }).toBe(second.histories.length * 2);
+  await expect.poll(async () => (await historyFacts(page)).active.name, { timeout: 60_000 }).toBe(`${second.active.name} (shared)`);
   const reloaded = await historyFacts(page);
+  expect(reloaded.histories).toHaveLength(second.histories.length * 2);
   expect(reloaded.active.id).not.toBe(second.active.id);
-  expect(reloaded.active.name).toBe(`${second.active.name} (shared)`);
   // A replayed history loaded keeps where its steps came from.
   expect(reloaded.active.from).toEqual(second.active.from);
   expect(reloaded.active.steps).toEqual(second.active.steps);
@@ -342,7 +343,7 @@ test('Use instead: the names that did not match are chosen in the report, and th
   test.setTimeout(240_000);
   const errors = collectProductErrors(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=browser-ci`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, 120);
   await waitForHistory(page, { dataset: 'Current UI fixture' });

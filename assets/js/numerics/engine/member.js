@@ -204,6 +204,7 @@
 
 import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { makeMemory } from '../../utils/large-arrays.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import {
@@ -215,8 +216,8 @@ import { COPIED_DOWN_BYTES, PASSED_PIECE_BYTES, PASSED_WINDOW, ROUND_PIECE_BYTES
 import { entriesOf } from './held.js';
 import { CallBuffers, callViewsOf, nameHeldTraversal } from './inline.js';
 import { keepIn } from './keep.js';
-import { FoldTiles, RangeList, WrittenRanges, makeArena, ownedBytes, releasePiece, slotViewsOf, unitWritesInto, viewsOf } from './layout.js';
-import { ScratchHeld, kernelScratchHere, partsViewed } from './scratch.js';
+import { ARENA_PAGE_BYTES, FoldTiles, RangeList, WARM_BYTES, WrittenRanges, makeArena, ownedBytes, releasePiece, slotViewsOf, unitWritesInto, viewsOf } from './layout.js';
+import { ScratchHeld, kernelScratchHere, kernelScratchIn, partsViewed } from './scratch.js';
 import { UnitRuns, holdsRead, pointAtShare, streamSharesOf } from './share.js';
 
 /** Progress is posted at most this often (a person reads it). */
@@ -233,20 +234,15 @@ const LEND_EVERY_MS = 50;
 /** Bytes one unit of the clearing before a step covers (a scheduling choice: milliseconds of one worker). */
 const ZERO_UNIT_BYTES = 2 ** 25;
 
-/** The memory the kernels' warm-up lays its problems out in (`warmKernels`): what both warm-ups take, and more. */
-const WARM_BYTES = 2 ** 18;
-
-/** Where in that memory the warm-up's problems start: past 0, which the kernels read as an array not given. */
-const WARM_BASE = 64;
-
 /** The kernels' memory widths this worker has warmed the module of (`warmKernels`): 32-bit (`false`), 64-bit (`true`). */
 const warmedWidths = new Set();
 
 /**
  * Warm the WebAssembly kernels once in this worker for a memory width: an
- * instance of the run's module on a small memory of its own runs each
- * kernel on a problem of its own (`scripts/wasm-numerics`, `warm_neighbors`
- * and `warm_paths`). V8 runs a function in its first code until it has run
+ * instance of the run's module of its own runs each kernel on a problem of
+ * its own (`scripts/wasm-numerics`, `warm_neighbors` and `warm_paths`), in
+ * the room the layout keeps for it in the arena (`layout.js` `Layout.warm`):
+ * a memory made here would be made while the others wait. V8 runs a function in its first code until it has run
  * a while, then compiles it again, optimised, for its next call: a call runs
  * to its end in the code it started in. Unwarmed, every member's first long
  * calls run in that first code, the more slowly the more members run them
@@ -256,21 +252,21 @@ const warmedWidths = new Set();
  * other engines run the warm-up too, in about a millisecond.
  *
  * It computes nothing a run needs, so whatever stops it (a trap of the
- * engine's own, a memory it does not grant) ends no run: it is said on the
- * console, and the run goes on with the kernels as they are.
+ * engine's own) ends no run: it is said on the console, and the run goes on
+ * with the kernels as they are.
  *
  * @param {WebAssembly.Module} module
- * @param {boolean} wide - The run's memory is 64-bit (the module is the 64-bit build)
+ * @param {{memory: WebAssembly.Memory|null, wide: boolean}} arena - `wide`: the module is the 64-bit build
+ * @param {number} at - Where its `WARM_BYTES` start in the arena
  */
-export function warmKernels(module, wide) {
+export function warmKernels(module, { memory, wide }, at) {
   if (warmedWidths.has(wide)) return;
   warmedWidths.add(wide);
   try {
-    const { memory } = makeArena(WARM_BYTES, { shared: true, memory: true, wide });
-    const kernels = /** @type {Record<string, Function>} */ (new WebAssembly.Instance(module, { env: { memory } }).exports);
-    const base = wide ? BigInt(WARM_BASE) : WARM_BASE;
-    kernels.warm_neighbors(base, WARM_BYTES - WARM_BASE);
-    kernels.warm_paths(base, WARM_BYTES - WARM_BASE);
+    const kernels = /** @type {Record<string, Function>} */ (new WebAssembly.Instance(module, { env: { memory: /** @type {WebAssembly.Memory} */ (memory) } }).exports);
+    const base = wide ? BigInt(at) : at;
+    kernels.warm_neighbors(base, WARM_BYTES);
+    kernels.warm_paths(base, WARM_BYTES);
   } catch (error) {
     // One string: an engine may say an error a worker passes to the console without its message.
     console.error(`[Compute] ${wide ? '64-bit' : '32-bit'}: the WebAssembly kernels' warm-up failed, and the run goes on without it: ${error}`);
@@ -279,13 +275,23 @@ export function warmKernels(module, wide) {
 
 /**
  * What this worker keeps for each chain of runs: its arena (on shared
- * memory the gang's one), on member 0 the outputs it is still handing
+ * memory the gang's one, with the gang's memory for its kernels' scratch
+ * outside it: `layout.js` `Layout.kernels`), on member 0 the outputs it is still handing
  * out, and by output held by rows (`<step>:<output>`) the window its units
  * wrote, for the step that reads it (`held.js`). Kept until the worker is
  * ended: that is what gives the arena back.
- * @type {Map<string, {arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>, rows: Map<string, {values: any, from: number}>}>}
+ * @type {Map<string, Home>}
  */
 const held = new Map();
+
+/**
+ * @typedef {Object} GangMemory
+ * @property {import('./layout.js').Arena} arena
+ * @property {WebAssembly.Memory|null} kernels - Shared memory: the gang's memory for its kernels' scratch outside the
+ *   arena; null where no step of the chain has any, and handed over
+ *
+ * @typedef {GangMemory & {drains: Map<string, ReturnType<typeof openSender>>, rows: Map<string, {values: any, from: number}>}} Home
+ */
 
 /**
  * Ports a member waits on for its gang's arena, or that member 0 has posted
@@ -297,29 +303,29 @@ const held = new Map();
 const arenaPorts = new Set();
 
 /**
- * Member 0 on shared memory: post `arena` to a member over `port`, and close
+ * Member 0 on shared memory: post the gang's memories to a member over `port`, and close
  * the port once that member has it (a port closed while its own message is
  * on its way to an end just transferred loses the message in some engines).
  *
  * @param {MessagePort} port
- * @param {import('./layout.js').Arena} arena
+ * @param {GangMemory} memories
  */
-function postArena(port, arena) {
+function postArena(port, { arena, kernels }) {
   arenaPorts.add(port);
   port.onmessage = () => {
     port.onmessage = null;
     port.close();
     arenaPorts.delete(port);
   };
-  port.postMessage({ arena });
+  port.postMessage({ arena, kernels });
 }
 
 /**
- * A member on shared memory: the gang's arena, as member 0 posts it over
- * `port`; the port is closed once it has come.
+ * A member on shared memory: the gang's memories, as member 0 posts them over
+ * `port`; the port is closed once they have come.
  *
  * @param {MessagePort} port
- * @returns {Promise<import('./layout.js').Arena>}
+ * @returns {Promise<GangMemory>}
  */
 function arenaFrom(port) {
   return new Promise(resolve => {
@@ -329,7 +335,7 @@ function arenaFrom(port) {
       port.postMessage({ got: true });
       port.close();
       arenaPorts.delete(port);
-      resolve(event.data.arena);
+      resolve(event.data);
     };
   });
 }
@@ -2158,14 +2164,17 @@ export async function runMember(start, { load, post }) {
 /**
  * What this worker keeps for `start`'s chain: kept from an earlier run of
  * it, or made now (on shared memory by member 0, and posted to every member
- * that does not hold it yet; any other member is posted it). An earlier
+ * that does not hold it yet; any other member is posted it). On shared
+ * memory every WebAssembly memory of the gang is made here, before any other
+ * member has what it needs to start: none is made while members wait for one
+ * another (developer doc 40, the engine: no worker sleeps on). An earlier
  * output the arena no longer holds as its step left it once this run
  * starts (it is not among `keep`: `chain.js` `heldOutputsAt`) is handed out
  * no longer, and whoever reads it is told so (`handoff.js`): its read fails
  * at once, naming the output and the step that took its place.
  *
  * @param {Object} start
- * @returns {Promise<{arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>, rows: Map<string, {values: any, from: number}>}>}
+ * @returns {Promise<Home>}
  */
 async function homeOf(start) {
   const shared = start.transport === 'shared';
@@ -2173,12 +2182,16 @@ async function homeOf(start) {
   if (home === undefined) {
     const kind = { shared, memory: start.memory, wide: start.wide };
     // Handed over, each member's own arena, as long as the steps it runs in ask (`layout.js` `chainLayout`).
-    const arena = shared && start.member > 0 ? await arenaFrom(start.arenaFrom) : makeArena(start.layout.arenas?.[start.member] ?? start.layout.bytes, kind);
-    home = { arena, drains: new Map(), rows: new Map() };
+    const { layout } = start;
+    const memories = shared && start.member > 0 ? await arenaFrom(start.arenaFrom) : {
+      arena: makeArena(layout.arenas?.[start.member] ?? layout.bytes, kind),
+      kernels: layout.kernels === null ? null : makeMemory(layout.kernels.bytes / ARENA_PAGE_BYTES, { shared: true }),
+    };
+    home = { ...memories, drains: new Map(), rows: new Map() };
     // A run of no chain keeps nothing.
     if (start.chain !== undefined) held.set(start.chain, home);
   }
-  for (const port of start.arenaTo ?? []) postArena(port, home.arena);
+  for (const port of start.arenaTo ?? []) postArena(port, home);
   for (const [key, drain] of home.drains) {
     if (!(start.keep ?? []).includes(key)) {
       const colon = key.indexOf(':');
@@ -2229,7 +2242,7 @@ async function runStarted(start, { load, post }) {
   if (hulls !== null) hulls.hulls = new Map();
   /** Handed over, the run's pairs and owned state as this member holds them in its arena's tail, or null: it holds none. */
   const tail = shared || Object.keys(layout.windows).length === 0 ? null : new TailHeld(program, specs, layout, member, v, from);
-  const own = kernelScratchHere(specs);
+  const own = shared ? kernelScratchIn(specs, layout, home.kernels, member) : kernelScratchHere(specs);
   const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at, own);
   const bytesOf = bytesOfBuffers(specs);
   // On shared memory a stream's slots are in the one arena; handed over, each member holds its own share of a block it
@@ -2260,7 +2273,7 @@ async function runStarted(start, { load, post }) {
     ? null
     : /** @type {WebAssembly.Instance} */ (/** @type {unknown} */ (await WebAssembly.instantiate(start.module, { env: { memory: kernelMemory } })));
   const x = instance === null ? null : /** @type {Record<string, Function>} */ (instance.exports);
-  if (program.wasm && members > 1 && member === members - 1) warmKernels(start.module, arena.wide);
+  if (layout.warm !== null && member === members - 1) warmKernels(start.module, arena, layout.warm);
   /** A call's partials and answer, held for the run (`CallBuffers`), and on handed-over buffers its units' runs. */
   const buffers = new CallBuffers(program, S, { parts: false });
   const runs = shared ? null : new UnitRuns(program, S, P, members);

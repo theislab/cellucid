@@ -124,8 +124,24 @@ function element(extra = {}) {
     dataset: {},
     children: [],
     ownerDocument: { createElement: tag => element({ tag }) },
-    replaceChildren(...nodes) { this.children = nodes; },
-    appendChild(node) { this.children.push(node); },
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const node of nodes) this.appendChild(node);
+    },
+    appendChild(node) {
+      node.parent = this;
+      this.children.push(node);
+    },
+    insertBefore(node, there) {
+      node.remove();
+      node.parent = this;
+      this.children.splice(this.children.indexOf(there), 0, node);
+    },
+    remove() {
+      const siblings = this.parent?.children ?? [];
+      if (siblings.includes(this)) siblings.splice(siblings.indexOf(this), 1);
+      this.parent = null;
+    },
     addEventListener(type, handler) { listeners.set(type, handler); },
     setCustomValidity() {},
     fire(type) { listeners.get(type)?.(); },
@@ -139,7 +155,7 @@ function element(extra = {}) {
  */
 async function cellsOpenPage(reopen) {
   const previous = { window: globalThis.window, Option: globalThis.Option };
-  globalThis.window = { location: { href: 'https://www.cellucid.com/', search: '' }, history: { replaceState() {} } };
+  globalThis.window = { location: { href: 'https://app.cellucid.com/', search: '' }, history: { replaceState() {} } };
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   const { getActions, getStateDomains } = await import('../assets/js/app/actions/index.js');
   const { initSubsampleControl } = await import('../assets/js/app/ui/modules/subsample-control.js');

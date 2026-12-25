@@ -517,7 +517,8 @@ class FakeNode {
   appendChild(child) {
     if (child.parentElement) child.parentElement.removeChild(child);
     child.parentElement = this;
-    this.children.push(child);
+    // As the DOM has it: a text is no element, so `children` leaves it out.
+    if (child instanceof FakeNode) this.children.push(child);
     return child;
   }
 
@@ -543,6 +544,10 @@ class FakeNode {
     const index = this.children.indexOf(child);
     if (index >= 0) this.children.splice(index, 1);
     child.parentElement = null;
+  }
+
+  remove() {
+    this.parentElement?.removeChild(this);
   }
 
   replaceChildren(...nodes) {
@@ -1210,6 +1215,7 @@ test('a grid export draws each view with the embedding it shows', async () => {
     getViewLayout: () => ({ liveViewHidden: false, mode: 'grid' }),
     getFigureConnectivityEdges: () => null,
     getPresentedSmoke: () => null,
+    isBackdropBehind: () => false,
     getPresentedTissueImages: () => null,
     getPresentedScaleBarLength: () => null,
     withBorrowedViewData(viewId, callback) {

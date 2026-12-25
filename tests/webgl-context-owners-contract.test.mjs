@@ -12,6 +12,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
 /** `file: [call sites, why none outlives its use]`. */
@@ -41,7 +43,7 @@ test('every WebGL2 context the app asks for is one with a named owner that does 
     const count = readFileSync(file, 'utf8').split('\n')
       .filter(line => !/^\s*(\*|\/\/)/.test(line))
       .reduce((sum, line) => sum + (line.match(/getContext\(\s*['"]webgl2?['"]/g) ?? []).length, 0);
-    if (count > 0) sites.set(path.relative(ROOT, file).split(path.sep).join('/'), count);
+    if (count > 0) sites.set(relativePath(ROOT, file), count);
   }
   assert.deepEqual(
     Object.fromEntries([...sites].sort()),

@@ -12,6 +12,7 @@
  */
 
 import { expect } from './test.mjs';
+import { workerScriptPattern } from './worker-scripts.mjs';
 
 /**
  * Whether a dedicated worker of this page can open the origin-private file
@@ -23,9 +24,8 @@ import { expect } from './test.mjs';
 export async function workersKeepFiles(page) {
   return page.evaluate(() => {
     const source = 'onmessage = async () => { try { await navigator.storage.getDirectory(); postMessage(true); } catch { postMessage(false); } };';
-    const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
-    // Held by the page: Firefox may collect a worker that only its own handler refers to while it waits for storage.
-    window.__keptProbe = worker;
+    // Held by the page: Firefox collects a worker that only its own handler refers to while it waits for storage.
+    const worker = window.__keptProbe = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
     return new Promise(resolve => {
       worker.onmessage = event => {
         worker.terminate();
@@ -77,6 +77,29 @@ export async function conversionPlace(page) {
   }));
 }
 
+/** The Dataset box's place for a store kept for later visits, or for this tab's life in memory. */
+export const KEPT_FOR_LATER = { kept: 'opfs', persistent: 'true', reused: 'false' };
+export const OPENED_FROM_STORAGE = { kept: 'opfs', persistent: 'true', reused: 'true' };
+export const IN_MEMORY = { kept: 'memory', persistent: 'false', reused: 'false' };
+
+/**
+ * Whether the dataset open now is kept as `expected` says; else it is in memory for its tab, where the app goes on when the
+ * storage does not answer in time (`utils/storage-wait.js`). The page says which.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {typeof KEPT_FOR_LATER} expected
+ * @returns {Promise<boolean>}
+ */
+export async function keptAs(page, expected) {
+  let place;
+  await expect.poll(async () => {
+    place = await conversionPlace(page);
+    return place.kept === 'memory' ? expected : place;
+  }, { message: 'the place the Dataset box names, unless it is memory' }).toEqual(expected);
+  if (place.kept === 'memory') expect(place).toEqual(IN_MEMORY);
+  return place.kept !== 'memory';
+}
+
 /**
  * Wait until the page's idle collection of what this browser keeps has run
  * (`data/kept/room.js` `collectKept`, started once the first view is shown
@@ -104,8 +127,8 @@ export async function keptCollected(page) {
     });
   }), { timeout: 60_000 }).toBe(true);
   await expect.poll(() => page.evaluate(async () => {
-    const [{ storageWaitOf }, { ANSWER_WITHIN_MS }] = await Promise.all([import('/assets/js/utils/storage-wait.js'), import('/assets/js/utils/indexed-db-open.js')]);
-    return storageWaitOf().remaining() === ANSWER_WITHIN_MS;
+    const [{ storageWaitOf }, { answerWithinMs }] = await Promise.all([import('/assets/js/utils/storage-wait.js'), import('/assets/js/utils/indexed-db-open.js')]);
+    return storageWaitOf().remaining() === answerWithinMs();
   }), { timeout: 60_000 }).toBe(true);
 }
 
@@ -113,7 +136,9 @@ export async function keptCollected(page) {
  * From the next document on, the page's opens of its databases (`only` the
  * one of that name) and its question which there are get no answer, as in a
  * browser whose storage process hangs, until `databasesAnswer`. The app's
- * workers ask as they always do.
+ * workers ask as they always do. The page waits for them as long as the app
+ * does and no longer, whatever the test's device holds (`storageAnswerMs`,
+ * `device.mjs`).
  *
  * @param {import('@playwright/test').Page} page
  * @param {{only?: string|null}} [options]
@@ -123,6 +148,7 @@ export async function silenceDatabases(page, { only = null } = {}) {
     const { open, databases } = IDBFactory.prototype;
     let answering = false;
     const waiting = [];
+    window.__cellucidMeasured = ['storageAnswerMs'];
     window.__databasesAnswer = () => {
       answering = true;
       for (const ask of waiting.splice(0)) ask();
@@ -147,3 +173,42 @@ export async function silenceDatabases(page, { only = null } = {}) {
 
 /** Answer every open `silenceDatabases` held, and each one from now on. */
 export const databasesAnswer = page => page.evaluate(() => window.__databasesAnswer());
+
+/** The channel a page and its reader worker say on that the folder of the computed results answers. */
+const RESULTS_FOLDER = 'computed-results-folder';
+
+/**
+ * From the next document on, the reader worker's question for the folder it
+ * keeps computed results in (`COMPUTED_DIRECTORY`, `data/kept/computed-format.js`)
+ * gets no answer until `resultsFolderAnswers`: a result is held for the visit
+ * until then. The page waits for it as `silenceDatabases` says.
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function silenceResultsFolder(page) {
+  await page.addInitScript(() => { window.__cellucidMeasured = ['storageAnswerMs']; });
+  await page.route(workerScriptPattern('annDataReaderWorker'), async route => {
+    const response = await route.fetch();
+    const silent = `;(() => {
+      const { getDirectoryHandle } = FileSystemDirectoryHandle.prototype;
+      const said = new BroadcastChannel('${RESULTS_FOLDER}');
+      const answers = new Promise(resolve => { said.onmessage = resolve; });
+      answers.then(() => said.postMessage('answers'));
+      FileSystemDirectoryHandle.prototype.getDirectoryHandle = async function handleInTime(name, options) {
+        if (name === 'cellucid-computed') await answers;
+        return getDirectoryHandle.call(this, name, options);
+      };
+    })();\n`;
+    await route.fulfill({ response, body: silent + await response.text() });
+  });
+}
+
+/** Answer the question `silenceResultsFolder` held, and each one from now on. */
+export const resultsFolderAnswers = page => page.evaluate(channel => new Promise(resolve => {
+  const said = new BroadcastChannel(channel);
+  said.onmessage = () => {
+    said.close();
+    resolve(undefined);
+  };
+  said.postMessage('answer');
+}), RESULTS_FOLDER);

@@ -49,7 +49,8 @@
  *
  * An agent, a notebook and a replay list and remove the same rows with
  * `stored.list` and `stored.remove` (`app/actions/definitions/stored.js`),
- * provided here on the same listing and the same removal as the buttons.
+ * provided here on the same listing and the same removal as the buttons;
+ * while the storage gives no answer they are refused with that.
  *
  * A native `<dialog>` (`components/app-dialog.js`): focus trap, Escape and
  * the return of focus come from the browser.
@@ -69,10 +70,12 @@ import { localHandlesAvailable, onLocalFilesChange } from '../../library/local-f
 import { forgetMyDatasets, onMyDatasetsChange } from '../../library/my-datasets.js';
 import { LEAVING, REMOVED_ONCE_FREE, staysInUse } from '../../../words/in-use.js';
 import { PLACES } from '../../../words/place-names.js';
-import { NOT_ALL_YET, NO_ANSWER_YET, UNTIL_IT_ANSWERS, keepsAnything, readStored } from './kept-stores-reading.js';
+import { NOT_ALL_YET, NO_ANSWER_YET, READING, UNTIL_IT_ANSWERS, keepsAnything, readStored } from './kept-stores-reading.js';
 import { savedStateWords } from './state/model.js';
 import { describeSubsampleMethod } from '../../../data/subsample.js';
 import { formatBytes, formatCount, formatCountOf, formatDuration, formatAgo } from '../../../utils/format-units.js';
+import { joinFailure, sayFailure } from '../../../utils/errors.js';
+import { STORAGE_SILENT } from '../../../utils/indexed-db-open.js';
 import { askStorage, readParts } from '../../../utils/storage-wait.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import { createButton, createDisclosure, createSelectItem, renderFactList } from '../components/controls.js';
@@ -652,6 +655,8 @@ export function initKeptStoresDialog(dom, {
   // Where it is kept, as last asked, and the browser's answer to keeping it when space is low.
   /** @type {import('./kept-stores-reading.js').StoredReading['place']|undefined} */
   let where;
+  /** Whether the rows are of a read made since the dialog was opened: until then they are the last read's. */
+  let readSinceOpened = false;
   let asked = null;
   /** Whether it opens Cellucid with no network and what the app's own files take, once answered. */
   let opensOffline = null;
@@ -663,15 +668,16 @@ export function initKeptStoresDialog(dom, {
   const removableResultIds = () => resultList.filter(result => !result.leaving).map(result => result.id);
 
   function syncButtons() {
-    dom.removeSelected.disabled = busy || chosen.size === 0;
+    const off = busy || !readSinceOpened;
+    dom.removeSelected.disabled = off || chosen.size === 0;
     // It asks about the saved states and My datasets it lists: with a part unread, what that holds would go unasked.
     const unread = where === null;
     dom.removeAll.title = unread ? UNTIL_IT_ANSWERS : '';
-    dom.removeAll.disabled = busy || unread || (removableIds(items).length === 0 && remembered.length === 0 && paceList.length === 0 && removableSaved(savedList).length === 0 && libraryList.length === 0 && localList.length === 0 && decoderCount === 0);
+    dom.removeAll.disabled = off || unread || (removableIds(items).length === 0 && remembered.length === 0 && paceList.length === 0 && removableSaved(savedList).length === 0 && libraryList.length === 0 && localList.length === 0 && decoderCount === 0);
     for (const button of dom.list.querySelectorAll('[data-dataset-remove], [data-saved-remove]')) {
-      button.disabled = busy || button.dataset.removable !== 'true';
+      button.disabled = off || button.dataset.removable !== 'true';
     }
-    for (const button of dom.list.querySelectorAll('[data-hosts-remove], [data-pace-forget], [data-decoders-remove], [data-library-remove], [data-library-show]')) button.disabled = busy;
+    for (const button of dom.list.querySelectorAll('[data-hosts-remove], [data-pace-forget], [data-decoders-remove], [data-library-remove], [data-library-show]')) button.disabled = off;
   }
 
   /** A section's Remove: quiet, as every action in a row of the list (`createButton`). */
@@ -881,8 +887,9 @@ export function initKeptStoresDialog(dom, {
       kept: items, saved: savedList, local: localList, listed: libraryList, decoders: decoderCount, hosts: remembered, paces: paceList,
     });
     dom.list.hidden = !anything;
+    dom.list.setAttribute('aria-busy', String(!readSinceOpened));
     dom.empty.hidden = anything && where !== null;
-    dom.empty.textContent = where !== null ? nothingStored : anything ? NOT_ALL_YET : NO_ANSWER_YET;
+    dom.empty.textContent = anything ? NOT_ALL_YET : !readSinceOpened ? READING : where !== null ? nothingStored : NO_ANSWER_YET;
     syncButtons();
   }
 
@@ -893,7 +900,7 @@ export function initKeptStoresDialog(dom, {
     dom.persist.hidden = !(where?.canPersist && where.persisted !== true && asked !== true);
   }
 
-  /** Everything the dialog lists, read once (its rows, and `stored.list`). */
+  /** Everything the dialog lists, read once. */
   async function readAll(late = null) {
     const whole = ({ reading, results }) => ({ ...reading, results });
     return whole(await readParts({
@@ -921,6 +928,7 @@ export function initKeptStoresDialog(dom, {
     paceList = read.paces;
     resultList = read.results;
     where = read.place;
+    readSinceOpened = true;
     renderWhere();
     const live = new Set([...removableIds(items), ...savedIds(), ...removableResultIds()]);
     for (const id of [...chosen]) if (!live.has(id)) chosen.delete(id);
@@ -988,14 +996,20 @@ export function initKeptStoresDialog(dom, {
     }
   }
 
-  /** A button's removal: asked first when it takes what nothing makes again (`removalQuestion`). */
+  /** A button's removal: asked first when it takes what nothing makes again (`removalQuestion`); one that fails is said in the dialog. */
   async function removeAsked(ids, options = {}) {
     const question = removalQuestion({
       saved: removableSaved(savedList).filter(saved => ids === null || ids.includes(SAVED_ID + saved.id)),
       datasets: ids === null || options.forgetList === true ? libraryList.length : 0,
       everything: ids === null,
     }, now());
-    if (question === null || await ask(question)) await removeChosen(ids, options);
+    if (question !== null && !await ask(question)) return;
+    try {
+      await removeChosen(ids, options);
+    } catch (error) {
+      dom.status.textContent = joinFailure('Not everything could be removed', sayFailure(error));
+      dom.status.hidden = false;
+    }
   }
 
   dom.list.addEventListener('change', event => {
@@ -1053,9 +1067,19 @@ export function initKeptStoresDialog(dom, {
   dom.removeAll.addEventListener('click', () => { void removeAsked(null, { forgetSpeeds: true, forgetPaces: true, forgetDecoderChoices: true }); }, { signal });
   // ------------------------------------------------ as actions (`stored.list`, `stored.remove`)
 
+  /** What is kept, for the action `type`: read whole, or refused while the storage gives no answer. */
+  async function readFor(type) {
+    try {
+      return await readStored({ list, place, savedStates, localFiles, library, decoders, hosts, paces, pressed: true });
+    } catch (error) {
+      if (error?.code !== STORAGE_SILENT) throw error;
+      throw new ActionRefused(joinFailure('What this browser keeps could not be read', sayFailure(error)), { code: 'stored-unread', type });
+    }
+  }
+
   /** `stored.list`: what the dialog lists, as data. */
   async function storedList() {
-    const read = await readAll();
+    const read = await readFor('stored.list');
     const savedBytes = read.saved.reduce((sum, saved) => sum + saved.bytes, 0);
     const keptBytes = read.kept.reduce((sum, item) => sum + item.bytes, 0);
     return {
@@ -1100,8 +1124,10 @@ export function initKeptStoresDialog(dom, {
     if (host !== undefined && dataset === undefined) {
       throw new ActionRefused('host tells datasets of one name apart: name the dataset too (stored_list).', { code: 'stored-remove-unnamed', type });
     }
-    const read = await readAll();
-    const spacedOrigins = spacedHosts === undefined ? [] : spacedOriginsOf(spacedHosts, read.paces);
+    const spacedOrigins = spacedHosts === undefined ? [] : spacedOriginsOf(spacedHosts, paces());
+    // What is remembered of the hosts is no part of the storage that may be silent.
+    const hostsOnly = everything !== true && itemIds === undefined && dataset === undefined && flags.every(flag => flag === 'connection_speeds');
+    const read = hostsOnly ? { kept: [], saved: [] } : await readFor(type);
     let ids = [];
     if (everything === true) {
       ids = null;
@@ -1155,13 +1181,17 @@ export function initKeptStoresDialog(dom, {
       dom.status.hidden = true;
       chosen.clear();
       openedBy = opener ?? doc.activeElement;
+      // Open before anything is read: a storage slow to answer holds up the list, never the dialog, which would come up
+      // seconds after the press, over whatever the person went on to. Meanwhile the last read's rows stand, removing nothing.
+      readSinceOpened = false;
+      render();
+      owner.open(opener);
       // Never waited for: keeping what is missing can take as long as the network does.
       offline().then(async opening => {
         opensOffline = opening === null ? null : { opening, bytes: await ownBytes() };
         if (!signal.aborted) renderWhere();
       }).catch(() => {});
       await refresh();
-      owner.open(opener);
       // What closed tabs left, and anything in the storage the catalog does
       // not know, is settled now that a person looks: a change is heard
       // (`changes`) and listed.

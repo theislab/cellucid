@@ -13,11 +13,12 @@
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
+import { absentSibling } from '../scripts/shared-files.mjs';
 import { runChild } from './helpers/sync-child.mjs';
 import { until } from './helpers/until.mjs';
 
@@ -35,8 +36,11 @@ const ROOTS = Object.freeze({
 const COPIES = [
   { repository: 'cellucid-python', file: pathToFileURL(path.join(ROOTS['cellucid-python'], 'src', 'cellucid', 'jupyter', 'static', 'widget.js')) },
   { repository: 'cellucid-r', file: pathToFileURL(path.join(ROOTS['cellucid-r'], 'inst', 'widget', 'widget.js')) },
-];
-const APP = 'https://www.cellucid.com';
+].map(({ repository, file }) => {
+  const missing = `no ${repository} checkout at ${ROOTS[repository]}`;
+  return { repository, file, skip: absentSibling(existsSync(file), missing) && missing };
+});
+const APP = 'https://app.cellucid.com';
 
 /** The commit a sibling checkout is at, with its date, or why it is unknown. */
 function checkoutOf(repository) {
@@ -135,8 +139,8 @@ async function renderedWidget(t, source, state = {}) {
   };
 }
 
-for (const { repository, file } of COPIES) {
-  test(`${repository}: an output whose kernel does not answer says when it will and that an exported page has none, and opens when it answers`, async t => {
+for (const { repository, file, skip } of COPIES) {
+  test(`${repository}: an output whose kernel does not answer says when it will and that an exported page has none, and opens when it answers`, { skip }, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { frame, fromKernel, toWindow, said } = await renderWidget(t, file);
     toWindow({ source: frame.contentWindow, origin: APP, data: { cellucidViewerEmbed: 'ready' } });
@@ -154,8 +158,8 @@ for (const { repository, file } of COPIES) {
   });
 }
 
-for (const { repository, file } of COPIES) {
-  test(`${repository}: what a hook prints is shown under the viewer, line after line`, async t => {
+for (const { repository, file, skip } of COPIES) {
+  test(`${repository}: what a hook prints is shown under the viewer, line after line`, { skip }, async t => {
     const { fromKernel, printed } = await renderWidget(t, file);
     assert.equal(printed(), null, 'no room is taken before a hook prints');
     fromKernel({ t: 'printed', text: 'selected 3 cells\n' });
@@ -164,7 +168,7 @@ for (const { repository, file } of COPIES) {
   });
 }
 
-test('the Python and R packages ship the same widget front end', () => {
+test('the Python and R packages ship the same widget front end', { skip: COPIES.find(({ skip }) => skip !== false)?.skip ?? false }, () => {
   const [python, r] = COPIES.map(({ repository, file }) => {
     const bytes = readFileSync(file);
     const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
@@ -178,15 +182,15 @@ test('the Python and R packages ship the same widget front end', () => {
   );
 });
 
-for (const { repository, file } of COPIES) {
-  test(`${repository}: the app's frame is allowed to be cross-origin isolated where the notebook's page is`, async t => {
+for (const { repository, file, skip } of COPIES) {
+  test(`${repository}: the app's frame is allowed to be cross-origin isolated where the notebook's page is`, { skip }, async t => {
     const { frame } = await renderedWidget(t, file);
     // A frame is isolated only when the page around it is and allows it this
     // feature; without the word the app in an isolated notebook page has no shared memory.
     assert.equal(frame.allow.split(';').map(feature => feature.trim()).includes('cross-origin-isolated'), true);
   });
 
-  test(`${repository}: the viewer's token goes only to the app's own frame at the app's origin, once that frame says it is ready, and is kept nowhere else`, async t => {
+  test(`${repository}: the viewer's token goes only to the app's own frame at the app's origin, once that frame says it is ready, and is kept nowhere else`, { skip }, async t => {
     const said = [];
     for (const method of ['log', 'info', 'warn', 'error', 'debug']) {
       t.mock.method(console, method, (...args) => { said.push(args.map(String).join(' ')); });
@@ -220,7 +224,7 @@ for (const { repository, file } of COPIES) {
     assert.equal(String(frame.src ?? '').includes('the-secret-token'), false, 'not in the frame\'s address');
   });
 
-  test(`${repository}: requests of one task go to the kernel as one message at once, whatever is still unanswered; one withdrawn before it went is never sent`, async t => {
+  test(`${repository}: requests of one task go to the kernel as one message at once, whatever is still unanswered; one withdrawn before it went is never sent`, { skip }, async t => {
     const widget = await renderedWidget(t, file);
     const ask = id => widget.page.postMessage({ t: 'fetch', id, method: 'GET', path: `p${id}`, range: null });
     const batchesOf = count => until(() => widget.batches().length >= count, `${count} messages to the kernel`);
@@ -245,7 +249,7 @@ for (const { repository, file } of COPIES) {
     assert.deepEqual(widget.answers.map(answer => answer.id), [4, 0, 6, 2, 1, 3]);
   });
 
-  test(`${repository}: a kernel taking two fetch messages at once has two: the requests asked meanwhile go together once one is answered`, async t => {
+  test(`${repository}: a kernel taking two fetch messages at once has two: the requests asked meanwhile go together once one is answered`, { skip }, async t => {
     const widget = await renderedWidget(t, file, { _fetch_messages: 2 });
     const ask = id => widget.page.postMessage({ t: 'fetch', id, method: 'GET', path: `p${id}`, range: null });
     const batchesOf = count => until(() => widget.batches().length >= count, `${count} messages to the kernel`);

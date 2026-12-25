@@ -24,6 +24,7 @@ import path from 'node:path';
 import { webkit } from '@playwright/test';
 
 import { runChild } from '../../helpers/sync-child.mjs';
+import { listenForBrowsers } from './free-port.mjs';
 import { webkitEnvironment } from './run-results.mjs';
 
 /** Stop the browser and every process it started (the launcher script's MiniBrowser among them). */
@@ -65,13 +66,13 @@ export async function reportFromUnattachedWebKit(pageUrl, { timeoutMs }) {
       deliver(body);
     });
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenForBrowsers(server);
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cellucid-unattached-webkit-'));
   let browserOutput = '';
   let child = null;
   let timer = null;
   try {
-    const reportUrl = `http://127.0.0.1:${server.address().port}/`;
+    const reportUrl = `http://127.0.0.1:${port}/`;
     // Playwright's own WebKit arguments, less the inspector pipe.
     const args = ['--headless', `--user-data-dir=${profile}`];
     if (process.platform === 'win32') args.push('--disable-accelerated-compositing');

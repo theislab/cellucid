@@ -15,7 +15,8 @@
  *   (`rendering/base-layer-cache.js`, `pulse-sample-mask.js`), and draws
  *   over it again once the look has faded in.
  * - A session carries a look out and back.
- * - Figure export redraws the look under the points, in PNG and in SVG.
+ * - Figure export redraws the look under the points, in PNG and in SVG, and
+ *   of the sky it bakes the part the figure looks at, whole.
  * - A mote of the Abyss is as wide in CSS pixels on a 2× screen as on a 1×
  *   one, the widest too: the sizes the renderer's own draw gives its points,
  *   read back by transform feedback.
@@ -23,14 +24,15 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
 import { showDimension } from './helpers/shown-map.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
-import { BACKDROP_LOOKS, BACKDROP_LOOK_IDS } from '../../assets/js/rendering/backdrops/backdrop-looks.js';
+import { BACKDROP_AMBIENT_MAX_HZ, BACKDROP_LOOKS, BACKDROP_LOOK_IDS } from '../../assets/js/rendering/backdrops/backdrop-looks.js';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 // Bakes, several looks and multiview frames: the macOS Firefox runners render
 // in software, so the file carries its own budget, like the other WebGL specs.
@@ -62,7 +64,7 @@ async function openFixture(page) {
     `/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
 }
@@ -171,7 +173,7 @@ async function lookFrame(page) {
  * paints structure and grain there, a plain clear color paints none.
  */
 async function cornerSpread(page) {
-  const image = decodePng(await page.locator('#glcanvas').screenshot());
+  const image = decodePng(await page.locator('#glcanvas').screenshot(WITHOUT_NOTICES));
   const { width, channels, pixels } = image;
   let min = 255;
   let max = 0;
@@ -374,14 +376,33 @@ test('reduced motion: no fade and no ambient motion; otherwise ambient motion is
     () => page.evaluate(() => window.__lookProbe.draws),
     { timeout: 60_000 },
   ).toBeGreaterThan(0);
-  // And at most 30 Hz: look passes drawn in one second (one per frame: a
-  // single pane), each 30 Hz tick owing one frame and its settle frame.
-  const frames = await page.evaluate(async () => {
-    window.__lookProbe.draws = 0;
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    return window.__lookProbe.draws;
-  });
-  expect(frames).toBeLessThanOrEqual(62);
+  // And at most `BACKDROP_AMBIENT_MAX_HZ` times a second, however fast the
+  // display: what moves it is one timer of that rate's length at a time, and
+  // each tick owes one frame and its settle frame (one look pass a frame: a
+  // single pane), with the two the tick before the count may still owe.
+  const TICKS = 30;
+  const paced = await page.evaluate(([tickMs, ticks]) => new Promise(resolve => {
+    const set = window.setTimeout;
+    const seen = { ticks: 0, armed: 0, mostArmed: 0 };
+    window.setTimeout = (callback, ms, ...args) => {
+      if (ms !== tickMs) return set(callback, ms, ...args);
+      seen.armed += 1;
+      seen.mostArmed = Math.max(seen.mostArmed, seen.armed);
+      return set(() => {
+        seen.armed -= 1;
+        seen.ticks += 1;
+        // From the first tick armed here to the one after the last.
+        if (seen.ticks === 1) window.__lookProbe.draws = 0;
+        if (seen.ticks > ticks) {
+          window.setTimeout = set;
+          resolve({ mostArmed: seen.mostArmed, draws: window.__lookProbe.draws });
+        }
+        callback(...args);
+      }, ms);
+    };
+  }), [1000 / BACKDROP_AMBIENT_MAX_HZ, TICKS]);
+  expect(paced.mostArmed).toBe(1);
+  expect(paced.draws).toBeLessThanOrEqual(2 * TICKS + 2);
   await page.evaluate(() => window._cellucidViewer.setBackdropAmbientMotion(false));
   await expect.poll(() => sceneQuietness(page)).toBe('quiet');
   expect(productErrors).toEqual([]);
@@ -621,5 +642,57 @@ test('figure export redraws the look under the points', async ({ page }, testInf
   await setControl(page, 'figure-export-background', 'white');
   const plainSvg = (await exportFigure(page, 'svg')).toString('utf8');
   expect(plainSvg).not.toContain('cellucid-backdrop-look');
+  expect(productErrors).toEqual([]);
+});
+
+// A figure bakes only the cells of the sky its own pixels say they look up. What one lacks would be black, and there
+// once figures that look beside it have baked theirs.
+test('the sky of a figure lacks nothing where the figure looks: it is the same, to the pixel, after figures that looked all round it', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+  await setDimension(page, 'live', 3);
+  await showLook(page, 'abyss-dark');
+  const told = await page.evaluate(async (looks) => {
+    // A context of its own, which no figure has drawn with.
+    const { renderBackdropLookRaster } = await import('/assets/js/rendering/backdrops/backdrop-look-raster.js?figures=beside-each-other');
+    const { renderState } = window._cellucidViewer.getPresentedViewState('live');
+    const { backdrop, projectionMatrix: projection, cameraPosition: eye } = renderState;
+    /** The view from the eye along `ahead`, as the viewer's own matrices are laid. */
+    const along = (ahead) => {
+      const unit = v => v.map(part => part / Math.hypot(...v));
+      const cross = (a, b) => [0, 1, 2].map(i => a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3]);
+      const back = unit(ahead).map(part => -part);
+      const right = unit(cross([0, 1, 0], back));
+      const rows = [right, cross(back, right), back].map(row => [...row, -(row[0] * eye[0] + row[1] * eye[1] + row[2] * eye[2])]).concat([[0, 0, 0, 1]]);
+      return Float32Array.from({ length: 16 }, (_, at) => {
+        const [column, row] = [at >> 2, at & 3];
+        return [0, 1, 2, 3].reduce((sum, k) => sum + projection[k * 4 + row] * rows[k][column], 0);
+      });
+    };
+    // Toward a corner of the cube, where three of its faces meet; and a planar pane.
+    const panes = [[1, 1, 1], null].map(ahead => ({
+      ...renderState, mvpMatrix: along(ahead ?? [0, 0, -1]), backdrop: { ...backdrop, planarity: ahead === null ? 1 : 0 },
+    }));
+    const answers = {};
+    for (const id of looks) {
+      for (const [at, pane] of panes.entries()) {
+        const drawn = async (x, y) => {
+          const raster = await renderBackdropLookRaster({
+            renderState: { ...pane, backdrop: { ...pane.backdrop, look: { ...backdrop.look, id } } },
+            width: 480, height: 360, ndcTransform: [0.5, 0.5, x, y], pixelScale: 960 / pane.viewportWidth,
+          });
+          return new Uint32Array(raster.getContext('2d').getImageData(0, 0, 480, 360).data.buffer);
+        };
+        const apart = (a, b) => a.reduce((count, pixel, i) => count + (pixel === b[i] ? 0 : 1), 0);
+        const alone = await drawn(0, 0);
+        const beside = [];
+        for (const [x, y] of [[0.2, 0.2], [-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2]]) beside.push(apart(alone, await drawn(x, y)) > 10_000);
+        answers[`${id} ${at === 0 ? 'in 3-D' : 'in a plane'}`] = { beside, colors: new Set(alone).size > 20, changed: apart(alone, await drawn(0, 0)) };
+      }
+    }
+    return answers;
+  }, ['nebula', 'abyss-dark', 'aurora-dark']);
+  expect(told).toEqual(Object.fromEntries(Object.keys(told).map(key => [key, { beside: [true, true, true, true], colors: true, changed: 0 }])));
+  expect(Object.keys(told)).toHaveLength(6);
   expect(productErrors).toEqual([]);
 });

@@ -75,7 +75,7 @@ test('a gene in fewer cells than asked has no score, and genes selected are scor
 test('its picture and table: the first genes as bars with the highest at the top, every gene that has a score in the table, the highest first', async () => {
   const values = Float64Array.from({ length: 30 }, (_, gene) => (gene === 4 ? NaN : ((gene * 7) % 30) / 30));
   const [diagnostic] = GENES.diagnostics;
-  const { plot, table, notes } = await DIAGNOSTIC_BUILDERS[diagnostic.id].draw(
+  const { plot, table, notes } = await DIAGNOSTIC_BUILDERS[diagnostic.id](
     { method: 'spatial-genes', elements: ['score', 'p_value', 'adjusted'].map((role, at) => ({ slot: 'var', key: KEYS[at], role })), recipe: { params: {}, keys: { score: KEYS[0], p_value: KEYS[1], adjusted: KEYS[2] } } },
     diagnostic, { method: GENES, element: async () => ({ column: { kind: 'numbers', values } }), geneNames: async () => Array.from({ length: 30 }, (_, gene) => `g${gene}`) },
   );

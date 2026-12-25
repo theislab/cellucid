@@ -55,6 +55,7 @@ import {
 import { openExternal } from './browser-integration.js';
 import { cancel, onAbort } from '../../../../utils/abort.js';
 import { ContractError, sayFailure } from '../../../../utils/errors.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { NO_DATASET_OPEN } from '../../../../words/no-dataset.js';
 import { createShape, shapedText } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
@@ -1054,7 +1055,7 @@ export function createGitHubConnectionFlow(controller) {
             addRepoBtn.disabled = !authed;
             reloadReposBtn.disabled = !authed || isReloadingRepos;
             reloadReposBtn.setAttribute('data-loading', isReloadingRepos ? 'true' : 'false');
-            reloadReposBtn.textContent = isReloadingRepos ? 'Reloading…' : 'Reload';
+            writeText(reloadReposBtn, isReloadingRepos ? 'Reloading…' : 'Reload');
 
               const canSync = Boolean(authed && connectedName && !controller.isSyncBusy());
               syncRunning.hidden = !controller.isSyncBusy() || ownSyncAction;
@@ -1098,7 +1099,7 @@ export function createGitHubConnectionFlow(controller) {
               step1Help.hidden = !authed;
               step1Actions.hidden = authed;
               step1SignInBtn.disabled = busy;
-              step1SignInBtn.textContent = isSigningIn ? 'Redirecting…' : 'Continue with GitHub';
+              writeText(step1SignInBtn, isSigningIn ? 'Redirecting…' : 'Continue with GitHub');
             } else {
               step1Actions.hidden = true;
             }
@@ -1174,7 +1175,7 @@ export function createGitHubConnectionFlow(controller) {
             }
             const nextEnabled = nextBlocker === '';
 
-            nextBtn.textContent = nextText;
+            writeText(nextBtn, nextText);
             nextBtn.disabled = !nextEnabled;
             if (nextEnabled) nextBtn.removeAttribute('title');
             else nextBtn.title = nextBlocker;

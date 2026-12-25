@@ -14,6 +14,7 @@ import { AI_APPS, APP_KINDS, aiAppOf, appOfConnection, firstQuestion } from './a
 import { copyText } from '../../utils/clipboard.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { webStorage } from '../../../utils/web-storage.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 const APP_STORAGE_KEY = 'cellucid:agent-app';
 
@@ -63,14 +64,14 @@ export function createAppChoice(dom, { relay, ownFile }) {
     const missing = app.works === 'tab' && relay === null;
     dom.open.hidden = app.open === null || missing;
     if (!dom.open.hidden) {
-      dom.open.textContent = app.open.label;
+      writeText(dom.open, app.open.label);
       dom.open.href = app.open.address(relay);
       // An app's own link and a file leave this page where it is.
       dom.open.target = app.open.beside ? '_blank' : '';
     }
     dom.give.hidden = app.copy === null;
     setControlAvailability(dom.give, missing ? NO_RELAY : null);
-    if (app.copy !== null) dom.give.textContent = app.copy.label;
+    if (app.copy !== null) writeText(dom.give, app.copy.label);
     dom.question.value = firstQuestion(app, ownFile());
     dom.needs.textContent = `You need: ${app.needs}`;
     for (const element of dom.tabOnly) element.hidden = app.works !== 'tab';

@@ -6,9 +6,13 @@
  * (`renderer.getExportState()`: the look, its data tints, the ambient clock
  * and Atelier's baked contact-shadow map) and the pane's presented camera.
  * The cube and tile bakes are deterministic, so they are re-baked here and
- * match the screen's texel for texel. Only the target differs: the raster
- * covers the figure's plot rectangle at the figure's own pixel density, so
- * star cores, grain and motes keep their on-screen size in CSS pixels.
+ * match the screen's texel for texel where the screen's sky is as fine. The
+ * screen's follows the speed of the GPU; a figure's never does, or two of one
+ * view would differ by what else the machine did: it is the finest, baked
+ * where the figure looks at it (`renderer.bakeStill`). Only the target
+ * differs: the raster covers the figure's plot rectangle at the figure's own
+ * pixel density, so star cores, grain and motes keep their on-screen size in
+ * CSS pixels.
  *
  * One context is kept for the page's life and reused by every export and by
  * the export preview; it holds at most one look family's bake, and no
@@ -46,6 +50,7 @@ function getSharedContext() {
     // The export is a still: no fade, no ambient motion of its own.
     prefersReducedMotion: () => true,
     readViewSource: () => null,
+    stills: true,
   });
   shared = { canvas, gl, renderer };
   return shared;
@@ -96,7 +101,8 @@ function invert4(m) {
  * refuse in words: where the GPU has no memory for it
  * (`backdrop-look-memory`), or could not make the look
  * (`backdrop-look-failed`, its cause the failure). The next picture asked for
- * makes the look afresh.
+ * makes the look afresh. A context lost meanwhile refuses nothing the first
+ * time: the picture is drawn again in a new one.
  *
  * @param {object} options
  * @param {object} options.renderState - the pane's presented render state;
@@ -114,7 +120,29 @@ export function renderBackdropLookRaster(options) {
   return awaitWithSignal(picture, options.signal);
 }
 
-async function drawRaster({
+const lookFailure = cause => Object.assign(new Error(
+  'The figure\'s background could not be drawn on this graphics card. Export the figure again, or choose another background.',
+  { cause }
+), { code: 'backdrop-look-failed' });
+
+/**
+ * A browser takes a context away where the graphics card was reset, or where
+ * the page has one too many: neither says that the card cannot draw the
+ * picture, so it is asked once more.
+ */
+async function drawRaster(options, again = false) {
+  const context = getSharedContext();
+  try {
+    return await drawIn(context, options);
+  } catch (error) {
+    if (!context.gl.isContextLost() || options.signal?.aborted) throw error;
+    // Each step says a lost context in its own words, one as a lack of memory. A person reads these.
+    if (again) throw lookFailure(error);
+  }
+  return drawRaster(options, true);
+}
+
+async function drawIn({ canvas, gl, renderer }, {
   renderState,
   width,
   height,
@@ -130,17 +158,7 @@ async function drawRaster({
     throw new TypeError('Figure export background-look raster needs a positive integer size.');
   }
   throwIfAborted(signal);
-  const { canvas, gl, renderer } = getSharedContext();
   renderer.setLook(frozen.id);
-  try {
-    await awaitWithSignal(renderer.whenReady(), signal);
-  } catch (error) {
-    throwIfAborted(signal);
-    throw Object.assign(new Error(
-      'The figure\'s background could not be drawn on this graphics card. Export the figure again, or choose another background.',
-      { cause: error }
-    ), { code: 'backdrop-look-failed' });
-  }
 
   const backdrop = renderState.backdrop;
   // The context draws at most its largest renderbuffer, and a sprite of at
@@ -158,6 +176,33 @@ async function drawRaster({
   );
   const drawWidth = Math.max(1, Math.floor(width * fit));
   const drawHeight = Math.max(1, Math.floor(height * fit));
+  const mvp = Float32Array.from(renderState.mvpMatrix);
+  const invMvp = invert4(mvp);
+  if (invMvp === null) {
+    throw new Error('Figure export cannot draw the background look: the camera is singular.');
+  }
+  const scale = pixelScale * fit;
+  const pane = {
+    viewId: 'figure-export',
+    invMvp,
+    mvp,
+    projection: Float32Array.from(renderState.projectionMatrix),
+    eye: Float32Array.from(renderState.cameraPosition),
+    pixelRatio: backdrop.pixelRatio * scale,
+    glowCenterX: backdrop.glowCenterX,
+    viewportWidth: renderState.viewportWidth * scale,
+    viewportHeight: renderState.viewportHeight * scale,
+    planar: /** @type {0|1} */ (backdrop.planarity >= 0.5 ? 1 : 0),
+    geometry: backdrop,
+    ndcTransform,
+    frozen,
+  };
+  try {
+    await renderer.bakeStill(pane, { width: drawWidth, height: drawHeight, signal });
+  } catch (error) {
+    throwIfAborted(signal);
+    throw lookFailure(error);
+  }
   const picture = { picture: 'The figure\'s background', width: drawWidth, height: drawHeight, code: 'backdrop-look-memory' };
   try {
     canvas.width = drawWidth;
@@ -165,32 +210,9 @@ async function drawRaster({
     // A browser gives a smaller buffer than asked where it has no room for one.
     if (gl.drawingBufferWidth !== drawWidth || gl.drawingBufferHeight !== drawHeight) throw pictureMemoryRefusal(picture);
     gl.viewport(0, 0, drawWidth, drawHeight);
-
-    const mvp = Float32Array.from(renderState.mvpMatrix);
-    const invMvp = invert4(mvp);
-    if (invMvp === null) {
-      throw new Error('Figure export cannot draw the background look: the camera is singular.');
-    }
-    const scale = pixelScale * fit;
-    const drawn = renderer.draw({
-      viewId: 'figure-export',
-      invMvp,
-      mvp,
-      projection: Float32Array.from(renderState.projectionMatrix),
-      eye: Float32Array.from(renderState.cameraPosition),
-      pixelRatio: backdrop.pixelRatio * scale,
-      glowCenterX: backdrop.glowCenterX,
-      viewportWidth: renderState.viewportWidth * scale,
-      viewportHeight: renderState.viewportHeight * scale,
-      planar: backdrop.planarity >= 0.5 ? 1 : 0,
-      geometry: backdrop,
-      ndcTransform: ndcTransform,
-      frozen,
-    });
-    if (!drawn) {
+    if (!renderer.draw(pane)) {
       throw new Error(`Figure export could not draw the "${frozen.id}" background look.`);
     }
-    requirePictureDrawn(gl, picture);
     const out = document.createElement('canvas');
     out.width = width;
     out.height = height;
@@ -198,6 +220,8 @@ async function drawRaster({
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(canvas, 0, 0, width, height);
+    // Asked after the copy: a context lost until then leaves a blank one.
+    requirePictureDrawn(gl, picture);
     return out;
   } catch (error) {
     // What the look is drawn from may have been refused with it.

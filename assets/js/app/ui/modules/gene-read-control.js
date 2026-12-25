@@ -18,6 +18,12 @@
  * left (priced again after each step) and the action is Stop (what is read
  * stays); its notification says the same, with Cancel.
  *
+ * Genes are read for more cells by themselves too, while a gene time is
+ * filled (`DataState.topUpGeneSample`). That shows here as any read does,
+ * unless the person is setting a share: the share chosen or being typed
+ * stays as they set it while the sample grows below it, and its Read takes
+ * over from the read under way.
+ *
  * It applies to every gene read: the coloring, analyses and exports. What
  * shows a gene's sample elsewhere links here (`createGeneReadLink`: the
  * gene's legend, an analysis's result) through `revealGeneReadControl`;
@@ -32,6 +38,7 @@
 import { createInfoTip } from '../components/controls.js';
 import { watchEdits } from '../components/edits.js';
 import { handFocus } from '../core/kept-focus.js';
+import { createPressHold } from '../core/press-hold.js';
 import { acceptField, keepsRefused, refuseEntry, refuseField } from '../core/focus-field.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { GENES_READ_PLACE, geneSampleCostText, geneSampleText } from '../../../data/gene-read-plan.js';
@@ -39,6 +46,7 @@ import { notices } from '../../../utils/notices.js';
 import { countNoun, formatCount, formatCountOf, formatRemaining, formatShare, parseDecimalText, shareText, formatCompactCount } from '../../../utils/format-units.js';
 import { isCancellation, onAbort } from '../../../utils/abort.js';
 import { ContractError, failureDetails, failureSentence } from '../../../utils/errors.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { revealInSidebar } from './sidebar-controls.js';
 import { expandSessionSection } from './session-sections.js';
 import { getActions } from '../../actions/index.js';
@@ -240,7 +248,7 @@ export function createGeneReadNote({ className, tip, label }) {
     root,
     link,
     set(text, detail) {
-      link.textContent = text;
+      writeText(link, text);
       link.title = `${detail} Change it in ${GENES_READ_PLACE}.`;
       link.setAttribute('aria-label', `${text}: change it in ${GENES_READ_PLACE}`);
       live.textContent = detail;
@@ -251,21 +259,22 @@ export function createGeneReadNote({ className, tip, label }) {
 /**
  * The gene's legend's line (`legend-renderer.js`): the open cells its values
  * were read for, or how far they are while more are read, linked to Genes
- * read for; null for a field not a gene, or a gene read for every open cell.
- * It follows the values (`'gene-sample:changed'`) until `signal` (the
- * legend's render) ends.
+ * read for; null for a field not a gene, and hidden for a gene read for
+ * every open cell. It follows the values (`'gene-sample:changed'`) until
+ * `signal` (the legend's render) ends, and `sync` shows those of the gene
+ * shown now, in other values or another view.
  *
  * @param {Object} state - DataState
  * @param {AbortSignal} signal
- * @returns {HTMLElement|null}
+ * @returns {{root: HTMLElement, sync: () => void}|null}
  */
 export function createGeneReadLink(state, signal) {
   // The number is the shown gene's own: how many cells the values beside it were read for.
   const sampleOf = () => state.geneSampleOfField(state.getActiveField());
   const growthOf = () => state.getGeneSampleGrowth?.() ?? null;
-  if (state.activeFieldSource !== 'var' || sampleOf() === null) return null;
+  if (state.activeFieldSource !== 'var') return null;
   const note = createGeneReadNote({ className: 'legend-gene-read', tip: 'gene-sample', label: 'About the gene sample' });
-  const render = () => {
+  const sync = () => {
     const sample = sampleOf();
     const growth = growthOf();
     note.root.hidden = sample === null;
@@ -281,11 +290,11 @@ export function createGeneReadLink(state, signal) {
       );
     }
   };
-  const listener = () => { if (!signal.aborted) render(); };
+  const listener = () => { if (!signal.aborted) sync(); };
   state.on?.('gene-sample:changed', listener);
   onAbort(signal, () => state.off?.('gene-sample:changed', listener));
-  render();
-  return note.root;
+  sync();
+  return { root: note.root, sync };
 }
 
 /**
@@ -339,12 +348,25 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
   let request = 0;
   let repriceTimer = null;
 
+  // The loading of the open cells the person chose the share on; null once it is read. On other cells it says nothing.
+  let chosenOn = null;
+  /** What a press on the action does: what it was drawn as when it was pressed. @type {'read'|'stop'} */
+  let offers = 'read';
+
   const sampleNow = () => state.getGeneSample?.() ?? null;
-  const growthNow = () => state.getGeneSampleGrowth?.() ?? null;
+  const loadingNow = () => state.getDatasetGeneration?.() ?? 0;
+  /** Whether the person is setting a share now: one above the sample is chosen, or the box is being typed in. */
+  const setting = sample => sample !== null && (edits.editing(dom.percent) || (chosen > sample.cells && chosenOn === loadingNow()));
+  /** The growth this control shows and stops; one filling the gene time leaves the control to a person setting a share. */
+  const growthShown = () => {
+    const growth = state.getGeneSampleGrowth?.() ?? null;
+    return growth?.topUp === true && setting(sampleNow()) ? null : growth;
+  };
 
   function render() {
     const sample = sampleNow();
-    const growth = growthNow();
+    const growth = growthShown();
+    offers = growth === null ? 'read' : 'stop';
     dom.root.hidden = sample === null && growth === null;
     if (dom.root.hidden) {
       handFocus([dom.action], dom.slider);
@@ -363,7 +385,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
       const status = geneReadStatus(shown, { chosen: growth.target, growth, left });
       dom.status.textContent = status.text;
       dom.status.title = status.title;
-      dom.action.textContent = 'Stop';
+      writeText(dom.action, 'Stop');
       dom.action.title = 'Stop reading genes for more cells; what is read stays.';
       dom.actions.hidden = false;
       dom.action.disabled = false;
@@ -383,7 +405,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     const status = geneReadStatus(sample, { chosen, cost, noRoom });
     dom.status.textContent = status.text;
     dom.status.title = status.title;
-    dom.action.textContent = 'Read';
+    writeText(dom.action, 'Read');
     dom.action.title = status.title;
     dom.actions.hidden = chosen <= sample.cells;
     dom.action.disabled = false;
@@ -394,7 +416,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
   function priceChosen() {
     const sample = sampleNow();
     const asked = ++request;
-    if (sample === null || growthNow() !== null || chosen <= sample.cells) {
+    if (sample === null || growthShown() !== null || chosen <= sample.cells) {
       cost = null;
       render();
       return;
@@ -419,11 +441,11 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
 
   /** The time left of a growth under way, priced from what is read now. */
   function priceLeft() {
-    const growth = growthNow();
+    const growth = growthShown();
     const asked = ++request;
     if (growth === null) return;
     Promise.resolve(state.geneSampleCost(growth.target)).then(priced => {
-      if (asked !== request || lifecycle.signal.aborted || growthNow() === null) return;
+      if (asked !== request || lifecycle.signal.aborted || growthShown() === null) return;
       left = priced === null ? null : { bytes: priced.bytes, ms: priced.ms };
       render();
     }, () => {});
@@ -435,20 +457,26 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
    * sample, when the control is first used (`askRoom`): pricing reads the
    * matrix's row pointers of the sample, which the first gene reads
    * anyway, so nothing is read for it while the dataset opens.
+   *
+   * A share the person is setting on these open cells stays chosen while
+   * the sample grows below it, and is priced for what is left to read.
    */
   function stepsFor(sample) {
+    const kept = setting(sample) ? chosen : sample.cells;
     pricedFor = sample;
     roomAsked = false;
     noRoom = null;
     steps = geneReadSteps(sample.cells, sample.of);
-    chosen = sample.cells;
-    cost = null;
+    const next = /** @type {number} */ (steps.find(step => step >= kept));
+    if (next !== chosen) cost = null;
+    chosen = next;
+    if (chosen > sample.cells) priceChosen();
   }
 
   /** How many open cells the gene index is kept for here: the last step. */
   function askRoom() {
     const sample = sampleNow();
-    if (roomAsked || sample === null || growthNow() !== null) return;
+    if (roomAsked || sample === null || growthShown() !== null) return;
     roomAsked = true;
     Promise.resolve(state.geneSampleCost(sample.of)).then(every => {
       if (lifecycle.signal.aborted || pricedFor !== sample) return;
@@ -466,8 +494,10 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
 
   function sync() {
     const sample = sampleNow();
-    const growth = growthNow();
+    const growth = growthShown();
     if (growth !== null) {
+      // The share the person asked for is being read: what is read is the share once it ends.
+      if (!growth.topUp) chosenOn = null;
       priceLeft();
       render();
       return;
@@ -486,6 +516,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     const next = steps[Math.max(0, Math.min(steps.length - 1, index))] ?? chosen;
     if (next === chosen) return;
     chosen = next;
+    chosenOn = loadingNow();
     cost = null;
     render();
     priceChosen();
@@ -525,7 +556,10 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     const priced = await Promise.resolve(state.geneSampleCost(Math.min(cells, sample.of))).catch(() => null);
     const fits = priced?.index?.refusal == null ? Infinity : priced.index.fits;
     const target = Math.min(cells, sample.of, fits);
-    if (target <= sample.cells || growthNow() !== null) return null;
+    // It takes over from a read filling the gene time (`readGenesForMoreCells`), which may have come this far meanwhile.
+    const reached = sampleNow();
+    const running = state.getGeneSampleGrowth?.() ?? null;
+    if (reached === null || target <= reached.cells || (running !== null && !running.topUp)) return null;
     const what = target >= sample.of ? 'every open cell' : `${formatShare(target, sample.of)} of the open cells (${formatCountOf(target, 'cell')})`;
     const said = priced === null || target !== cells ? null : geneSampleCostText(priced);
     // Stopping the action stops the reading; what is read stays.
@@ -539,7 +573,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
   }
 
   on(dom.action, 'click', () => {
-    if (growthNow() !== null) {
+    if (offers === 'stop') {
       // Ends the action reading them (`readGenesAction`): what is read stays.
       state.stopReadingGenesForMoreCells();
       return;
@@ -561,12 +595,14 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
   // link as the reads measure it.
   repriceTimer = setInterval(() => {
     const sample = sampleNow();
-    if (dom.root.hidden || sample === null || growthNow() !== null || chosen <= sample.cells || document.hidden) return;
+    if (dom.root.hidden || sample === null || growthShown() !== null || chosen <= sample.cells || document.hidden) return;
     priceChosen();
   }, REPRICE_MS);
   onAbort(lifecycle.signal, () => clearInterval(repriceTimer));
 
-  const listener = () => { if (!lifecycle.signal.aborted) sync(); };
+  // A press on Read or Stop does what it was drawn as: neither turns into the other, nor goes, under it.
+  const holdForPress = createPressHold(dom.actions, lifecycle.signal);
+  const listener = () => holdForPress(() => { if (!lifecycle.signal.aborted) sync(); });
   state.on?.('gene-sample:changed', listener);
   onAbort(lifecycle.signal, () => state.off?.('gene-sample:changed', listener));
   sync();

@@ -211,7 +211,7 @@ export function createReferences({
   async function resolve(params) {
     const name = params?.reference;
     if (typeof name !== 'string' || name.trim() === '') {
-      throw new ActionRefused('reference names a dataset: a sample, a dataset of My datasets, a link, or, where cellucid mcp opened the viewer, a path.', { code: 'reference-unnamed' });
+      throw new ActionRefused('reference names a dataset: a sample, a dataset of My datasets, a link, or, where "cellucid mcp" opened the viewer, a path.', { code: 'reference-unnamed' });
     }
     const { target: resolved } = await findDatasetName(name, { kind: params.reference_kind ?? 'any', samples, mine, linkProblem, atPath });
     const where = resolved.kind === 'sample' ? `sample:${resolved.sample.id}`

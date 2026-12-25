@@ -1,6 +1,0 @@
-{
-  "version": 3,
-  "sources": ["../js/rendering/neutral-gray.js"],
-  "mappings": "wCA6BO,SAASA,EAAgBC,EAAQ,CACtC,GAAIA,EAAO,WAAa,IAAM,GAAKA,EAAO,OAAS,IAAM,EACvD,MAAM,IAAI,UAAU,wDAAwD,EAE9E,IAAMC,EAAO,IAAI,YACf,WAAW,GAAG,IAAoB,IAAoB,IAAoB,GAAG,EAAE,MACjF,EAAE,CAAC,EACH,WAAI,YAAYD,EAAO,OAAQA,EAAO,WAAYA,EAAO,SAAW,CAAC,EAAE,KAAKC,CAAI,EACzED,CACT,CATgBE,EAAAH,EAAA",
-  "names": ["fillNeutralGray", "colors", "word", "__name"]
-}

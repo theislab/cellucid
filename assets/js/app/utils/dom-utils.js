@@ -131,6 +131,57 @@ export function clearElement(el) {
 }
 
 /**
+ * Make `wanted` the elements of `parent`, in this order. One that is there
+ * already is moved only when it is out of place: a move ends a press on it and
+ * takes the focus from it (`ui/core/press-hold.js`).
+ *
+ * @param {Element} parent
+ * @param {ReadonlyArray<Element>} wanted
+ */
+export function placeChildren(parent, wanted) {
+  const kept = new Set(wanted);
+  for (const child of [...parent.children]) {
+    if (!kept.has(child)) child.remove();
+  }
+  wanted.forEach((element, at) => {
+    const there = parent.children[at];
+    if (there === undefined) parent.appendChild(element);
+    else if (there !== element) parent.insertBefore(element, there);
+  });
+}
+
+/** The element of every item a list shows, by the item's id (`placeItems`). @type {WeakMap<Element, Map<string, Element>>} */
+const itemElements = new WeakMap();
+
+/**
+ * Show `items` in `parent`, an element each, in this order. An item keeps its
+ * element for as long as the list has one of its id, so a press on it, the
+ * focus and a word half typed hold while others come and go; what changes of
+ * an item is written into its element.
+ *
+ * @template T
+ * @template {Element} E
+ * @param {Element} parent - Holds nothing else
+ * @param {ReadonlyArray<T>} items
+ * @param {{idOf: (item: T) => string, draw: (item: T) => E, write?: (element: E, item: T) => void}} how - `idOf`: no two
+ *   of the list the same; `draw` makes the element of a new item; `write` shows an item in its element, new or not
+ */
+export function placeItems(parent, items, { idOf, draw, write }) {
+  const before = itemElements.get(parent);
+  /** @type {Map<string, Element>} */
+  const now = new Map();
+  for (const item of items) {
+    const id = idOf(item);
+    const element = /** @type {E} */ (before?.get(id) ?? draw(item));
+    write?.(element, item);
+    now.set(id, element);
+  }
+  if (now.size !== items.length) throw new RangeError('Two items of one list have the same id');
+  itemElements.set(parent, now);
+  placeChildren(parent, [...now.values()]);
+}
+
+/**
  * Hold `element`'s place in its parent while it is shown elsewhere (above the
  * page, inside a dialog): an empty comment stands in it. A remembered next
  * sibling is not a place: the last child would go back after everything its

@@ -7,11 +7,13 @@
  * `path.join()` and `path.resolve()` turn into `D:\D:\a\...`), and
  * `path.relative()` separates with `\` there, so a contract that compared a
  * module's name with `'app/...'` would fail on every Windows job.
- * `tests/windows-paths-contract.test.mjs` keeps the first out of every test.
+ * `tests/other-systems-contract.test.mjs` keeps both out of every test.
  */
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { relativePath } from '../../scripts/lib/relative-path.mjs';
 
 /** The repository's root folder, as a path of this system. */
 export const REPOSITORY_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -21,10 +23,7 @@ export function repositoryPath(relative) {
   return path.join(REPOSITORY_ROOT, ...relative.split('/'));
 }
 
-/** `file` relative to `folder`, '/'-separated on every system. */
-export function relativePath(folder, file) {
-  return path.relative(folder, file).split(path.sep).join('/');
-}
+export { relativePath };
 
 /**
  * Every file under the repository folder `folder` whose name `keep` accepts,

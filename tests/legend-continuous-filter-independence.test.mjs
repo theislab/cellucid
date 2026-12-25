@@ -280,7 +280,7 @@ function renderLegend(values, prepare = () => {}, { gene = false, countsMatrix =
     drawn,
     transformsAsked,
     // The legend drawn again (another field and back, another view, a session).
-    redraw: () => legend.render(field),
+    redraw: (shown = field) => legend.render(shown),
     // Colored by nothing meanwhile: the next drawing is made anew.
     leave: () => legend.render(null),
     visibilityPublications,
@@ -446,6 +446,76 @@ test('a range set elsewhere while a bound is typed is shown, the box once the ty
   await settle();
   assert.equal(legend.maxBox.value, '9');
   assert.deepEqual(legend.field._continuousFilter, { min: 1, max: 9 });
+});
+
+test('more cells read, the range reaches further in the legend that stands: the open palettes, a bound half typed and one not filtered yet stay', async () => {
+  const legend = renderLegend(TEN);
+  /** The first cells' values are followed by others, as when genes are read for more cells. */
+  const readTo = (values) => {
+    const { field, state } = legend;
+    const { min, max } = field._continuousFilter;
+    const whole = min === field._continuousStats.min && max === field._continuousStats.max;
+    for (const name of ['_continuousStats', '_positiveStats', '_continuousFilter']) delete field[name];
+    field.values = Float32Array.from(values);
+    state.pointCount = values.length;
+    state.colorsArray = new Uint8Array(values.length * 4);
+    state.categoryTransparency = new Uint8Array(values.length).fill(1);
+    state.ensureContinuousMetadata(field);
+    if (!whole) field._continuousFilter = { min, max };
+    legend.redraw();
+  };
+  await press(paletteBar(legend));
+  const [bar, plasma] = [paletteBar(legend), paletteOption(legend, 'Plasma')];
+  legend.minBox.value = '2';
+  legend.deliver(legend.minBox, 'input');
+  readTo([...TEN, 20]);
+  assert.equal(paletteBar(legend), bar);
+  assert.equal(bar.attributes['aria-expanded'], 'true');
+  assert.equal(paletteOption(legend, 'Plasma'), plasma);
+  assert.equal(legend.minBox.value, '2');
+  assert.equal(legend.maxBox.value, '20');
+  assert.equal(legend.maxSlider.value, '1000');
+  // Entered, it is a bound of the further range; the other end is the data's.
+  legend.deliver(legend.minBox, 'change');
+  await settleAll(legend);
+  assert.deepEqual(legend.field._continuousFilter, { min: 2, max: 20 });
+  assert.equal(legend.minSlider.value, '100');
+  // Live filtering off: a bound moved and not filtered yet stays, too.
+  await legend.fire(liveSwitch(legend), 'click');
+  legend.minBox.value = '5';
+  await legend.fire(legend.minBox, 'change');
+  readTo([...TEN, 20, 50]);
+  assert.equal(legend.minBox.value, '5');
+  assert.equal(legend.minSlider.value, '100');
+  assert.equal(legend.maxBox.value, '20');
+  assert.equal(legend.maxSlider.value, '400');
+});
+
+test('a gene shown in other values, or in another view, has their range in the legend that stands; another field has a legend of its own', async () => {
+  const legend = renderLegend(TEN);
+  await legend.fire(liveSwitch(legend), 'click');
+  legend.minBox.value = '5';
+  await legend.fire(legend.minBox, 'change');
+  const bar = paletteBar(legend);
+  /** The view shows `values` of the field `key`, held by another object. */
+  const show = (key, values) => {
+    const shown = { kind: 'continuous', key, values: Float32Array.from(values), loaded: true };
+    legend.state.getActiveField = () => shown;
+    legend.state.ensureContinuousMetadata(shown);
+    legend.redraw(shown);
+    return shown;
+  };
+  show('gene', TEN.map(value => Math.log1p(value)));
+  assert.equal(paletteBar(legend), bar);
+  // The bound moved and not filtered was one of the values before.
+  assert.equal(legend.minBox.title, '0');
+  assert.equal(legend.maxBox.title, String(Math.fround(Math.log1p(10))));
+  assert.equal(legend.maxSlider.value, '1000');
+  show('gene', TEN);
+  assert.equal(paletteBar(legend), bar);
+  assert.equal(legend.maxBox.value, '10');
+  show('another gene', TEN);
+  assert.notEqual(paletteBar(legend), bar);
 });
 
 test('Reset is the last word over a drag whose values are still applying', async () => {

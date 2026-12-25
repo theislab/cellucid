@@ -40,6 +40,7 @@ import { analytics } from '../optional-analytics.js';
 import { prepareUrlForDatasetSelection, prepareUrlForDataSource } from '../url-state.js';
 import { untilGraphicsBack } from '../../rendering/graphics-return.js';
 import { makeStoresAhead } from './stores-ahead.js';
+import { pageDrawsFrames } from '../../utils/next-frame.js';
 
 /**
  * Make the dataset changes, once the session and its histories exist and just
@@ -195,7 +196,7 @@ export function createDatasetChanges({
     let urlPublication = null;
     // When the page starts showing the cells read (their GPU stores made
     // next): what showing a cell costs is measured from here to their
-    // first frame (`data/opening-cost.js`), while the page stays shown.
+    // first frame (`data/opening-cost.js`), while the page draws frames.
     let showingStartedAt = null;
     let hiddenBeforeShowing = 0;
 
@@ -273,7 +274,7 @@ export function createDatasetChanges({
         step,
         onAllocating: () => {
           showingStartedAt = performance.now();
-          hiddenBeforeShowing = document.visibilityState === 'hidden' ? -1 : getPageHiddenCount();
+          hiddenBeforeShowing = pageDrawsFrames() ? getPageHiddenCount() : -1;
         },
       });
     } catch (err) {
@@ -460,7 +461,8 @@ export function createDatasetChanges({
         });
     // What showing a cell costs this page, for the next opening's first
     // view: these cells, from their GPU stores to their first frame.
-    if (showingStartedAt !== null) {
+    // A page out of sight draws them once it is seen again, which says nothing of their cost.
+    if (showingStartedAt !== null && pageDrawsFrames()) {
       const shownCells = state.pointCount;
       void recordFirstFrame({
         cells: shownCells,

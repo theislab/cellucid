@@ -325,7 +325,7 @@ function createFollowingUI(UI, dataLayer) {
   ui._scheduleUpdate = () => {};
   ui._triggerUpdate = () => {};
   let choice = null;
-  ui._pageSelector = { getChoice: () => choice, showChoice(next) { choice = next; }, updateCounts() {}, refresh() {}, destroy() {} };
+  ui._pageSelector = { getChoice: () => choice, showChoice(next) { choice = next; }, refresh() {}, destroy() {} };
   /** What the line above the plot says of settings the data does not hold. */
   ui.saidGone = '';
   ui._goneLine = { root: null, set: (_words, sentence = '') => { ui.saidGone = sentence; } };

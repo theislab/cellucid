@@ -94,6 +94,7 @@ import {
 } from '../subsample.js';
 import { createCellIdentity } from '../cell-identity.js';
 import { readPriorityLayout } from './priority-layout.js';
+import { firstSegmentRows, rowsInterleaved, segmentBounds } from './prefix-column-index.js';
 import { formatCountOf, formatPercent } from '../../utils/format-units.js';
 import { chunkMajorOrder, decodingRate } from './progressive-open.js';
 import { geneSampleRequestOf } from '../cell-subset-policy.js';
@@ -668,7 +669,7 @@ function priceParts(rows, priced, mergeGapBytes) {
  * are chunk B-tree nodes in five dependent steps: measured,
  * 23_decisions_partial_reading.md).
  *
- * @returns {Promise<(((rows: PricedRows) => {bytes: number, requests: number, keptBytes: number, decodedBytes: number, steps: number[]}) & {values: (rows: PricedRows) => Object})|null>}
+ * @returns {Promise<(((rows: PricedRows) => {bytes: number, requests: number, keptBytes: number, decodedBytes: number, steps: number[]}) & {values: (rows: PricedRows) => Object, kept: (rows: PricedRows, values: boolean) => Object})|null>}
  */
 export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChunkBytes, columnIndexBytes = residencyBudgetBytes('columnIndex'), readOptions = {}, expression = 'X', mergeGapBytes = 0 }) {
   const matrix = matrixOf(root, nObs, expression);
@@ -787,6 +788,11 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
   // chunks; read by range, a gene's own entries in them.
   const valueParts = parts.filter(part => part.values === true);
   cost.values = rows => (byRange === null ? price(rows, valueParts) : priceByRange(rows));
+  // Rows whose gene index is kept, `values` with them or not: their row
+  // pointers, which a kept run is held against before it is used
+  // (`kept-column-index.js`), and the values it lacks.
+  const pointerParts = parts.filter(part => part.pointers === true);
+  cost.kept = (rows, values) => (values ? price(rows, pointerParts) : withValues(price(rows, pointerParts), cost.values(rows)));
   // Stored bytes a row holds across the arrays read, on average (what one
   // more cell of a sample costs to transfer).
   cost.bytesPerRow = parts.reduce((sum, part) => sum + part.bytes * (part.elementOf(nObs) - part.elementOf(0)), 0) / nObs;
@@ -1086,6 +1092,22 @@ export function linkPriced(link) {
   return link !== null && link !== undefined && link.bytesPerMs > 0 && Number.isFinite(link.latencyMs) && link.latencyMs >= 0;
 }
 
+/** Whether `link` is read over the network with nothing measured of it nor remembered (`geneTimeFit`, "A link with no price"). */
+function linkUnknown(link) {
+  return link !== null && link !== undefined && link.readsAhead !== true && !linkPriced(link) && !(link.busyMs > 0 && !Number.isFinite(link.latencyMs));
+}
+
+/**
+ * How long a first gene's read `priced` (`firstGeneReadCost`) takes over
+ * `link` (`geneReadMs`). Over a link with no price (`linkUnknown`), a read
+ * that fetches nothing takes what decoding the kept chunks takes, and one
+ * that fetches anything is not known (Infinity: never within a target).
+ */
+function firstGeneMs(priced, link, decodeBytesPerMs) {
+  if (!linkUnknown(link)) return geneReadMs(priced, link, decodeBytesPerMs);
+  return priced.bytes > 0 || priced.requests > 0 ? Infinity : decodeMs(priced, decodeBytesPerMs);
+}
+
 /**
  * The largest count of the first open cells, at most `upper`, whose first
  * gene is read within `targetMs` over `link` (`firstGeneReadCost`,
@@ -1133,8 +1155,7 @@ export function linkPriced(link) {
  *   growTo: number|null}|null>}
  */
 export async function geneTimeFit(root, nObs, upper, { link, targetMs, valuesOnDemand, decodedChunkBytes, columnIndexBytes = residencyBudgetBytes('columnIndex'), rowsAt, readOptions = {}, expression = 'X', decodeBytesPerMs = decodingRate(), breaks = [], ceiling = { bytes: Infinity, requests: Infinity } }) {
-  // A link read over the network with nothing measured nor remembered (doc above).
-  const unpriced = link !== null && link !== undefined && link.readsAhead !== true && !linkPriced(link) && !(link.busyMs > 0 && !Number.isFinite(link.latencyMs));
+  const unpriced = linkUnknown(link);
   if ((!unpriced && !linkPriced(link)) || !(targetMs > 0) || upper <= FEWEST_OPEN_CELLS) return null;
   // Priced as the byte reader fetches: through the gaps the link's merge gap spans.
   const cost = await firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChunkBytes, columnIndexBytes, readOptions, expression, mergeGapBytes: link.mergeGapBytes ?? 0 });
@@ -1154,12 +1175,7 @@ export async function geneTimeFit(root, nObs, upper, { link, targetMs, valuesOnD
       indexed,
     };
   };
-  // Over a link with no price, a read that fetches nothing takes what
-  // decoding the kept chunks takes, and one that fetches anything is not
-  // known (Infinity: never within the target).
-  const msOf = priced => (unpriced
-    ? (priced.bytes > 0 || priced.requests > 0 ? Infinity : decodeMs(priced, decodeBytesPerMs))
-    : geneReadMs(priced, link, decodeBytesPerMs));
+  const msOf = priced => firstGeneMs(priced, link, decodeBytesPerMs);
   const timeAt = async k => msOf(await costAt(k));
   // Within the time and, when given, within `ceiling`'s bytes and requests.
   const bounded = Number.isFinite(ceiling.bytes) || Number.isFinite(ceiling.requests);
@@ -1696,6 +1712,25 @@ async function geneSampleOf(root, nObs, placed, request, priority, { valuesOnDem
   // A share spread through a file in its own order (module doc above).
   const spread = placed.kept !== null && priority === null && placed.spec?.method !== 'blocks';
   if (!inOwnOrder && !spread && placed.ordered !== true) return cut(none);
+  const columnIndexBytes = budgets.columnIndexBytes;
+  // What the first gene's read is priced with, over the first gene's share of the gene time.
+  const fitOptions = {
+    link,
+    targetMs: geneTargetMs * FIRST_GENE_SHARE,
+    valuesOnDemand,
+    decodedChunkBytes,
+    // The same gene-index budget the memory fit weighs (`geneLayoutOf`).
+    ...(columnIndexBytes === undefined ? {} : { columnIndexBytes }),
+    readOptions,
+    expression,
+    decodeBytesPerMs,
+  };
+  // An earlier visit read genes for every open cell and kept their index in
+  // the order they open in then: a sample's order would find none of it.
+  // Asked only where the order is this opening's to choose, and not of a
+  // matrix still arriving (`held`).
+  if ((inOwnOrder || spread) && order === undefined && (asked === null || asked === 'all') && keptIndexRows !== null && held === null
+    && await everyGeneKept(root, nObs, placed, matrix, { ...fitOptions, keptIndexRows, budgets, anyTime: asked === 'all' })) return cut(none);
   const cellOrder = inOwnOrder || spread
     ? requireCellOrder(order ?? {
       method: 'blocks',
@@ -1748,37 +1783,13 @@ async function geneSampleOf(root, nObs, placed, request, priority, { valuesOnDem
       // them (`valueRows`, their file rows).
       return { rows: rowsOf(k, indexed), indexed, valueRows: keptIndex.values ? null : rowsOf(indexed) };
     };
-    const columnIndexBytes = budgets.columnIndexBytes;
-    const fitOptions = {
-      link,
-      targetMs: geneTargetMs * FIRST_GENE_SHARE,
-      valuesOnDemand,
-      decodedChunkBytes,
-      ...(columnIndexBytes === undefined ? {} : { columnIndexBytes }),
-      readOptions,
-      expression,
-      decodeBytesPerMs,
-    };
     // A share's sample never transfers more bytes, nor makes more requests,
     // than every cell's would in the same time (`wholeSampleCost`): in the
     // file's cell order its rows lie in every cell's first blocks, and the
     // ceiling holds it there whatever the order (a priority-ordered file's,
     // a `blocks` share's) and however few bytes a block of it holds.
     const ceiling = inOwnOrder ? null : await wholeSampleCost(root, nObs, priority, { ...fitOptions, seedBytesPerMs, subsampleCache, seen: priority === null ? seenGeneSampleOf(geneSamplesSeen, { kept: null }) : null });
-    const priced = await geneTimeFit(root, nObs, nOpen, {
-      ...(ceiling === null ? {} : { ceiling }),
-      link,
-      targetMs: geneTargetMs * FIRST_GENE_SHARE,
-      valuesOnDemand,
-      decodedChunkBytes,
-      // The same gene-index budget the memory fit weighs (`geneLayoutOf`).
-      ...(columnIndexBytes === undefined ? {} : { columnIndexBytes }),
-      readOptions,
-      expression,
-      rowsAt,
-      decodeBytesPerMs,
-      breaks: ends,
-    });
+    const priced = await geneTimeFit(root, nObs, nOpen, { ...fitOptions, ...(ceiling === null ? {} : { ceiling }), rowsAt, breaks: ends });
     // Its budget is the whole gene time, which the page fills after the first gene.
     const time = priced === null ? null : { ...priced, budgetMs: geneTargetMs };
     const memory = geneIndexFit(root, nObs, nOpen, { valuesOnDemand, decodedChunkBytes, ...budgets, expression });
@@ -1834,6 +1845,64 @@ async function geneSampleOf(root, nObs, placed, request, priority, { valuesOnDem
   // memory (`geneIndexFit`), not time.
   if (order === undefined && indexedRows === 0 && fit?.limit === 'geneTime' && !orderPays(fit, orderMs)) return cut(none);
   return { ...ordered, cellOrder, genes: cells >= nOpen ? null : Object.freeze({ cells, of: nOpen, fit }) };
+}
+
+/**
+ * Whether a share opened in its own order, open row `i` stored row
+ * `fileRows[i]`, reads its genes through every stored row's index where
+ * that is kept: its rows lie spread through the stored chunks, by the rule
+ * the reader goes by (`rowsInterleaved`; `AnnDataReader._inStoreOrder`,
+ * `_restrictsWhole`). Not where rows are read byte by byte.
+ */
+function readThroughEveryRow(matrix, nObs, fileRows) {
+  const entries = matrix.layout === 'csr' ? child(matrix.node, 'indices') : matrix.node;
+  if (!isArrayNode(entries) || !Array.isArray(entries.chunks) || entries.partialChunks === true || matrix.nnz === 0) return false;
+  const perRow = matrix.nnz / nObs;
+  const rowsPerChunk = matrix.layout === 'csr' ? Number(entries.chunks[0]) / perRow : Number(entries.chunks[0]);
+  const rows = fileRows.length;
+  return rowsInterleaved(fileRows, rows, segmentBounds(0, rows, firstSegmentRows(rows, perRow))[0], rowsPerChunk, nObs);
+}
+
+/**
+ * Whether the gene index of every open cell is kept in this browser under
+ * the order the cells open in when genes are read for all of them
+ * (`geneSampleOf`: every cell in file order, a spread share in its own
+ * priority order), so that no sample brings a gene sooner:
+ *
+ * - every cell's, or the share's own;
+ * - every stored row's, for a share that keeps none of its own and reads
+ *   its genes through that one (`readThroughEveryRow`), whether every cell
+ *   or such a share built it.
+ *
+ * A run counts only where it ends with the last open cell: one of a larger
+ * share, its rows in store order, is no index of the first of them. The
+ * index holds in memory (`geneIndexFit`), and what a first gene from it
+ * still reads -- the rows' pointers it is held against, the values it was
+ * kept without (`firstGeneReadCost` `kept`) -- comes within the first
+ * gene's time over the link; not asked of either (`anyTime`) where genes
+ * are read for every open cell whatever it takes.
+ *
+ * @returns {Promise<boolean>}
+ */
+async function everyGeneKept(root, nObs, placed, matrix, { keptIndexRows, budgets, anyTime, targetMs, link, decodeBytesPerMs, ...options }) {
+  const nOpen = placed.kept === null ? nObs : placed.kept.length;
+  const shape = [nObs, matrix.nVars];
+  const lookFor = spec => keptIndexRows(spec, shape).catch(() => ({ rows: 0, ends: [], values: true }));
+  let index = await lookFor(placed.kept === null ? null : openOrderSpecOf({ nObs, spec: placed.spec, fileRows: placed.fileRows }));
+  let rows = placed.kept === null ? rowRun(0, nObs) : placed.kept;
+  let indexed = nOpen;
+  if (placed.kept !== null && index.rows === 0) {
+    index = await lookFor(null);
+    if (index.rows < nObs || !readThroughEveryRow(matrix, nObs, placed.fileRows)) return false;
+    rows = rowRun(0, nObs);
+    indexed = nObs;
+  }
+  if (!(index.ends ?? [index.rows]).includes(indexed)) return false;
+  if (anyTime) return true;
+  if (geneIndexFit(root, nObs, indexed, { valuesOnDemand: options.valuesOnDemand, decodedChunkBytes: options.decodedChunkBytes, ...budgets, expression: options.expression }) !== null) return false;
+  if (!linkUnknown(link) && !linkPriced(link)) return true;
+  const cost = await firstGeneReadCost(root, nObs, { ...options, mergeGapBytes: link.mergeGapBytes ?? 0 });
+  return cost !== null && firstGeneMs(cost.kept(rows, index.values), link, decodeBytesPerMs) <= targetMs;
 }
 
 /**

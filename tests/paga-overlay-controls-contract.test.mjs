@@ -19,18 +19,13 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import v8 from 'node:v8';
-import vm from 'node:vm';
 
 import { createPagaPlacements, pagaSourceLabel, pagaSources } from '../assets/js/app/ui/modules/paga-overlay-controls.js';
 import { computeCentroidsForDimension } from '../assets/js/app/registries/user-defined-fields/centroids.js';
 import { DimensionManager } from '../assets/js/data/dimension-manager.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
+import { letGo } from './helpers/collect-garbage.mjs';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
-
-// A full collection on demand, to show that what the placements were made from is gone once let go.
-v8.setFlagsFromString('--expose-gc');
-const collectGarbage = vm.runInNewContext('gc');
 
 const immediately = () => new Promise(resolve => setImmediate(resolve));
 
@@ -145,10 +140,9 @@ test('the graph keeps no embedding the memory model let go, no view closed and n
   const { shown, scoped } = await showEach();
   // The memory model lets go of the embeddings no view shows.
   assert.equal(manager.trimUnshown(0), 'the positions of 2 layouts no view shows');
-  await immediately();
-  collectGarbage();
-  assert.deepEqual(shown.map(held => held.deref() instanceof Float32Array), [false, false, true], 'only the embedding shown is held');
-  assert.equal(scoped.deref(), undefined, 'the scope no longer drawn is gone');
+  const [umap, tsne, pca] = shown;
+  await letGo([umap, tsne, scoped], 'the embeddings no longer shown and the scope no longer drawn');
+  assert.ok(pca.deref() instanceof Float32Array, 'the embedding shown is held');
   assert.ok(placements.hasCentroids(codes, manager.getResidentPositions('pca'), groups), 'the shown embedding\'s centroids are kept');
 });
 

@@ -39,6 +39,11 @@
  * card beside the dialog names the changes, `app/actions/wait-cards.js`).
  * Closing the dialog, by its Cancel too, stops a save not written yet.
  *
+ * It lists the histories there are, also when they become others while it is
+ * open (`refresh`): a session still being put back brings its own, beside the
+ * person's or in place of them. A file asked for meanwhile waits for that
+ * session, and is then of the histories listed.
+ *
  * @module ui/modules/state/share-dialog
  */
 
@@ -55,7 +60,9 @@ import { ownFilesOfStep, ownFilesOfValues, shapesOf } from '../../../session/own
 import { listLibraryFiles } from '../../../../data/kept/library-files.js';
 import { isPortableDatasetId } from '../../../../data/anndata-cellucid-metadata.js';
 import { cancel, isCancellation } from '../../../../utils/abort.js';
+import { createPressHold } from '../../core/press-hold.js';
 import { copyText } from '../../../utils/clipboard.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { STARTING_VIEW } from '../../../history/model.js';
 
 /** The dialog's choices: where it saves, then the name the core reads, its label, its options (value, words), the first the default. */
@@ -98,11 +105,16 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
   const doc = dialog.ownerDocument;
   /** The save under way, which closing the dialog stops. @type {AbortController|null} */
   let saving = null;
+  /** Asks for the save under way again, of the histories listed then; null for one that names none. @type {(() => void)|null} */
+  let askAgain = null;
   /** How many changes still loading that save waits for before it begins. */
   let waitingFor = 0;
   const app = wireAppDialog(dialog, { ofDataset: true, onClose: stopSaving });
   const controller = new AbortController();
   const { signal } = controller;
+  // What it shows changes by itself too: a session put back, the person's own files listed late, a change that loads.
+  const holdBranches = createPressHold(dialog, signal);
+  const holdWriting = createPressHold(dialog, signal);
   const part = id => doc.getElementById(id);
   const branchesBox = part('history-share-branches');
   const include = part('history-share-include');
@@ -128,7 +140,7 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
   const entryCopy = part('history-share-entry-copy');
   const details = dialog.querySelector('.history-share-options-details');
   let histories = [];
-  /** history id → Set of branch ids ticked */
+  /** history id → Set of branch ids ticked, of every history listed since the dialog opened */
   let ticked = new Map();
   /**
    * The pictures the file would carry of the chosen conversations' figures:
@@ -343,7 +355,12 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
     for (let at = view.step(tipId); at !== undefined; at = at.parent === null ? undefined : view.step(at.parent)) yield at;
   }
 
+  /** Show what is chosen and what the file would hold, rows that come and go with it included: never under a press in the dialog. */
   function write() {
+    holdWriting(writeNow);
+  }
+
+  function writeNow() {
     const content = choice('content');
     const state = content === 'state';
     const steps = content === 'steps';
@@ -355,11 +372,11 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
     details.hidden = here || view;
     insideButton.hidden = here || view;
     if (here || view) showInside(false);
-    save.textContent = here ? 'Save' : 'Save file';
+    writeText(save, here ? 'Save' : 'Save file');
     include.hidden = state || here || view;
     choices.content.root.querySelector(`[data-value="${STARTING_VIEW}"]`).disabled = here;
     entryRow.hidden = published === null;
-    cancelButton.textContent = published === null ? 'Cancel' : 'Close';
+    writeText(cancelButton, published === null ? 'Cancel' : 'Close');
     for (const input of [notes, chats, journal]) {
       setControlAvailability(input, state ? 'Current state holds what is shown now, without its steps; choose History to include them' : null);
     }
@@ -377,7 +394,7 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
     intermediatesRow.hidden = n.intermediates === 0;
     libraryRow.hidden = n.library.length === 0;
     chatsRow.hidden = n.chats === 0 && !state;
-    chatsLabel.textContent = n.chats === 0 ? 'Conversations' : `Conversations (${n.chats})`;
+    writeText(chatsLabel, n.chats === 0 ? 'Conversations' : `Conversations (${n.chats})`);
     if (!inside.hidden) writeInside(n);
     if (saving !== null) {
       writeSaving();
@@ -477,11 +494,13 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
    * @param {object} params
    * @param {(outcome: any) => string|null} keptWords - null when the outcome names nothing kept, or
    *   when the dialog itself says it and stays
+   * @param {(() => void)|null} [again] - asks for it again, when `params` name histories
    */
-  async function saveAs(type, params, keptWords) {
+  async function saveAs(type, params, keptWords, again = null) {
     if (saving !== null) return;
     const own = new AbortController();
     saving = own;
+    askAgain = again;
     waitingFor = 0;
     writeSaving();
     let said = null;
@@ -511,7 +530,7 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
     if (event.kind !== 'waiting' && event.kind !== 'waited') return;
     if (saving === null || event.meta.signal !== saving.signal) return;
     waitingFor = event.kind === 'waiting' ? event.labels.length : 0;
-    writeSaving();
+    write();
   });
 
   /** Under the name typed (else the dataset's name and the time) in this browser. */
@@ -563,26 +582,50 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
       source: choice('source'),
     };
     if (content !== 'state') {
-      params.include = histories.filter(({ view }) => (ticked.get(view.id)?.size ?? 0) > 0)
-        .map(({ view }) => ({ history: view.id, branches: [...ticked.get(view.id)] }));
+      params.include = included();
       params.notes = notes.checked;
       params.chats = chats.checked;
       params.journal = journal.checked;
     }
-    await saveAs('history.share', params,
-      outcome => (typeof outcome?.file === 'string' && outcome.file.length > 0 ? `Saved ${outcome.file}.` : null));
+    await saveFile(params);
   }, { signal });
+
+  /** The histories ticked, each with its branches. */
+  function included() {
+    return histories.filter(({ view }) => (ticked.get(view.id)?.size ?? 0) > 0)
+      .map(({ view }) => ({ history: view.id, branches: [...ticked.get(view.id)] }));
+  }
+
+  /** A file of `params`; asked for again (`refresh`), of the histories ticked then. */
+  function saveFile(params) {
+    return saveAs('history.share', params,
+      outcome => (typeof outcome?.file === 'string' && outcome.file.length > 0 ? `Saved ${outcome.file}.` : null),
+      params.include === undefined ? null : () => {
+        const include = included();
+        if (include.length > 0) void saveFile({ ...params, include });
+      });
+  }
+
+  /** The histories there are now, the one shown first. */
+  function historiesNow() {
+    const current = history();
+    const { active } = current;
+    return [active, ...(current.histories?.() ?? []).filter(each => each.id !== active.id && (each.removed ?? null) === null)];
+  }
+
+  /** List `now`, each history with its main branch and the branch it shows ticked, but for one listed before, which keeps its ticks. */
+  function list(now) {
+    histories = now.map((each, at) => ({ view: viewOf(at === 0 ? history() : { active: each }) }));
+    for (const { view } of histories) if (!ticked.has(view.id)) ticked.set(view.id, new Set([view.mainBranch, view.activeBranch]));
+  }
 
   return {
     /** @param {HTMLElement|null} [opener] */
     open(opener = null) {
       const current = history();
       if (current?.active == null) return;
-      const shown = viewOf(current);
-      const others = (current.histories?.() ?? []).filter(each => each.id !== shown.id && (each.removed ?? null) === null);
-      histories = [{ view: shown }, ...others.map(each => ({ view: viewOf({ active: each }) }))];
-      // Every history, each with its main branch and the branch it shows.
-      ticked = new Map(histories.map(({ view }) => [view.id, new Set([view.mainBranch, view.activeBranch])]));
+      ticked = new Map();
+      list(historiesNow());
       picked = {};
       // The pictures are of the history as it is now: asked again.
       pictured?.controller.abort();
@@ -604,8 +647,29 @@ export function createShareDialog({ dialog, act, history, viewOf, everyCellOpen,
         ownFiles = new Map(files.filter(file => file.own !== null).map(file => [file.sha256, { name: file.own, size: file.size }]));
         if (dialog.open) write();
       };
-      void listLibraryFiles(globalThis, listed).then(listed);
+      void listLibraryFiles(globalThis, listed).then(({ files }) => listed(files));
       app.open(opener);
+    },
+    /**
+     * The history changed: when its histories are others than those listed, or
+     * another is shown, they are listed again. A file under way that names the
+     * ones before is asked for again, since a save holds the history shown.
+     */
+    refresh() {
+      if (!dialog.open || history()?.active == null) return;
+      const now = historiesNow();
+      if (now.length === histories.length && now.every(({ id }, at) => id === histories[at].view.id)) return;
+      list(now);
+      holdBranches(drawBranches);
+      const [stale, again] = [saving, askAgain];
+      if (stale === null || again === null) {
+        write();
+        return;
+      }
+      saving = null;
+      cancel(stale, 'user', 'The histories it names are others now.');
+      write();
+      again();
     },
     close: () => app.close(),
     destroy() {

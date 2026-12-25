@@ -33,7 +33,7 @@
  * @module tests/helpers/sign-in-windows
  */
 
-export const SITE = 'https://www.cellucid.com';
+export const SITE = 'https://app.cellucid.com';
 
 export function fakeBrowser() {
   /** Every `postMessage` target origin, and every channel post, in order. */

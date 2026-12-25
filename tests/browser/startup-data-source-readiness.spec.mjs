@@ -21,7 +21,6 @@ import {
   APP_ORIGIN as ORIGIN,
   SAMPLE_ORIGIN,
 } from './helpers/origins.mjs';
-import { expectWelcomeShown } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
 const fixturesDirectory = path.join(
@@ -146,26 +145,9 @@ test(
         );
       }
 
-      // The start's window never waits for startup: the logo calls it up over
-      // the panel, and closing it leaves what the sidebar shows where it was
-      // (a first visit shows Coloring & filtering) and these controls saying
-      // why they wait.
-      const shown = page.locator('#coloring-filtering-section > summary');
-      const shownTop = async () => (await shown.boundingBox()).y;
-      const sidebarTop = (await page.locator('#sidebar').boundingBox()).y;
-      await expect.poll(async () => await shownTop() - sidebarTop, 'the panel is laid out: that section at its top').toBeLessThan(60);
-      const before = await shownTop();
-      await expect(page.locator('#start-window-open')).toBeEnabled();
-      await page.locator('#start-window-open').dispatchEvent('click');
-      await expectWelcomeShown(page);
-      await expect(page.locator('#welcome-modal .start-open-file')).toBeEnabled();
-      await page.keyboard.press('Escape');
-      await expect(page.locator('#welcome-modal')).toBeHidden();
-      expect(await shownTop()).toBe(before);
-      await expect(status).toContainText('Starting Cellucid');
-
       // The renderer's and the benchmark's controls are wired late in
       // startup: until then none is offered, each saying why.
+      await expect(page.locator('#benchmark-run'), 'the code has begun').toBeDisabled();
       const deferred = await readDeferredControls(page);
       expect(deferred.controls.length).toBeGreaterThan(8);
       expect(deferred.controls.filter(control => !control.disabled || control.title !== deferred.starting)).toEqual([]);
@@ -208,7 +190,6 @@ test(
     await expect(page.locator(STATUS)).toHaveClass('sr-only');
 
     await test.step('a keyboard user can reach and use the controls once they open', async () => {
-      await expect(page.locator('#welcome-modal')).toBeHidden();
       const input = page.locator('#data-address');
       await input.focus();
       await expect(input).toBeFocused();
@@ -251,7 +232,7 @@ test('a terminal startup failure leaves exactly one dialog on screen', async ({
 }, testInfo) => {
   // Only a failure of the app itself is terminal (a dataset that does not
   // open leaves the app running): here, a browser with no WebGL2, on an
-  // ordinary visit, which begins with the start's window.
+  // ordinary visit, which begins with the ways to open data.
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
@@ -264,32 +245,20 @@ test('a terminal startup failure leaves exactly one dialog on screen', async ({
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('role', 'alert');
 
-  // The window offers data to an application that no longer exists.
-  const welcome = page.locator('#welcome-modal');
-  await expect(welcome).toBeHidden();
-  const observed = await page.evaluate(() => {
-    const modal = document.getElementById('welcome-modal');
-    return {
-      welcomeClass: modal.getAttribute('class'),
-      welcomeHeight: modal.getBoundingClientRect().height,
-      focusedId: document.activeElement === null
-        ? null
-        : document.activeElement.id,
-      dialogCount: document.querySelectorAll(
-        'dialog[open], [role="dialog"]:not(.hidden):not([hidden]), [role="alert"]',
-      ).length,
-    };
-  });
+  const observed = await page.evaluate(() => ({
+    focusedId: document.activeElement === null ? null : document.activeElement.id,
+    dialogCount: document.querySelectorAll(
+      'dialog[open], [role="dialog"]:not(.hidden):not([hidden]), [role="alert"]',
+    ).length,
+    // What the empty viewer offers opens data in an application that no longer exists.
+    behind: [...document.querySelectorAll('.start-ways button')].some(button => {
+      button.focus();
+      return document.activeElement === button;
+    }),
+  }));
   await testInfo.attach('terminal-failure-surfaces.json', {
     body: JSON.stringify(observed, null, 2),
     contentType: 'application/json',
   });
-  expect(observed.welcomeHeight).toBe(0);
-  expect(observed.dialogCount).toBe(1);
-  // Focus is not stranded on a control inside the dialog that just closed.
-  expect(observed.focusedId).toBe('cellucid-startup-failure');
-
-  // The retracted dialog must also release the Tab trap it was holding.
-  await page.keyboard.press('Tab');
-  await expect(welcome).toBeHidden();
+  expect(observed).toEqual({ focusedId: 'cellucid-startup-failure', dialogCount: 1, behind: false });
 });

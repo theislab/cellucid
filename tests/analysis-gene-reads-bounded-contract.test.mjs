@@ -41,6 +41,7 @@ import {
   computeDifferentialOfSubset,
   setTwoGroupContext,
 } from '../assets/js/app/analysis/operations/two-group-tests.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -471,7 +472,7 @@ test('analyses read cell subsets and many genes only through the gene stream', (
     ['readGeneColumns(', new Set(['shared/gene-stream-runner.js', 'data/data-layer.js'])],
   ]);
   for (const file of sourcesUnder(analysis)) {
-    const relative = path.relative(analysis, file).split(path.sep).join('/');
+    const relative = relativePath(analysis, file);
     const text = readFileSync(file, 'utf8');
     for (const [call, files] of allowed) {
       if (text.includes(`.${call}`)) {

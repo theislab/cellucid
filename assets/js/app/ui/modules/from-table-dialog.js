@@ -44,6 +44,7 @@ import { countsAsH5ad } from '../../../data/input-formats.js';
 import { numberWordings } from '../../../utils/label-numbers.js';
 import { NO_VALUE, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { failureSentence } from '../../../utils/errors.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import {
   columnOfLabels, factsParamsOf, heldBy, isMade, newColumn, readOf, saidOfSamples, samplesByCategory, textsOf, whyNotMade, whyNotNamed
@@ -131,7 +132,7 @@ const NAME_WIDTH = 16;
  */
 export function initFromTableDialog({ ownerDocument = document, state, cellNames, actions = getActions() }) {
   const dom = Object.fromEntries(Object.entries(IDS).map(([key, id]) => [key, requireById(ownerDocument, id)]));
-  const owner = wireAppDialog(dom.dialog, { ofDataset: true });
+  const owner = wireAppDialog(dom.dialog, { ofDataset: true, onClose: reset });
   const controller = new AbortController();
   const { signal } = controller;
 
@@ -412,7 +413,7 @@ export function initFromTableDialog({ ownerDocument = document, state, cellNames
     say(wrong ?? (count === 0
       ? 'Choose a file, paste rows, or type values in the table.'
       : `Adds ${asked > count ? `${formatCount(count)} of ${formatCountOf(asked, 'column')}` : formatCountOf(count, 'column')}${without === 0 ? '' : `. ${formatCount(without)} of ${formatCount(shown.categories.length)} stay without a value`}.`));
-    dom.apply.textContent = count > 1 ? `Add ${formatCountOf(count, 'column')}` : 'Add column';
+    writeText(dom.apply, count > 1 ? `Add ${formatCountOf(count, 'column')}` : 'Add column');
     setControlAvailability(dom.apply, adding !== null ? 'The columns are being added' : wrong ?? (count === 0 ? 'No column has a value yet' : null));
     dom.notes.replaceChildren(...notesNow().map(([text, all]) => el('p', { textContent: text, title: all })));
   }
@@ -498,7 +499,7 @@ export function initFromTableDialog({ ownerDocument = document, state, cellNames
     dom.found.classList.toggle('is-wrong', cellsPart.found !== null && found === 0);
     if (given === null) say('Choose a file or paste rows: a row for each cell, with its barcode.');
     else say(why === null ? `Adds ${formatCountOf(count, 'column')}${found === of ? '' : `. ${formatCount(of - found)} of ${formatCountOf(of, 'cell')} stay without a value`}.` : `${why}.`);
-    dom.apply.textContent = count > 1 ? `Add ${formatCountOf(count, 'column')}` : 'Add column';
+    writeText(dom.apply, count > 1 ? `Add ${formatCountOf(count, 'column')}` : 'Add column');
     setControlAvailability(dom.apply, adding !== null ? 'The columns are being added' : why);
     dom.notes.replaceChildren(...cellsPart.notes().map(text => el('p', { textContent: text, title: text })));
   }
@@ -731,7 +732,6 @@ export function initFromTableDialog({ ownerDocument = document, state, cellNames
     event.preventDefault();
     void apply();
   }, { signal });
-  dom.dialog.addEventListener('close', reset, { signal });
 
   const cellsPart = createCellsPart({
     el, dom, state, signal, cellNames, fillKinds,

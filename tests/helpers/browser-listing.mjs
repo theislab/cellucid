@@ -6,7 +6,7 @@
  * helper declares for a spec file is that file's).
  */
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,13 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const PLAYWRIGHT = createRequire(import.meta.url).resolve('@playwright/test/cli');
 
+/** Each listing asked for in this process, by what was asked. @type {Map<string, Promise<Array<Listed>>>} */
+const listings = new Map();
+/** The folder of the specs as Playwright compiled them, which every listing of this process reads. @type {string|null} */
+let compiled = null;
+/** The end of the listing under way. */
+let last = Promise.resolve();
+
 /**
  * Every test Playwright lists under `CELLUCID_BROWSER_SET=set` (unset when
  * empty) and neither `CELLUCID_CONTROL_WALK`, as `{project, file, title,
@@ -22,21 +29,31 @@ const PLAYWRIGHT = createRequire(import.meta.url).resolve('@playwright/test/cli'
  * declare them (with their `@`). `env` adds to the listing's environment
  * (`CELLUCID_LIVE_AGENTS=1` lists the live agent specs as well).
  *
- * Each listing has a folder of its own for the specs Playwright compiles:
- * listings made at once in one folder write the same files, which Windows
- * refuses (`EPERM`).
+ * A listing asked for twice is made once. The first one compiles every spec,
+ * which is most of its work, into a folder the next ones read; so they are
+ * made one after another, and a test that needs a listing belongs in the file
+ * that holds the others (`tests/browser-listings-contract.test.mjs`).
  *
+ * @typedef {{project: string, file: string, title: string, tags: string[]}} Listed
  * @param {string} set
  * @param {Record<string, string>} [env]
- * @returns {Promise<Array<{project: string, file: string, title: string, tags: string[]}>>}
+ * @returns {Promise<Array<Listed>>}
  */
-export async function listedBrowserTests(set, env = {}) {
-  const compiled = await mkdtemp(path.join(os.tmpdir(), 'cellucid-listing-'));
-  try {
-    return await listing(set, { PWTEST_CACHE_DIR: compiled, ...env });
-  } finally {
-    await rm(compiled, { recursive: true, force: true });
+export function listedBrowserTests(set, env = {}) {
+  const asked = JSON.stringify([set, Object.entries(env).sort()]);
+  let listed = listings.get(asked);
+  if (listed === undefined) {
+    if (compiled === null) {
+      const folder = mkdtempSync(path.join(os.tmpdir(), 'cellucid-listing-'));
+      process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
+      compiled = folder;
+    }
+    const from = { PWTEST_CACHE_DIR: compiled, ...env };
+    listed = last.then(() => listing(set, from));
+    last = listed.then(() => {}, () => {});
+    listings.set(asked, listed);
   }
+  return listed;
 }
 
 /** One listing (`listedBrowserTests`). */

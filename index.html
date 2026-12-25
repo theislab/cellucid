@@ -22,7 +22,7 @@
   <meta name="keywords" content="single-cell, scRNA-seq, single-cell analysis, single-cell visualization, cell types, marker genes, differential expression, UMAP, spatial transcriptomics, AnnData, h5ad, Scanpy, Seurat, 10x Genomics, cell atlas, bioinformatics" />
   <meta name="author" content="Kemal Inecik" />
   <meta name="robots" content="index, follow" />
-  <link rel="canonical" href="https://www.cellucid.com/" />
+  <link rel="canonical" href="https://app.cellucid.com/" />
 
   <!-- Open Graph / Social Media -->
   <meta property="og:title" content="Cellucid — Explore and analyze single-cell data in your browser" />
@@ -30,19 +30,19 @@
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Cellucid" />
   <meta property="og:locale" content="en_US" />
-  <meta property="og:url" content="https://www.cellucid.com/" />
-  <meta property="og:image" content="https://www.cellucid.com/assets/img/og-preview.jpg" />
+  <meta property="og:url" content="https://app.cellucid.com/" />
+  <meta property="og:image" content="https://app.cellucid.com/assets/img/og-preview.jpg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:type" content="image/jpeg" />
-  <meta property="og:image:alt" content="A 3D view of a single-cell atlas in Cellucid: thousands of cells drawn as spheres, colored by cell type, receding into depth." />
+  <meta property="og:image:alt" content="The name Cellucid and the words “Explore and analyze single-cell data in your browser” above the edge of one very large cell, with a coral light rising behind it." />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Cellucid — Explore and analyze single-cell data in your browser" />
   <meta name="twitter:description" content="Open a single-cell file in your browser, find its cell types, compare conditions and make figures. Reads AnnData, 10x and Seurat files. Free, open source." />
-  <meta name="twitter:image" content="https://www.cellucid.com/assets/img/og-preview.jpg" />
-  <meta name="twitter:image:alt" content="A 3D view of a single-cell atlas in Cellucid: thousands of cells drawn as spheres, colored by cell type, receding into depth." />
+  <meta name="twitter:image" content="https://app.cellucid.com/assets/img/og-preview.jpg" />
+  <meta name="twitter:image:alt" content="The name Cellucid and the words “Explore and analyze single-cell data in your browser” above the edge of one very large cell, with a coral light rising behind it." />
 
   <!--
     CELLUCID_WEB_BUILD_ID
@@ -53,16 +53,16 @@
     Release validation owns this immutable value and changes it only together
     with the exact web-asset inventory after the complete build is accepted.
   -->
-  <meta name="cellucid-web-build-id" content="2026-12-24.89764dc7" />
+  <meta name="cellucid-web-build-id" content="2026-12-25.e6ec6e4f" />
   <!-- The files the code cache (service-worker.js) keeps with this page, so
        that it opens with no network; written by the generator. -->
-  <meta name="cellucid-offline-files" content="assets/offline-files.json?v=276894f0cae4" />
+  <meta name="cellucid-offline-files" content="assets/offline-files.json?v=50dfe9ed2b9e" />
   <!--
     The release version the web app shares with the Python and R packages. A
     deployment is still identified by the build id above; the version names
     the release line the three ship together, and the footer prints both.
   -->
-  <meta name="cellucid-version" content="0.9.9" /> <!-- CELLUCID_VERSION -->
+  <meta name="cellucid-version" content="0.9.10" /> <!-- CELLUCID_VERSION -->
 
   <!--
     CELLUCID_SAMPLE_CATALOG
@@ -105,7 +105,7 @@
     else: JavaScript evaluation (`'unsafe-eval'`) stays refused. Only this page runs
     the readers, so only this page grants it.
     One third-party script is allowed, by exact path, never by host: Google Analytics'
-    tag (www.googletagmanager.com/gtag/, on www.cellucid.com only; ga-init.js). A whole
+    tag (www.googletagmanager.com/gtag/, on app.cellucid.com only; ga-init.js). A whole
     Google host would also serve scripts anyone can publish there (a Tag Manager
     container, a JSONP endpoint). Google's sign-in and file picker never run in this
     page: they run in a window of their own (assets/auth/google.html), which has its
@@ -124,7 +124,7 @@
     base-uri 'none';
     object-src 'none';
     form-action 'none';
-    script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com/gtag/ 'sha256-6/o27lrDSU58Za3JPayjhrnKc8ujlSUCZg5MWcdxvWc=' 'sha256-Ns4/21lyWrf2xkwO8Vef0gEYgpLMSqV9XN98Fx/GDqI=' 'sha256-Q/TMRMvzrf3inEmx/d6BVjlbpmh/SgvqjhrPfsDpAto=' 'sha256-6ieuResS4lUrqlWty1lh06nCvHY7pJAnCANAnNBvH3M=';
+    script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com/gtag/ 'sha256-v8LcgIDlOd6acTCcRJkVda/OpU2B3PeYSnDYoojrW80=' 'sha256-E32ONlQoZjmlUoNhIL8wL7LyyJ5pffEZhRuYM8cidK0=' 'sha256-W7mzU8zfNmvPLYYtTFVDfmuUfaWLq8DPbCRUIJvO6Uw=' 'sha256-6ieuResS4lUrqlWty1lh06nCvHY7pJAnCANAnNBvH3M=';
     frame-src 'self';
     style-src 'self' 'unsafe-inline';
     img-src 'self' data: https: blob:;
@@ -150,19 +150,19 @@
   "imports": {
     "./assets/external/fflate-0.8.2/browser.js": "./assets/external/fflate-0.8.2/browser.js?v=8cc1f687e015",
     "./assets/external/gl-matrix-min.js": "./assets/external/gl-matrix-min.js?v=dfe167261577",
-    "./assets/external/plotly.min.js": "./assets/external/plotly.min.js?v=f6b1af78c498",
+    "./assets/external/plotly.min.js": "./assets/external/plotly.min.js?v=593a2aaa9567",
     "./assets/js/analytics/controls.js": "./assets/js/analytics/controls.js?v=1b5c2a3f0c33",
     "./assets/js/analytics/performance.js": "./assets/js/analytics/performance.js?v=315c0ec7cd18",
     "./assets/js/analytics/schema.js": "./assets/js/analytics/schema.js?v=abbc04bffa60",
     "./assets/js/analytics/tracker.js": "./assets/js/analytics/tracker.js?v=4a41288e7235",
-    "./assets/js/app/actions/catalog.js": "./assets/js/app/actions/catalog.js?v=b64ddefad818",
+    "./assets/js/app/actions/catalog.js": "./assets/js/app/actions/catalog.js?v=e67641b0fd9d",
     "./assets/js/app/actions/control-dispatch.js": "./assets/js/app/actions/control-dispatch.js?v=caa6df9d2a8b",
     "./assets/js/app/actions/definitions/analysis.js": "./assets/js/app/actions/definitions/analysis.js?v=db4c94e7144c",
     "./assets/js/app/actions/definitions/annotation.js": "./assets/js/app/actions/definitions/annotation.js?v=a92a23d0fb6f",
     "./assets/js/app/actions/definitions/camera.js": "./assets/js/app/actions/definitions/camera.js?v=5e3d3bffd5e0",
     "./assets/js/app/actions/definitions/coloring.js": "./assets/js/app/actions/definitions/coloring.js?v=76378717c74b",
     "./assets/js/app/actions/definitions/compute.js": "./assets/js/app/actions/definitions/compute.js?v=1784b2ccfc52",
-    "./assets/js/app/actions/definitions/datasets.js": "./assets/js/app/actions/definitions/datasets.js?v=0a6fd845ef96",
+    "./assets/js/app/actions/definitions/datasets.js": "./assets/js/app/actions/definitions/datasets.js?v=589aa58473a3",
     "./assets/js/app/actions/definitions/exports.js": "./assets/js/app/actions/definitions/exports.js?v=3066290496e9",
     "./assets/js/app/actions/definitions/fields.js": "./assets/js/app/actions/definitions/fields.js?v=8eebd83b37a4",
     "./assets/js/app/actions/definitions/figure.js": "./assets/js/app/actions/definitions/figure.js?v=ca8ba44de135",
@@ -170,22 +170,22 @@
     "./assets/js/app/actions/definitions/highlights.js": "./assets/js/app/actions/definitions/highlights.js?v=d8bc33d515ee",
     "./assets/js/app/actions/definitions/history.js": "./assets/js/app/actions/definitions/history.js?v=6ab2bd9db0bf",
     "./assets/js/app/actions/definitions/index.js": "./assets/js/app/actions/definitions/index.js?v=58214844c868",
-    "./assets/js/app/actions/definitions/layout.js": "./assets/js/app/actions/definitions/layout.js?v=a9d84a2daf32",
-    "./assets/js/app/actions/definitions/library.js": "./assets/js/app/actions/definitions/library.js?v=263458319df9",
+    "./assets/js/app/actions/definitions/layout.js": "./assets/js/app/actions/definitions/layout.js?v=23113405ebbf",
+    "./assets/js/app/actions/definitions/library.js": "./assets/js/app/actions/definitions/library.js?v=2a50a23097c7",
     "./assets/js/app/actions/definitions/mapping.js": "./assets/js/app/actions/definitions/mapping.js?v=2a34b9fcef65",
     "./assets/js/app/actions/definitions/option-words.js": "./assets/js/app/actions/definitions/option-words.js?v=71b11d04a7a7",
     "./assets/js/app/actions/definitions/params.js": "./assets/js/app/actions/definitions/params.js?v=ac2701c85b80",
-    "./assets/js/app/actions/definitions/reads.js": "./assets/js/app/actions/definitions/reads.js?v=af96e89ea6b2",
+    "./assets/js/app/actions/definitions/reads.js": "./assets/js/app/actions/definitions/reads.js?v=c3528ef3a55f",
     "./assets/js/app/actions/definitions/settings.js": "./assets/js/app/actions/definitions/settings.js?v=c13001f2e4be",
     "./assets/js/app/actions/definitions/stored.js": "./assets/js/app/actions/definitions/stored.js?v=4dc40ca08dc8",
     "./assets/js/app/actions/definitions/views.js": "./assets/js/app/actions/definitions/views.js?v=58475bc50910",
-    "./assets/js/app/actions/dispatcher.js": "./assets/js/app/actions/dispatcher.js?v=5fe6770db04c",
+    "./assets/js/app/actions/dispatcher.js": "./assets/js/app/actions/dispatcher.js?v=ada2e505c011",
     "./assets/js/app/actions/domains.js": "./assets/js/app/actions/domains.js?v=b1b13a70521c",
-    "./assets/js/app/actions/genes-named.js": "./assets/js/app/actions/genes-named.js?v=8dd5b4cadf66",
+    "./assets/js/app/actions/genes-named.js": "./assets/js/app/actions/genes-named.js?v=a55964caa3c6",
     "./assets/js/app/actions/index.js": "./assets/js/app/actions/index.js?v=4b43c47233de",
     "./assets/js/app/actions/outcome.js": "./assets/js/app/actions/outcome.js?v=945cdb30bab5",
     "./assets/js/app/actions/param-names.js": "./assets/js/app/actions/param-names.js?v=0f8e5659ab76",
-    "./assets/js/app/actions/refusal-codes.js": "./assets/js/app/actions/refusal-codes.js?v=e728fa496710",
+    "./assets/js/app/actions/refusal-codes.js": "./assets/js/app/actions/refusal-codes.js?v=29e6fb83dff7",
     "./assets/js/app/actions/schema.js": "./assets/js/app/actions/schema.js?v=fc0719bb6f89",
     "./assets/js/app/actions/targets/cells-to-open.js": "./assets/js/app/actions/targets/cells-to-open.js?v=c00b660350ab",
     "./assets/js/app/actions/targets/datasets.js": "./assets/js/app/actions/targets/datasets.js?v=93f941f7409b",
@@ -196,9 +196,9 @@
     "./assets/js/app/actions/wait-cards.js": "./assets/js/app/actions/wait-cards.js?v=4132cba7341e",
     "./assets/js/app/agent/bridge/agent-calls.js": "./assets/js/app/agent/bridge/agent-calls.js?v=87e1d903ba54",
     "./assets/js/app/agent/bridge/call-progress.js": "./assets/js/app/agent/bridge/call-progress.js?v=282b5a768716",
-    "./assets/js/app/agent/bridge/connect-code.js": "./assets/js/app/agent/bridge/connect-code.js?v=4c3a1095b8db",
+    "./assets/js/app/agent/bridge/connect-code.js": "./assets/js/app/agent/bridge/connect-code.js?v=1d070a1ac80e",
     "./assets/js/app/agent/bridge/connect-fragment.js": "./assets/js/app/agent/bridge/connect-fragment.js?v=b908c6d97fdd",
-    "./assets/js/app/agent/bridge/data-guard.js": "./assets/js/app/agent/bridge/data-guard.js?v=cd4f5b15b0a4",
+    "./assets/js/app/agent/bridge/data-guard.js": "./assets/js/app/agent/bridge/data-guard.js?v=57e4132c5d62",
     "./assets/js/app/agent/bridge/find-tools.js": "./assets/js/app/agent/bridge/find-tools.js?v=e18da052d834",
     "./assets/js/app/agent/bridge/last-answers.js": "./assets/js/app/agent/bridge/last-answers.js?v=9ff8d9fab263",
     "./assets/js/app/agent/bridge/local-agents.js": "./assets/js/app/agent/bridge/local-agents.js?v=dd28ab60115d",
@@ -216,44 +216,44 @@
     "./assets/js/app/agent/chat/context.js": "./assets/js/app/agent/chat/context.js?v=e2ab989a143e",
     "./assets/js/app/agent/chat/conversation.js": "./assets/js/app/agent/chat/conversation.js?v=e602e6e1adb5",
     "./assets/js/app/agent/chat/export.js": "./assets/js/app/agent/chat/export.js?v=75e16e24c443",
-    "./assets/js/app/agent/chat/figure-card.js": "./assets/js/app/agent/chat/figure-card.js?v=221d7be690ed",
+    "./assets/js/app/agent/chat/figure-card.js": "./assets/js/app/agent/chat/figure-card.js?v=8d3055e224d3",
     "./assets/js/app/agent/chat/figure-image.js": "./assets/js/app/agent/chat/figure-image.js?v=c56fd10e7ad6",
     "./assets/js/app/agent/chat/figure-modal.js": "./assets/js/app/agent/chat/figure-modal.js?v=eec5bff4ab12",
     "./assets/js/app/agent/chat/figures.js": "./assets/js/app/agent/chat/figures.js?v=c2eaffbbacab",
-    "./assets/js/app/agent/chat/index.js": "./assets/js/app/agent/chat/index.js?v=5335059d2a30",
+    "./assets/js/app/agent/chat/index.js": "./assets/js/app/agent/chat/index.js?v=12d2c280e377",
     "./assets/js/app/agent/chat/keys.js": "./assets/js/app/agent/chat/keys.js?v=60acb49a3bce",
     "./assets/js/app/agent/chat/markdown.js": "./assets/js/app/agent/chat/markdown.js?v=9bab1b3bcede",
     "./assets/js/app/agent/chat/preferences.js": "./assets/js/app/agent/chat/preferences.js?v=9edb5ddff13c",
     "./assets/js/app/agent/chat/selection.js": "./assets/js/app/agent/chat/selection.js?v=91f9b2c5b04a",
     "./assets/js/app/agent/chat/suggestions.js": "./assets/js/app/agent/chat/suggestions.js?v=a47216750d53",
     "./assets/js/app/agent/chat/tools.js": "./assets/js/app/agent/chat/tools.js?v=52eb120d7ca1",
-    "./assets/js/app/agent/chat/transcript-view.js": "./assets/js/app/agent/chat/transcript-view.js?v=9f7b4ce8c21f",
+    "./assets/js/app/agent/chat/transcript-view.js": "./assets/js/app/agent/chat/transcript-view.js?v=4567afb6d38f",
     "./assets/js/app/agent/chat/work.js": "./assets/js/app/agent/chat/work.js?v=ecb10f6c57f6",
-    "./assets/js/app/agent/connect/ai-apps.js": "./assets/js/app/agent/connect/ai-apps.js?v=b15eb912b6e6",
-    "./assets/js/app/agent/connect/app-choice.js": "./assets/js/app/agent/connect/app-choice.js?v=365c9393bc11",
-    "./assets/js/app/agent/connect/approval-dialog.js": "./assets/js/app/agent/connect/approval-dialog.js?v=f405208d75fb",
-    "./assets/js/app/agent/connect/connections-dialog.js": "./assets/js/app/agent/connect/connections-dialog.js?v=114caf1ba9e8",
+    "./assets/js/app/agent/connect/ai-apps.js": "./assets/js/app/agent/connect/ai-apps.js?v=891dd7b2ae19",
+    "./assets/js/app/agent/connect/app-choice.js": "./assets/js/app/agent/connect/app-choice.js?v=b58b4858af03",
+    "./assets/js/app/agent/connect/approval-dialog.js": "./assets/js/app/agent/connect/approval-dialog.js?v=a4adc073638e",
+    "./assets/js/app/agent/connect/connections-dialog.js": "./assets/js/app/agent/connect/connections-dialog.js?v=875a8c923b28",
     "./assets/js/app/agent/connect/index.js": "./assets/js/app/agent/connect/index.js?v=f68a9b488063",
     "./assets/js/app/agent/connect/model.js": "./assets/js/app/agent/connect/model.js?v=5ef5e4f31d2d",
     "./assets/js/app/agent/data-scope.js": "./assets/js/app/agent/data-scope.js?v=d9e43710c904",
-    "./assets/js/app/agent/dock.js": "./assets/js/app/agent/dock.js?v=56500b7bf043",
+    "./assets/js/app/agent/dock.js": "./assets/js/app/agent/dock.js?v=0362bc573ca9",
     "./assets/js/app/agent/history-link.js": "./assets/js/app/agent/history-link.js?v=1749868cb0c4",
-    "./assets/js/app/agent/index.js": "./assets/js/app/agent/index.js?v=94e0d2df7cd2",
-    "./assets/js/app/agent/instructions.js": "./assets/js/app/agent/instructions.js?v=9d9f7eb149a5",
+    "./assets/js/app/agent/index.js": "./assets/js/app/agent/index.js?v=3fdaf3c0a799",
+    "./assets/js/app/agent/instructions.js": "./assets/js/app/agent/instructions.js?v=b99c31bd81f8",
     "./assets/js/app/agent/presence/activity.js": "./assets/js/app/agent/presence/activity.js?v=8db55a72447a",
-    "./assets/js/app/agent/presence/index.js": "./assets/js/app/agent/presence/index.js?v=fd957a5f9f61",
+    "./assets/js/app/agent/presence/index.js": "./assets/js/app/agent/presence/index.js?v=5cce8eb59317",
     "./assets/js/app/agent/presence/permissions.js": "./assets/js/app/agent/presence/permissions.js?v=4ce204606b5a",
     "./assets/js/app/agent/providers/anthropic.js": "./assets/js/app/agent/providers/anthropic.js?v=212035bb2dfa",
     "./assets/js/app/agent/providers/contract.js": "./assets/js/app/agent/providers/contract.js?v=c69410ac61a7",
     "./assets/js/app/agent/providers/index.js": "./assets/js/app/agent/providers/index.js?v=6e41b895ce23",
-    "./assets/js/app/agent/providers/openai.js": "./assets/js/app/agent/providers/openai.js?v=e485c23609a7",
-    "./assets/js/app/agent/providers/prices.js": "./assets/js/app/agent/providers/prices.js?v=00567df79b8f",
+    "./assets/js/app/agent/providers/openai.js": "./assets/js/app/agent/providers/openai.js?v=62f5d14ebc21",
+    "./assets/js/app/agent/providers/prices.js": "./assets/js/app/agent/providers/prices.js?v=c68f56893905",
     "./assets/js/app/agent/providers/scripted.js": "./assets/js/app/agent/providers/scripted.js?v=af172455515a",
     "./assets/js/app/agent/settings-told.js": "./assets/js/app/agent/settings-told.js?v=3da617ed2357",
     "./assets/js/app/agent/undo-turn-question.js": "./assets/js/app/agent/undo-turn-question.js?v=62a7272b810a",
     "./assets/js/app/agent/unseen-steps.js": "./assets/js/app/agent/unseen-steps.js?v=f33d2b0eb9fa",
     "./assets/js/app/agent/while-opening.js": "./assets/js/app/agent/while-opening.js?v=b2f32ffa2957",
-    "./assets/js/app/analysis/actions.js": "./assets/js/app/analysis/actions.js?v=0ef1ec4a0b3a",
+    "./assets/js/app/analysis/actions.js": "./assets/js/app/analysis/actions.js?v=4de19d644675",
     "./assets/js/app/analysis/communication/communication-picture.js": "./assets/js/app/analysis/communication/communication-picture.js?v=73c586ead43a",
     "./assets/js/app/analysis/communication/communication-table.js": "./assets/js/app/analysis/communication/communication-table.js?v=e573a4587797",
     "./assets/js/app/analysis/communication/communication-words.js": "./assets/js/app/analysis/communication/communication-words.js?v=5549760df4fb",
@@ -267,13 +267,13 @@
     "./assets/js/app/analysis/compare/comparison.js": "./assets/js/app/analysis/compare/comparison.js?v=03eb07511998",
     "./assets/js/app/analysis/compare/heatmap-words.js": "./assets/js/app/analysis/compare/heatmap-words.js?v=60ef539a1464",
     "./assets/js/app/analysis/compare/held-comparisons.js": "./assets/js/app/analysis/compare/held-comparisons.js?v=4d52eb1c2078",
-    "./assets/js/app/analysis/comparison-module.js": "./assets/js/app/analysis/comparison-module.js?v=5d6b23ff782a",
+    "./assets/js/app/analysis/comparison-module.js": "./assets/js/app/analysis/comparison-module.js?v=b565a486820a",
     "./assets/js/app/analysis/copy-number/arms-by-field.js": "./assets/js/app/analysis/copy-number/arms-by-field.js?v=a4a0cf0270c5",
     "./assets/js/app/analysis/copy-number/genome-arms.js": "./assets/js/app/analysis/copy-number/genome-arms.js?v=8b90e1fbf381",
     "./assets/js/app/analysis/copy-number/genome-picture.js": "./assets/js/app/analysis/copy-number/genome-picture.js?v=5db3cb0a7c65",
     "./assets/js/app/analysis/copy-number/genome-words.js": "./assets/js/app/analysis/copy-number/genome-words.js?v=e6913d2972db",
     "./assets/js/app/analysis/core/analysis-types.js": "./assets/js/app/analysis/core/analysis-types.js?v=422c6fe1c33c",
-    "./assets/js/app/analysis/core/plugin-contract.js": "./assets/js/app/analysis/core/plugin-contract.js?v=de17af24e6aa",
+    "./assets/js/app/analysis/core/plugin-contract.js": "./assets/js/app/analysis/core/plugin-contract.js?v=42144b363a94",
     "./assets/js/app/analysis/data/cell-groups.js": "./assets/js/app/analysis/data/cell-groups.js?v=8be1b951ee4a",
     "./assets/js/app/analysis/data/data-layer.js": "./assets/js/app/analysis/data/data-layer.js?v=6a7395942545",
     "./assets/js/app/analysis/data/gene-route.js": "./assets/js/app/analysis/data/gene-route.js?v=65a287b3beb2",
@@ -325,7 +325,7 @@
     "./assets/js/app/analysis/options/communication-options.js": "./assets/js/app/analysis/options/communication-options.js?v=67dbfca35ff0",
     "./assets/js/app/analysis/options/compare-options.js": "./assets/js/app/analysis/options/compare-options.js?v=a4b465295242",
     "./assets/js/app/analysis/options/composition-options.js": "./assets/js/app/analysis/options/composition-options.js?v=198b0863b6c9",
-    "./assets/js/app/analysis/options/correlation-options.js": "./assets/js/app/analysis/options/correlation-options.js?v=ec1669bc4379",
+    "./assets/js/app/analysis/options/correlation-options.js": "./assets/js/app/analysis/options/correlation-options.js?v=33fe514c149f",
     "./assets/js/app/analysis/options/de-options.js": "./assets/js/app/analysis/options/de-options.js?v=7497c69791c2",
     "./assets/js/app/analysis/options/detailed-options.js": "./assets/js/app/analysis/options/detailed-options.js?v=fd099585b78e",
     "./assets/js/app/analysis/options/dotplot-options.js": "./assets/js/app/analysis/options/dotplot-options.js?v=3f367c59e919",
@@ -333,7 +333,7 @@
     "./assets/js/app/analysis/options/followed-names.js": "./assets/js/app/analysis/options/followed-names.js?v=9f040890e44e",
     "./assets/js/app/analysis/options/form-folds.js": "./assets/js/app/analysis/options/form-folds.js?v=acdba8c9eedf",
     "./assets/js/app/analysis/options/genome-heatmap-options.js": "./assets/js/app/analysis/options/genome-heatmap-options.js?v=6d4e0b751808",
-    "./assets/js/app/analysis/options/marker-options.js": "./assets/js/app/analysis/options/marker-options.js?v=10f1321387d2",
+    "./assets/js/app/analysis/options/marker-options.js": "./assets/js/app/analysis/options/marker-options.js?v=59a4199906af",
     "./assets/js/app/analysis/options/named-groups.js": "./assets/js/app/analysis/options/named-groups.js?v=984ab30f088c",
     "./assets/js/app/analysis/options/opened-settings.js": "./assets/js/app/analysis/options/opened-settings.js?v=845473000163",
     "./assets/js/app/analysis/options/option-schema.js": "./assets/js/app/analysis/options/option-schema.js?v=8fbbd6edc4a2",
@@ -341,7 +341,7 @@
     "./assets/js/app/analysis/options/samples-option.js": "./assets/js/app/analysis/options/samples-option.js?v=8d6e501583aa",
     "./assets/js/app/analysis/options/samples-options.js": "./assets/js/app/analysis/options/samples-options.js?v=c7f48dbdbc99",
     "./assets/js/app/analysis/options/signature-options.js": "./assets/js/app/analysis/options/signature-options.js?v=6e31df1ef113",
-    "./assets/js/app/analysis/plots/axis-titles.js": "./assets/js/app/analysis/plots/axis-titles.js?v=bad8a66d9a5a",
+    "./assets/js/app/analysis/plots/axis-titles.js": "./assets/js/app/analysis/plots/axis-titles.js?v=ba6da9302069",
     "./assets/js/app/analysis/plots/category-key.js": "./assets/js/app/analysis/plots/category-key.js?v=2be56ff965b9",
     "./assets/js/app/analysis/plots/color-bar.js": "./assets/js/app/analysis/plots/color-bar.js?v=e9e161f45972",
     "./assets/js/app/analysis/plots/density-curve.js": "./assets/js/app/analysis/plots/density-curve.js?v=8c6b7d3294e8",
@@ -383,11 +383,11 @@
     "./assets/js/app/analysis/plots/types/composition-bars.js": "./assets/js/app/analysis/plots/types/composition-bars.js?v=2a702c664861",
     "./assets/js/app/analysis/plots/types/composition-strips.js": "./assets/js/app/analysis/plots/types/composition-strips.js?v=747db638b293",
     "./assets/js/app/analysis/plots/types/densityplot.js": "./assets/js/app/analysis/plots/types/densityplot.js?v=3e41f0e57f84",
-    "./assets/js/app/analysis/plots/types/differential-counts.js": "./assets/js/app/analysis/plots/types/differential-counts.js?v=577efc3d8308",
+    "./assets/js/app/analysis/plots/types/differential-counts.js": "./assets/js/app/analysis/plots/types/differential-counts.js?v=1d14250609a1",
     "./assets/js/app/analysis/plots/types/donor-forecast.js": "./assets/js/app/analysis/plots/types/donor-forecast.js?v=b74812da99d3",
     "./assets/js/app/analysis/plots/types/dotplot.js": "./assets/js/app/analysis/plots/types/dotplot.js?v=c46d65ea56bd",
     "./assets/js/app/analysis/plots/types/enrichment-plot.js": "./assets/js/app/analysis/plots/types/enrichment-plot.js?v=62f96591c8a5",
-    "./assets/js/app/analysis/plots/types/gene-heatmap.js": "./assets/js/app/analysis/plots/types/gene-heatmap.js?v=e725a5a85371",
+    "./assets/js/app/analysis/plots/types/gene-heatmap.js": "./assets/js/app/analysis/plots/types/gene-heatmap.js?v=65ceb5603b9e",
     "./assets/js/app/analysis/plots/types/genome-heatmap.js": "./assets/js/app/analysis/plots/types/genome-heatmap.js?v=9a9845d12e9c",
     "./assets/js/app/analysis/plots/types/heatmap.js": "./assets/js/app/analysis/plots/types/heatmap.js?v=c368200d977c",
     "./assets/js/app/analysis/plots/types/histogram.js": "./assets/js/app/analysis/plots/types/histogram.js?v=07afa3184442",
@@ -405,7 +405,7 @@
     "./assets/js/app/analysis/shared/analysis-result-session.js": "./assets/js/app/analysis/shared/analysis-result-session.js?v=c4b8e15903ab",
     "./assets/js/app/analysis/shared/analysis-utils.js": "./assets/js/app/analysis/shared/analysis-utils.js?v=8a532e4b0d65",
     "./assets/js/app/analysis/shared/analysis-view-sizes.js": "./assets/js/app/analysis/shared/analysis-view-sizes.js?v=8d516b8e1715",
-    "./assets/js/app/analysis/shared/beside-file.js": "./assets/js/app/analysis/shared/beside-file.js?v=7273ccc62f2b",
+    "./assets/js/app/analysis/shared/beside-file.js": "./assets/js/app/analysis/shared/beside-file.js?v=1c98b7a0c8a3",
     "./assets/js/app/analysis/shared/category-counts.js": "./assets/js/app/analysis/shared/category-counts.js?v=035096ceab82",
     "./assets/js/app/analysis/shared/cell-scope.js": "./assets/js/app/analysis/shared/cell-scope.js?v=1423aa2a5e76",
     "./assets/js/app/analysis/shared/cells-taken.js": "./assets/js/app/analysis/shared/cells-taken.js?v=e57124a27e60",
@@ -421,7 +421,7 @@
     "./assets/js/app/analysis/shared/groups-held.js": "./assets/js/app/analysis/shared/groups-held.js?v=3b7f174fa82b",
     "./assets/js/app/analysis/shared/held-cells.js": "./assets/js/app/analysis/shared/held-cells.js?v=0a490555f7ca",
     "./assets/js/app/analysis/shared/legend-utils.js": "./assets/js/app/analysis/shared/legend-utils.js?v=412370e33462",
-    "./assets/js/app/analysis/shared/library-options.js": "./assets/js/app/analysis/shared/library-options.js?v=56f19a670e10",
+    "./assets/js/app/analysis/shared/library-options.js": "./assets/js/app/analysis/shared/library-options.js?v=8f6007d01929",
     "./assets/js/app/analysis/shared/lru-cache.js": "./assets/js/app/analysis/shared/lru-cache.js?v=8906d01d2758",
     "./assets/js/app/analysis/shared/many-comparisons.js": "./assets/js/app/analysis/shared/many-comparisons.js?v=bc73b1373d28",
     "./assets/js/app/analysis/shared/matrix-utils.js": "./assets/js/app/analysis/shared/matrix-utils.js?v=7e1cd34e8001",
@@ -491,57 +491,57 @@
     "./assets/js/app/analysis/stats/unit-sums.js": "./assets/js/app/analysis/stats/unit-sums.js?v=9491da382443",
     "./assets/js/app/analysis/ui/analysis-types/base/computed-result-analysis.js": "./assets/js/app/analysis/ui/analysis-types/base/computed-result-analysis.js?v=3e21d159e762",
     "./assets/js/app/analysis/ui/analysis-types/base/following-analysis.js": "./assets/js/app/analysis/ui/analysis-types/base/following-analysis.js?v=5ddf5f54051c",
-    "./assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js": "./assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js?v=1afeebce9d77",
+    "./assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js": "./assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js?v=3135e7d601a7",
     "./assets/js/app/analysis/ui/analysis-types/clones-ui.js": "./assets/js/app/analysis/ui/analysis-types/clones-ui.js?v=4ad1a075110f",
     "./assets/js/app/analysis/ui/analysis-types/communication-ui.js": "./assets/js/app/analysis/ui/analysis-types/communication-ui.js?v=ac942f7c4309",
     "./assets/js/app/analysis/ui/analysis-types/compare-results-ui.js": "./assets/js/app/analysis/ui/analysis-types/compare-results-ui.js?v=ba4d493e43c7",
     "./assets/js/app/analysis/ui/analysis-types/composition-ui.js": "./assets/js/app/analysis/ui/analysis-types/composition-ui.js?v=9883a59ec09c",
-    "./assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js": "./assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js?v=1faa71d07622",
+    "./assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js": "./assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js?v=fd831e49e2f8",
     "./assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js": "./assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js?v=ef3373bfcbbd",
-    "./assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js": "./assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js?v=92214f416b5e",
+    "./assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js": "./assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js?v=66686924ab5a",
     "./assets/js/app/analysis/ui/analysis-types/dotplot-blocks.js": "./assets/js/app/analysis/ui/analysis-types/dotplot-blocks.js?v=5907dc92a0ca",
     "./assets/js/app/analysis/ui/analysis-types/dotplot-ui.js": "./assets/js/app/analysis/ui/analysis-types/dotplot-ui.js?v=27bc75c030bc",
-    "./assets/js/app/analysis/ui/analysis-types/enrichment-ui.js": "./assets/js/app/analysis/ui/analysis-types/enrichment-ui.js?v=aed15a00d4d5",
+    "./assets/js/app/analysis/ui/analysis-types/enrichment-ui.js": "./assets/js/app/analysis/ui/analysis-types/enrichment-ui.js?v=9b5bb66b35fd",
     "./assets/js/app/analysis/ui/analysis-types/factories.js": "./assets/js/app/analysis/ui/analysis-types/factories.js?v=4680b0a3e9ae",
     "./assets/js/app/analysis/ui/analysis-types/field-groups.js": "./assets/js/app/analysis/ui/analysis-types/field-groups.js?v=27b8e1c15037",
     "./assets/js/app/analysis/ui/analysis-types/fields-offered.js": "./assets/js/app/analysis/ui/analysis-types/fields-offered.js?v=b62886ca4eaa",
-    "./assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js": "./assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js?v=1e018dd30677",
+    "./assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js": "./assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js?v=434d33792c41",
     "./assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js": "./assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js?v=00b80792babf",
     "./assets/js/app/analysis/ui/analysis-types/genome-heatmap-ui.js": "./assets/js/app/analysis/ui/analysis-types/genome-heatmap-ui.js?v=44c8361d6fae",
-    "./assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js": "./assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js?v=478c4bed9570",
+    "./assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js": "./assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js?v=b70f2edbf4dc",
     "./assets/js/app/analysis/ui/analysis-types/sample-values.js": "./assets/js/app/analysis/ui/analysis-types/sample-values.js?v=8870bd96a7c1",
     "./assets/js/app/analysis/ui/analysis-types/samples-ui.js": "./assets/js/app/analysis/ui/analysis-types/samples-ui.js?v=32ef2e0fe857",
     "./assets/js/app/analysis/ui/analysis-ui-manager.js": "./assets/js/app/analysis/ui/analysis-ui-manager.js?v=ccae49690680",
     "./assets/js/app/analysis/ui/analysis-window-manager.js": "./assets/js/app/analysis/ui/analysis-window-manager.js?v=ac7065f50bdd",
-    "./assets/js/app/analysis/ui/base-analysis-ui.js": "./assets/js/app/analysis/ui/base-analysis-ui.js?v=054946b25fb7",
-    "./assets/js/app/analysis/ui/components/categories-picker.js": "./assets/js/app/analysis/ui/components/categories-picker.js?v=34d92f97aa7c",
-    "./assets/js/app/analysis/ui/components/cell-control.js": "./assets/js/app/analysis/ui/components/cell-control.js?v=65f15db0118e",
-    "./assets/js/app/analysis/ui/components/cells-line.js": "./assets/js/app/analysis/ui/components/cells-line.js?v=47c771c096cc",
+    "./assets/js/app/analysis/ui/base-analysis-ui.js": "./assets/js/app/analysis/ui/base-analysis-ui.js?v=7e8dfbfb7ea8",
+    "./assets/js/app/analysis/ui/components/categories-picker.js": "./assets/js/app/analysis/ui/components/categories-picker.js?v=d8bd7ab6674e",
+    "./assets/js/app/analysis/ui/components/cell-control.js": "./assets/js/app/analysis/ui/components/cell-control.js?v=959b31d090d1",
+    "./assets/js/app/analysis/ui/components/cells-line.js": "./assets/js/app/analysis/ui/components/cells-line.js?v=cd58759a5020",
     "./assets/js/app/analysis/ui/components/comparison-control.js": "./assets/js/app/analysis/ui/components/comparison-control.js?v=21fa2b79a13e",
     "./assets/js/app/analysis/ui/components/control-accessibility.js": "./assets/js/app/analysis/ui/components/control-accessibility.js?v=d95c720ce8b7",
     "./assets/js/app/analysis/ui/components/enrichment-sets.js": "./assets/js/app/analysis/ui/components/enrichment-sets.js?v=22caac08ea64",
     "./assets/js/app/analysis/ui/components/export.js": "./assets/js/app/analysis/ui/components/export.js?v=afda62beed7e",
-    "./assets/js/app/analysis/ui/components/gene-set-editor.js": "./assets/js/app/analysis/ui/components/gene-set-editor.js?v=bbfd74865973",
-    "./assets/js/app/analysis/ui/components/group-picker.js": "./assets/js/app/analysis/ui/components/group-picker.js?v=be5a38df36ac",
+    "./assets/js/app/analysis/ui/components/gene-set-editor.js": "./assets/js/app/analysis/ui/components/gene-set-editor.js?v=29990c5929eb",
+    "./assets/js/app/analysis/ui/components/group-picker.js": "./assets/js/app/analysis/ui/components/group-picker.js?v=325933e30c7c",
     "./assets/js/app/analysis/ui/components/index.js": "./assets/js/app/analysis/ui/components/index.js?v=18db4696d105",
-    "./assets/js/app/analysis/ui/components/library-control.js": "./assets/js/app/analysis/ui/components/library-control.js?v=8d7393b38c6f",
-    "./assets/js/app/analysis/ui/components/library-list.js": "./assets/js/app/analysis/ui/components/library-list.js?v=2029d633471a",
-    "./assets/js/app/analysis/ui/components/library-set-picker.js": "./assets/js/app/analysis/ui/components/library-set-picker.js?v=1a5a4845f4ed",
+    "./assets/js/app/analysis/ui/components/library-control.js": "./assets/js/app/analysis/ui/components/library-control.js?v=c82b965cc54f",
+    "./assets/js/app/analysis/ui/components/library-list.js": "./assets/js/app/analysis/ui/components/library-list.js?v=e3774162179c",
+    "./assets/js/app/analysis/ui/components/library-set-picker.js": "./assets/js/app/analysis/ui/components/library-set-picker.js?v=8cd2d05dacd3",
     "./assets/js/app/analysis/ui/components/modal.js": "./assets/js/app/analysis/ui/components/modal.js?v=6c6b7fe5054e",
-    "./assets/js/app/analysis/ui/components/options.js": "./assets/js/app/analysis/ui/components/options.js?v=49c42c3f4be0",
-    "./assets/js/app/analysis/ui/components/plot-panel.js": "./assets/js/app/analysis/ui/components/plot-panel.js?v=411851256f57",
+    "./assets/js/app/analysis/ui/components/options.js": "./assets/js/app/analysis/ui/components/options.js?v=88d84986cee5",
+    "./assets/js/app/analysis/ui/components/plot-panel.js": "./assets/js/app/analysis/ui/components/plot-panel.js?v=9f2dfcf6f7d1",
     "./assets/js/app/analysis/ui/components/plot-room.js": "./assets/js/app/analysis/ui/components/plot-room.js?v=a345256b995b",
     "./assets/js/app/analysis/ui/components/press-answer.js": "./assets/js/app/analysis/ui/components/press-answer.js?v=4e38c915045b",
-    "./assets/js/app/analysis/ui/components/render-options-form.js": "./assets/js/app/analysis/ui/components/render-options-form.js?v=256002baf8b6",
-    "./assets/js/app/analysis/ui/components/result-line.js": "./assets/js/app/analysis/ui/components/result-line.js?v=cf3f9cca9726",
+    "./assets/js/app/analysis/ui/components/render-options-form.js": "./assets/js/app/analysis/ui/components/render-options-form.js?v=bb43c2f0417c",
+    "./assets/js/app/analysis/ui/components/result-line.js": "./assets/js/app/analysis/ui/components/result-line.js?v=6369dc2770ff",
     "./assets/js/app/analysis/ui/components/select-options.js": "./assets/js/app/analysis/ui/components/select-options.js?v=856db79b3eeb",
-    "./assets/js/app/analysis/ui/components/selectors.js": "./assets/js/app/analysis/ui/components/selectors.js?v=20b056775855",
+    "./assets/js/app/analysis/ui/components/selectors.js": "./assets/js/app/analysis/ui/components/selectors.js?v=c5ca531fcb14",
     "./assets/js/app/analysis/ui/components/stats-display.js": "./assets/js/app/analysis/ui/components/stats-display.js?v=55d28096dc6d",
-    "./assets/js/app/analysis/ui/components/typed-genes.js": "./assets/js/app/analysis/ui/components/typed-genes.js?v=7ecc3ba3e6af",
+    "./assets/js/app/analysis/ui/components/typed-genes.js": "./assets/js/app/analysis/ui/components/typed-genes.js?v=fdf131cf27da",
     "./assets/js/app/analysis/ui/lifecycle-operations.js": "./assets/js/app/analysis/ui/lifecycle-operations.js?v=8f5b2c6a8bb8",
-    "./assets/js/app/analysis/ui/shared/page-selector.js": "./assets/js/app/analysis/ui/shared/page-selector.js?v=e7cd45e61dba",
-    "./assets/js/app/analysis/ui/shared/variable-selector.js": "./assets/js/app/analysis/ui/shared/variable-selector.js?v=91a29ea56b3d",
-    "./assets/js/app/app-code.js": "./assets/js/app/app-code.js?v=ff8a5a206a8d",
+    "./assets/js/app/analysis/ui/shared/page-selector.js": "./assets/js/app/analysis/ui/shared/page-selector.js?v=d1d112ebdb0a",
+    "./assets/js/app/analysis/ui/shared/variable-selector.js": "./assets/js/app/analysis/ui/shared/variable-selector.js?v=1d400c76b1df",
+    "./assets/js/app/app-code.js": "./assets/js/app/app-code.js?v=f2d786576460",
     "./assets/js/app/asset-url.js": "./assets/js/app/asset-url.js?v=2249ac65ea7c",
     "./assets/js/app/cell-subset-carry.js": "./assets/js/app/cell-subset-carry.js?v=ed7348ba3247",
     "./assets/js/app/citation.js": "./assets/js/app/citation.js?v=661d33dc2cac",
@@ -554,7 +554,7 @@
     "./assets/js/app/community-annotations/consensus-codes.js": "./assets/js/app/community-annotations/consensus-codes.js?v=ef9812c3f4fb",
     "./assets/js/app/community-annotations/field-names.js": "./assets/js/app/community-annotations/field-names.js?v=f864f3cb71f5",
     "./assets/js/app/community-annotations/file-cache.js": "./assets/js/app/community-annotations/file-cache.js?v=ab6285ce76fe",
-    "./assets/js/app/community-annotations/github-auth.js": "./assets/js/app/community-annotations/github-auth.js?v=49b7c3aecf6f",
+    "./assets/js/app/community-annotations/github-auth.js": "./assets/js/app/community-annotations/github-auth.js?v=ef6e5e9f7ba5",
     "./assets/js/app/community-annotations/github-reference.js": "./assets/js/app/community-annotations/github-reference.js?v=e84bbe9b7024",
     "./assets/js/app/community-annotations/github-sync.js": "./assets/js/app/community-annotations/github-sync.js?v=2292af9a89db",
     "./assets/js/app/community-annotations/orcid-client.js": "./assets/js/app/community-annotations/orcid-client.js?v=663683bc3226",
@@ -566,19 +566,20 @@
     "./assets/js/app/community-annotations/wire-contract.js": "./assets/js/app/community-annotations/wire-contract.js?v=6bdf53595bb2",
     "./assets/js/app/community-annotations/worker-contract.js": "./assets/js/app/community-annotations/worker-contract.js?v=308bd2ad6d8f",
     "./assets/js/app/community-annotations/worker-request.js": "./assets/js/app/community-annotations/worker-request.js?v=7f3f725fd110",
-    "./assets/js/app/compute/actions.js": "./assets/js/app/compute/actions.js?v=b87a1ed8f278",
+    "./assets/js/app/compute/actions.js": "./assets/js/app/compute/actions.js?v=07bacc15f0a8",
     "./assets/js/app/compute/batches-alike.js": "./assets/js/app/compute/batches-alike.js?v=c9f35be92ff4",
     "./assets/js/app/compute/candidates.js": "./assets/js/app/compute/candidates.js?v=df7349dfa68a",
     "./assets/js/app/compute/carried-colors.js": "./assets/js/app/compute/carried-colors.js?v=184e8f3cec42",
     "./assets/js/app/compute/carry-over.js": "./assets/js/app/compute/carry-over.js?v=c85e86f6630b",
     "./assets/js/app/compute/chain.js": "./assets/js/app/compute/chain.js?v=3fd712c4d19d",
     "./assets/js/app/compute/clusters-read.js": "./assets/js/app/compute/clusters-read.js?v=671774eb8845",
-    "./assets/js/app/compute/computed-data.js": "./assets/js/app/compute/computed-data.js?v=5687bf3fca95",
+    "./assets/js/app/compute/computed-data.js": "./assets/js/app/compute/computed-data.js?v=a48f68e718e6",
     "./assets/js/app/compute/computed-value.js": "./assets/js/app/compute/computed-value.js?v=5970215be4b0",
     "./assets/js/app/compute/copy-number-reads.js": "./assets/js/app/compute/copy-number-reads.js?v=12272f03015f",
-    "./assets/js/app/compute/describe.js": "./assets/js/app/compute/describe.js?v=070ac74099f4",
+    "./assets/js/app/compute/describe.js": "./assets/js/app/compute/describe.js?v=b58da0aea524",
+    "./assets/js/app/compute/diagnostic-marks.js": "./assets/js/app/compute/diagnostic-marks.js?v=4434d3087f95",
     "./assets/js/app/compute/diagnostic-reads.js": "./assets/js/app/compute/diagnostic-reads.js?v=afad503b86fa",
-    "./assets/js/app/compute/diagnostics.js": "./assets/js/app/compute/diagnostics.js?v=ee92dc3bd0f6",
+    "./assets/js/app/compute/diagnostics.js": "./assets/js/app/compute/diagnostics.js?v=df3902cab3d7",
     "./assets/js/app/compute/engine.js": "./assets/js/app/compute/engine.js?v=8f5ac76fe6bd",
     "./assets/js/app/compute/follow-ups.js": "./assets/js/app/compute/follow-ups.js?v=104ca04da1f7",
     "./assets/js/app/compute/genome-table.js": "./assets/js/app/compute/genome-table.js?v=bb1d7a55b955",
@@ -687,7 +688,7 @@
     "./assets/js/app/compute/methods/condition-enrichment.js": "./assets/js/app/compute/methods/condition-enrichment.js?v=8c9064b9f249",
     "./assets/js/app/compute/methods/copy-number.js": "./assets/js/app/compute/methods/copy-number.js?v=c7f059e44ac3",
     "./assets/js/app/compute/methods/decontx.js": "./assets/js/app/compute/methods/decontx.js?v=c24f555493f0",
-    "./assets/js/app/compute/methods/define-method.js": "./assets/js/app/compute/methods/define-method.js?v=57a01b594d36",
+    "./assets/js/app/compute/methods/define-method.js": "./assets/js/app/compute/methods/define-method.js?v=b68a6ff9d067",
     "./assets/js/app/compute/methods/dendrogram.js": "./assets/js/app/compute/methods/dendrogram.js?v=efb167182936",
     "./assets/js/app/compute/methods/diffmap.js": "./assets/js/app/compute/methods/diffmap.js?v=a1ee30cba2f9",
     "./assets/js/app/compute/methods/dpt.js": "./assets/js/app/compute/methods/dpt.js?v=32a51f2e6694",
@@ -751,21 +752,21 @@
     "./assets/js/app/compute/queue.js": "./assets/js/app/compute/queue.js?v=876c1f78fb7f",
     "./assets/js/app/compute/recipe.js": "./assets/js/app/compute/recipe.js?v=bdca7519e05b",
     "./assets/js/app/compute/reference-source.js": "./assets/js/app/compute/reference-source.js?v=86314844f916",
-    "./assets/js/app/compute/reference.js": "./assets/js/app/compute/reference.js?v=8c3faa1de42d",
-    "./assets/js/app/compute/refs.js": "./assets/js/app/compute/refs.js?v=bb594dc11aa1",
-    "./assets/js/app/compute/resolve.js": "./assets/js/app/compute/resolve.js?v=a8ee63d04609",
-    "./assets/js/app/compute/results.js": "./assets/js/app/compute/results.js?v=cb33224d158e",
+    "./assets/js/app/compute/reference.js": "./assets/js/app/compute/reference.js?v=f06731103036",
+    "./assets/js/app/compute/refs.js": "./assets/js/app/compute/refs.js?v=2fb42a6662e4",
+    "./assets/js/app/compute/resolve.js": "./assets/js/app/compute/resolve.js?v=5f046d882ced",
+    "./assets/js/app/compute/results.js": "./assets/js/app/compute/results.js?v=972d68fc389c",
     "./assets/js/app/compute/rows.js": "./assets/js/app/compute/rows.js?v=ee0df5326447",
     "./assets/js/app/compute/run-order.js": "./assets/js/app/compute/run-order.js?v=42ab4504bd5b",
-    "./assets/js/app/compute/run.js": "./assets/js/app/compute/run.js?v=481bac393790",
+    "./assets/js/app/compute/run.js": "./assets/js/app/compute/run.js?v=ca2516020cae",
     "./assets/js/app/compute/samples-of-donors.js": "./assets/js/app/compute/samples-of-donors.js?v=89917bb6aef9",
     "./assets/js/app/compute/search.js": "./assets/js/app/compute/search.js?v=3ead4b9a4d7b",
     "./assets/js/app/compute/structures.js": "./assets/js/app/compute/structures.js?v=df05a51255d8",
     "./assets/js/app/compute/table-reads.js": "./assets/js/app/compute/table-reads.js?v=f10e2cc11bbc",
     "./assets/js/app/compute/ui/carry-over.js": "./assets/js/app/compute/ui/carry-over.js?v=e8fccb209582",
     "./assets/js/app/compute/ui/computed-already.js": "./assets/js/app/compute/ui/computed-already.js?v=d16d33443773",
-    "./assets/js/app/compute/ui/computed-list.js": "./assets/js/app/compute/ui/computed-list.js?v=b4fa68893eda",
-    "./assets/js/app/compute/ui/family-row.js": "./assets/js/app/compute/ui/family-row.js?v=d11e9afebbb7",
+    "./assets/js/app/compute/ui/computed-list.js": "./assets/js/app/compute/ui/computed-list.js?v=d2c0f5758929",
+    "./assets/js/app/compute/ui/family-row.js": "./assets/js/app/compute/ui/family-row.js?v=3632249f6437",
     "./assets/js/app/compute/ui/family-rows.js": "./assets/js/app/compute/ui/family-rows.js?v=fed5a14f355e",
     "./assets/js/app/compute/ui/follow-up.js": "./assets/js/app/compute/ui/follow-up.js?v=bf6801a23310",
     "./assets/js/app/compute/ui/gestures/cut.js": "./assets/js/app/compute/ui/gestures/cut.js?v=461767344fae",
@@ -774,20 +775,20 @@
     "./assets/js/app/compute/ui/gestures/scrub.js": "./assets/js/app/compute/ui/gestures/scrub.js?v=1d517382395d",
     "./assets/js/app/compute/ui/gestures/separate.js": "./assets/js/app/compute/ui/gestures/separate.js?v=2dfebd17a3b6",
     "./assets/js/app/compute/ui/gestures/words.js": "./assets/js/app/compute/ui/gestures/words.js?v=3adf64b7b387",
-    "./assets/js/app/compute/ui/install.js": "./assets/js/app/compute/ui/install.js?v=b733f4ff1dcc",
+    "./assets/js/app/compute/ui/install.js": "./assets/js/app/compute/ui/install.js?v=203768006680",
     "./assets/js/app/compute/ui/reference-field.js": "./assets/js/app/compute/ui/reference-field.js?v=95336f82d5f5",
     "./assets/js/app/data-load-methods.js": "./assets/js/app/data-load-methods.js?v=4156a085281f",
     "./assets/js/app/dataset-reload-outcome.js": "./assets/js/app/dataset-reload-outcome.js?v=92f544082a16",
     "./assets/js/app/dataset/positions-availability.js": "./assets/js/app/dataset/positions-availability.js?v=d9f568a5da24",
     "./assets/js/app/dataset/publication.js": "./assets/js/app/dataset/publication.js?v=f08080434aa2",
-    "./assets/js/app/dataset/published-state.js": "./assets/js/app/dataset/published-state.js?v=9a383cd998c2",
-    "./assets/js/app/dataset/reload.js": "./assets/js/app/dataset/reload.js?v=f3e642c6b7b8",
+    "./assets/js/app/dataset/published-state.js": "./assets/js/app/dataset/published-state.js?v=c060d397f04c",
+    "./assets/js/app/dataset/reload.js": "./assets/js/app/dataset/reload.js?v=b19e45769d2c",
     "./assets/js/app/dataset/stores-ahead.js": "./assets/js/app/dataset/stores-ahead.js?v=5ba6f79e31f8",
     "./assets/js/app/dockable-accordions-registry.js": "./assets/js/app/dockable-accordions-registry.js?v=4e467a9a36a6",
-    "./assets/js/app/dockable-accordions.js": "./assets/js/app/dockable-accordions.js?v=1ad041335fee",
+    "./assets/js/app/dockable-accordions.js": "./assets/js/app/dockable-accordions.js?v=d16bcfd3983a",
     "./assets/js/app/dockable-accordions/geometry.js": "./assets/js/app/dockable-accordions/geometry.js?v=f92d45a48c05",
     "./assets/js/app/dockable-accordions/interactions.js": "./assets/js/app/dockable-accordions/interactions.js?v=16fb61a0bfd7",
-    "./assets/js/app/dockable-accordions/sheets.js": "./assets/js/app/dockable-accordions/sheets.js?v=f1100d7e7d4b",
+    "./assets/js/app/dockable-accordions/sheets.js": "./assets/js/app/dockable-accordions/sheets.js?v=ec069abfa02d",
     "./assets/js/app/exports/cell-exports.js": "./assets/js/app/exports/cell-exports.js?v=3186a626edcb",
     "./assets/js/app/exports/figure/colorblindness.js": "./assets/js/app/exports/figure/colorblindness.js?v=b7f2893a8dec",
     "./assets/js/app/exports/figure/crop.js": "./assets/js/app/exports/figure/crop.js?v=f592027e45ad",
@@ -812,17 +813,17 @@
     "./assets/js/app/exports/figure/viewer-background.js": "./assets/js/app/exports/figure/viewer-background.js?v=0b805f53ce33",
     "./assets/js/app/figure-page/compose.js": "./assets/js/app/figure-page/compose.js?v=6d3bda6d497f",
     "./assets/js/app/figure-page/data-record.js": "./assets/js/app/figure-page/data-record.js?v=44c45089fa4e",
-    "./assets/js/app/figure-page/index.js": "./assets/js/app/figure-page/index.js?v=0d814c2ad837",
+    "./assets/js/app/figure-page/index.js": "./assets/js/app/figure-page/index.js?v=886d2a8d4fb7",
     "./assets/js/app/figure-page/page.js": "./assets/js/app/figure-page/page.js?v=95acbc3b39a3",
     "./assets/js/app/first-coloring.js": "./assets/js/app/first-coloring.js?v=cd1c6e3d1f55",
     "./assets/js/app/graphics-reset-session.js": "./assets/js/app/graphics-reset-session.js?v=d5aa92cad024",
     "./assets/js/app/history/actions.js": "./assets/js/app/history/actions.js?v=c98b08fa3110",
-    "./assets/js/app/history/anndata-copy-save.js": "./assets/js/app/history/anndata-copy-save.js?v=8e509d4059ee",
+    "./assets/js/app/history/anndata-copy-save.js": "./assets/js/app/history/anndata-copy-save.js?v=5b083c5652cd",
     "./assets/js/app/history/autosave-store.js": "./assets/js/app/history/autosave-store.js?v=e1883230e177",
     "./assets/js/app/history/autosave.js": "./assets/js/app/history/autosave.js?v=78f17a2fd1c3",
     "./assets/js/app/history/branches.js": "./assets/js/app/history/branches.js?v=be8a0e3ad889",
     "./assets/js/app/history/current.js": "./assets/js/app/history/current.js?v=6e97a2977c74",
-    "./assets/js/app/history/dataset-history.js": "./assets/js/app/history/dataset-history.js?v=61779f610c87",
+    "./assets/js/app/history/dataset-history.js": "./assets/js/app/history/dataset-history.js?v=369542604ca8",
     "./assets/js/app/history/delete-restore.js": "./assets/js/app/history/delete-restore.js?v=50c39d9f500a",
     "./assets/js/app/history/describe.js": "./assets/js/app/history/describe.js?v=81a960339770",
     "./assets/js/app/history/exports/anndata-copy.js": "./assets/js/app/history/exports/anndata-copy.js?v=309bb1c50288",
@@ -843,7 +844,7 @@
     "./assets/js/app/history/model.js": "./assets/js/app/history/model.js?v=f3730e518d14",
     "./assets/js/app/history/names-held.js": "./assets/js/app/history/names-held.js?v=a14b2596b0bf",
     "./assets/js/app/history/parts.js": "./assets/js/app/history/parts.js?v=2a3e4ad8ba92",
-    "./assets/js/app/history/persistence-actions.js": "./assets/js/app/history/persistence-actions.js?v=8b6d581f299d",
+    "./assets/js/app/history/persistence-actions.js": "./assets/js/app/history/persistence-actions.js?v=f6cda031ab60",
     "./assets/js/app/history/provenance.js": "./assets/js/app/history/provenance.js?v=84b16d2610f2",
     "./assets/js/app/history/replay.js": "./assets/js/app/history/replay.js?v=ffd4247f03b8",
     "./assets/js/app/history/search.js": "./assets/js/app/history/search.js?v=e368dcaef2ca",
@@ -856,32 +857,32 @@
     "./assets/js/app/jobs/job-card.js": "./assets/js/app/jobs/job-card.js?v=93847b4d1190",
     "./assets/js/app/jobs/job-parts.js": "./assets/js/app/jobs/job-parts.js?v=e15dd4a46631",
     "./assets/js/app/jobs/job-watch.js": "./assets/js/app/jobs/job-watch.js?v=6a48c97cb863",
-    "./assets/js/app/library/last-dataset.js": "./assets/js/app/library/last-dataset.js?v=e4c948a4653a",
-    "./assets/js/app/library/library-file.js": "./assets/js/app/library/library-file.js?v=80e3196ccf64",
-    "./assets/js/app/library/local-file-handles.js": "./assets/js/app/library/local-file-handles.js?v=2e3b6abc5664",
-    "./assets/js/app/library/my-datasets.js": "./assets/js/app/library/my-datasets.js?v=01663646e960",
-    "./assets/js/app/library/saved-state-file.js": "./assets/js/app/library/saved-state-file.js?v=8ff9dd7a463a",
-    "./assets/js/app/main.js": "./assets/js/app/main.js?v=211a0a15d323",
+    "./assets/js/app/library/last-dataset.js": "./assets/js/app/library/last-dataset.js?v=6639a504b9ee",
+    "./assets/js/app/library/library-file.js": "./assets/js/app/library/library-file.js?v=39432506405c",
+    "./assets/js/app/library/local-file-handles.js": "./assets/js/app/library/local-file-handles.js?v=be8c5ec85a51",
+    "./assets/js/app/library/my-datasets.js": "./assets/js/app/library/my-datasets.js?v=9fa5f713d656",
+    "./assets/js/app/library/saved-state-file.js": "./assets/js/app/library/saved-state-file.js?v=c420c4d47cbd",
+    "./assets/js/app/main.js": "./assets/js/app/main.js?v=c879e593cfdf",
     "./assets/js/app/matrix-share-notices.js": "./assets/js/app/matrix-share-notices.js?v=aebba982f70f",
     "./assets/js/app/missing-parts-notices.js": "./assets/js/app/missing-parts-notices.js?v=98884e3c15d6",
-    "./assets/js/app/notification-center.js": "./assets/js/app/notification-center.js?v=1d70210e84ee",
+    "./assets/js/app/notification-center.js": "./assets/js/app/notification-center.js?v=f112ec863276",
     "./assets/js/app/notification-center/constants.js": "./assets/js/app/notification-center/constants.js?v=46dfec17aae0",
     "./assets/js/app/notification-center/download-tracking.js": "./assets/js/app/notification-center/download-tracking.js?v=5ab00039302e",
     "./assets/js/app/open-cells-resize.js": "./assets/js/app/open-cells-resize.js?v=7cef74eb579d",
-    "./assets/js/app/opening-progress-view.js": "./assets/js/app/opening-progress-view.js?v=27eb32673599",
+    "./assets/js/app/opening-progress-view.js": "./assets/js/app/opening-progress-view.js?v=246de21b102f",
     "./assets/js/app/opens-offline.js": "./assets/js/app/opens-offline.js?v=6d86d01508b8",
     "./assets/js/app/optional-analytics.js": "./assets/js/app/optional-analytics.js?v=1811d5e5bf87",
     "./assets/js/app/page-memory.js": "./assets/js/app/page-memory.js?v=3416016b2691",
     "./assets/js/app/page-rest.js": "./assets/js/app/page-rest.js?v=c8e5c4bffc1a",
     "./assets/js/app/read-progress-notifications.js": "./assets/js/app/read-progress-notifications.js?v=ffc1c4878514",
-    "./assets/js/app/reads/dataset.js": "./assets/js/app/reads/dataset.js?v=fa5a1b5b19f2",
+    "./assets/js/app/reads/dataset.js": "./assets/js/app/reads/dataset.js?v=2954d50925fc",
     "./assets/js/app/reads/framing.js": "./assets/js/app/reads/framing.js?v=92a48da45e49",
     "./assets/js/app/reads/index.js": "./assets/js/app/reads/index.js?v=43ae31ab581e",
-    "./assets/js/app/reads/library.js": "./assets/js/app/reads/library.js?v=0b4b18c1d45f",
+    "./assets/js/app/reads/library.js": "./assets/js/app/reads/library.js?v=97e5cd135f02",
     "./assets/js/app/reads/picture-boxes.js": "./assets/js/app/reads/picture-boxes.js?v=9778ea8df43c",
     "./assets/js/app/reads/pictures.js": "./assets/js/app/reads/pictures.js?v=d541bdcbb6eb",
     "./assets/js/app/reads/vector-field.js": "./assets/js/app/reads/vector-field.js?v=7c49034b1cc3",
-    "./assets/js/app/reads/views.js": "./assets/js/app/reads/views.js?v=e4f0b6bc6132",
+    "./assets/js/app/reads/views.js": "./assets/js/app/reads/views.js?v=ca6902aa7e09",
     "./assets/js/app/registries/base-registry.js": "./assets/js/app/registries/base-registry.js?v=0e9dd2c1b161",
     "./assets/js/app/registries/delete-registry.js": "./assets/js/app/registries/delete-registry.js?v=5014ab5ed507",
     "./assets/js/app/registries/derived-results.js": "./assets/js/app/registries/derived-results.js?v=95d5f97bd08f",
@@ -908,16 +909,16 @@
     "./assets/js/app/session/schema-contract.js": "./assets/js/app/session/schema-contract.js?v=4a70b41e68d5",
     "./assets/js/app/session/session-context.js": "./assets/js/app/session/session-context.js?v=189d68c5ac40",
     "./assets/js/app/session/session-figures.js": "./assets/js/app/session/session-figures.js?v=af88ebf5edf1",
-    "./assets/js/app/session/session-serializer.js": "./assets/js/app/session/session-serializer.js?v=2d45763e027e",
+    "./assets/js/app/session/session-serializer.js": "./assets/js/app/session/session-serializer.js?v=21e7bdedf6fb",
     "./assets/js/app/session/share-scope.js": "./assets/js/app/session/share-scope.js?v=6c0c41d0ca7f",
     "./assets/js/app/session/view-carry.js": "./assets/js/app/session/view-carry.js?v=84f01eafdd29",
     "./assets/js/app/sidebar-metrics.js": "./assets/js/app/sidebar-metrics.js?v=bc91f0391f1f",
-    "./assets/js/app/sign-out-question.js": "./assets/js/app/sign-out-question.js?v=da8206b0e0ed",
-    "./assets/js/app/source-sign-in-view.js": "./assets/js/app/source-sign-in-view.js?v=e9b503bcab5d",
-    "./assets/js/app/startup-failure.js": "./assets/js/app/startup-failure.js?v=23e3fb0c5028",
+    "./assets/js/app/sign-out-question.js": "./assets/js/app/sign-out-question.js?v=caa1c2598b92",
+    "./assets/js/app/source-sign-in-view.js": "./assets/js/app/source-sign-in-view.js?v=a2cb60038577",
+    "./assets/js/app/startup-failure.js": "./assets/js/app/startup-failure.js?v=fae5a273f0a9",
     "./assets/js/app/startup-phase.js": "./assets/js/app/startup-phase.js?v=129d9a3c14ae",
-    "./assets/js/app/startup-url-intent.js": "./assets/js/app/startup-url-intent.js?v=8c363d0f9257",
-    "./assets/js/app/state-serializer/ui-controls.js": "./assets/js/app/state-serializer/ui-controls.js?v=e6b2921342c7",
+    "./assets/js/app/startup-url-intent.js": "./assets/js/app/startup-url-intent.js?v=edd30f78b693",
+    "./assets/js/app/state-serializer/ui-controls.js": "./assets/js/app/state-serializer/ui-controls.js?v=00d59b4629a8",
     "./assets/js/app/state/actions/field-actions.js": "./assets/js/app/state/actions/field-actions.js?v=6e0fecaf4cb0",
     "./assets/js/app/state/core/base-manager.js": "./assets/js/app/state/core/base-manager.js?v=ebfb7074d0e1",
     "./assets/js/app/state/core/data-state.js": "./assets/js/app/state/core/data-state.js?v=c922d04f0763",
@@ -939,7 +940,7 @@
     "./assets/js/app/state/domains/gene-sets.js": "./assets/js/app/state/domains/gene-sets.js?v=70c68769a0a2",
     "./assets/js/app/state/domains/highlights.js": "./assets/js/app/state/domains/highlights.js?v=97c39a559e27",
     "./assets/js/app/state/domains/index.js": "./assets/js/app/state/domains/index.js?v=f63546a10003",
-    "./assets/js/app/state/domains/layout.js": "./assets/js/app/state/domains/layout.js?v=f51dffa91b85",
+    "./assets/js/app/state/domains/layout.js": "./assets/js/app/state/domains/layout.js?v=bc9de36a3012",
     "./assets/js/app/state/domains/left-out.js": "./assets/js/app/state/domains/left-out.js?v=12224611dded",
     "./assets/js/app/state/domains/mapping.js": "./assets/js/app/state/domains/mapping.js?v=1b45a5bfa728",
     "./assets/js/app/state/domains/record-keys.js": "./assets/js/app/state/domains/record-keys.js?v=db45bfac4033",
@@ -964,7 +965,7 @@
     "./assets/js/app/state/managers/field/dataset-fields.js": "./assets/js/app/state/managers/field/dataset-fields.js?v=f5502c6517cb",
     "./assets/js/app/state/managers/field/descriptor-ownership.js": "./assets/js/app/state/managers/field/descriptor-ownership.js?v=2d36b656fad7",
     "./assets/js/app/state/managers/field/field-checks.js": "./assets/js/app/state/managers/field/field-checks.js?v=d87795491c6a",
-    "./assets/js/app/state/managers/field/gene-sample.js": "./assets/js/app/state/managers/field/gene-sample.js?v=09f7ccb98453",
+    "./assets/js/app/state/managers/field/gene-sample.js": "./assets/js/app/state/managers/field/gene-sample.js?v=2de365e9320b",
     "./assets/js/app/state/managers/field/genes-read.js": "./assets/js/app/state/managers/field/genes-read.js?v=35aa6ea3b40e",
     "./assets/js/app/state/managers/field/loading.js": "./assets/js/app/state/managers/field/loading.js?v=5b9e306d05cf",
     "./assets/js/app/state/managers/field/numeric-cut.js": "./assets/js/app/state/managers/field/numeric-cut.js?v=2bf54ebf835f",
@@ -981,24 +982,25 @@
     "./assets/js/app/state/managers/mapping-manager.js": "./assets/js/app/state/managers/mapping-manager.js?v=02965d8c2c03",
     "./assets/js/app/state/managers/modality-features.js": "./assets/js/app/state/managers/modality-features.js?v=c849fd7c05d0",
     "./assets/js/app/state/managers/open-cells.js": "./assets/js/app/state/managers/open-cells.js?v=fd30454b61cd",
-    "./assets/js/app/state/managers/outlier-quantiles.js": "./assets/js/app/state/managers/outlier-quantiles.js?v=85d1c5ae6c6c",
+    "./assets/js/app/state/managers/outlier-quantiles.js": "./assets/js/app/state/managers/outlier-quantiles.js?v=1d03f698af95",
     "./assets/js/app/state/managers/per-cell-array-ownership.js": "./assets/js/app/state/managers/per-cell-array-ownership.js?v=8f63f3c3580a",
     "./assets/js/app/state/managers/tissue.js": "./assets/js/app/state/managers/tissue.js?v=1425da90e7df",
     "./assets/js/app/state/managers/var-axis.js": "./assets/js/app/state/managers/var-axis.js?v=9c4546415f3c",
     "./assets/js/app/state/managers/view-context-core.js": "./assets/js/app/state/managers/view-context-core.js?v=33eaddcc2f08",
     "./assets/js/app/state/managers/view-context-viewer-sync.js": "./assets/js/app/state/managers/view-context-viewer-sync.js?v=19b2a61bf1ac",
     "./assets/js/app/state/managers/view-manager.js": "./assets/js/app/state/managers/view-manager.js?v=b276b1f49f6f",
-    "./assets/js/app/state/managers/views-change.js": "./assets/js/app/state/managers/views-change.js?v=006901656aba",
+    "./assets/js/app/state/managers/views-change.js": "./assets/js/app/state/managers/views-change.js?v=602a56f4ffaf",
     "./assets/js/app/subsample-url.js": "./assets/js/app/subsample-url.js?v=580eccbb4870",
-    "./assets/js/app/ui/category-builder.js": "./assets/js/app/ui/category-builder.js?v=7fe308b2fed9",
+    "./assets/js/app/ui/category-builder.js": "./assets/js/app/ui/category-builder.js?v=f8f21fce8cbe",
     "./assets/js/app/ui/category-builder/dom.js": "./assets/js/app/ui/category-builder/dom.js?v=2895906e4ac2",
     "./assets/js/app/ui/category-builder/intersections.js": "./assets/js/app/ui/category-builder/intersections.js?v=266ef700a092",
-    "./assets/js/app/ui/components/app-dialog.js": "./assets/js/app/ui/components/app-dialog.js?v=6f398e7738fd",
-    "./assets/js/app/ui/components/beside-dialog.js": "./assets/js/app/ui/components/beside-dialog.js?v=bfec9d084f3d",
-    "./assets/js/app/ui/components/common-names-lookup.js": "./assets/js/app/ui/components/common-names-lookup.js?v=efda7fa12975",
-    "./assets/js/app/ui/components/confirm-dialog.js": "./assets/js/app/ui/components/confirm-dialog.js?v=b7a6002ceb8d",
+    "./assets/js/app/ui/components/app-dialog.js": "./assets/js/app/ui/components/app-dialog.js?v=926f1de698f2",
+    "./assets/js/app/ui/components/beside-dialog.js": "./assets/js/app/ui/components/beside-dialog.js?v=147ae3c215d6",
+    "./assets/js/app/ui/components/busy.js": "./assets/js/app/ui/components/busy.js?v=54c3106cf366",
+    "./assets/js/app/ui/components/common-names-lookup.js": "./assets/js/app/ui/components/common-names-lookup.js?v=05d40bd4b629",
+    "./assets/js/app/ui/components/confirm-dialog.js": "./assets/js/app/ui/components/confirm-dialog.js?v=72e8159b29c0",
     "./assets/js/app/ui/components/control-mark.js": "./assets/js/app/ui/components/control-mark.js?v=2578b90bce05",
-    "./assets/js/app/ui/components/controls.js": "./assets/js/app/ui/components/controls.js?v=95820b18dc56",
+    "./assets/js/app/ui/components/controls.js": "./assets/js/app/ui/components/controls.js?v=ada34746c722",
     "./assets/js/app/ui/components/display-format.js": "./assets/js/app/ui/components/display-format.js?v=82e68cab1d51",
     "./assets/js/app/ui/components/drop-zone.js": "./assets/js/app/ui/components/drop-zone.js?v=d218e2b376cd",
     "./assets/js/app/ui/components/edits.js": "./assets/js/app/ui/components/edits.js?v=fa94205f74a3",
@@ -1006,49 +1008,50 @@
     "./assets/js/app/ui/components/full-text-reveal.js": "./assets/js/app/ui/components/full-text-reveal.js?v=6145aece5e7d",
     "./assets/js/app/ui/components/gene-names-offer.js": "./assets/js/app/ui/components/gene-names-offer.js?v=d178f746fc53",
     "./assets/js/app/ui/components/info-popovers.js": "./assets/js/app/ui/components/info-popovers.js?v=15216de75702",
-    "./assets/js/app/ui/components/info-tips.js": "./assets/js/app/ui/components/info-tips.js?v=9d3b6ad83e13",
+    "./assets/js/app/ui/components/info-tips.js": "./assets/js/app/ui/components/info-tips.js?v=7bebf8235989",
     "./assets/js/app/ui/components/inline-editor.js": "./assets/js/app/ui/components/inline-editor.js?v=75152b5a0a9a",
     "./assets/js/app/ui/components/list-keys.js": "./assets/js/app/ui/components/list-keys.js?v=cedb76e4ff36",
     "./assets/js/app/ui/components/menu.js": "./assets/js/app/ui/components/menu.js?v=3b7a0d10a9f1",
-    "./assets/js/app/ui/components/name-list.js": "./assets/js/app/ui/components/name-list.js?v=1ceb54fb700c",
-    "./assets/js/app/ui/components/phone-fill.js": "./assets/js/app/ui/components/phone-fill.js?v=f18dc6258088",
-    "./assets/js/app/ui/components/result-table.js": "./assets/js/app/ui/components/result-table.js?v=7cf84208f18b",
-    "./assets/js/app/ui/components/run-line.js": "./assets/js/app/ui/components/run-line.js?v=d6d944fe8f7f",
+    "./assets/js/app/ui/components/name-list.js": "./assets/js/app/ui/components/name-list.js?v=7bdd89d75302",
+    "./assets/js/app/ui/components/phone-fill.js": "./assets/js/app/ui/components/phone-fill.js?v=69accb1cb328",
+    "./assets/js/app/ui/components/result-table.js": "./assets/js/app/ui/components/result-table.js?v=1a607a9632a8",
+    "./assets/js/app/ui/components/run-line.js": "./assets/js/app/ui/components/run-line.js?v=e180e0caceb5",
     "./assets/js/app/ui/components/shape.js": "./assets/js/app/ui/components/shape.js?v=4d01a63a2663",
     "./assets/js/app/ui/components/slider-value-text.js": "./assets/js/app/ui/components/slider-value-text.js?v=f35c64b1b966",
-    "./assets/js/app/ui/components/windowed-listbox.js": "./assets/js/app/ui/components/windowed-listbox.js?v=6ef4d31bb2df",
+    "./assets/js/app/ui/components/windowed-listbox.js": "./assets/js/app/ui/components/windowed-listbox.js?v=8251aabaaf8f",
     "./assets/js/app/ui/core/antialias-preference.js": "./assets/js/app/ui/core/antialias-preference.js?v=c7cbafc6e575",
     "./assets/js/app/ui/core/auth-fragment-init.js": "./assets/js/app/ui/core/auth-fragment-init.js?v=895ea9c0ce85",
     "./assets/js/app/ui/core/build-version.js": "./assets/js/app/ui/core/build-version.js?v=7396f12338e0",
-    "./assets/js/app/ui/core/code-load-watch.js": "./assets/js/app/ui/core/code-load-watch.js?v=9ae9428c901d",
+    "./assets/js/app/ui/core/code-load-watch.js": "./assets/js/app/ui/core/code-load-watch.js?v=193346708002",
     "./assets/js/app/ui/core/deferred-control-readiness.js": "./assets/js/app/ui/core/deferred-control-readiness.js?v=0ff744cd763c",
     "./assets/js/app/ui/core/dom-cache.js": "./assets/js/app/ui/core/dom-cache.js?v=9703b227373c",
+    "./assets/js/app/ui/core/drawn-question.js": "./assets/js/app/ui/core/drawn-question.js?v=1b4c0f8aa0f1",
     "./assets/js/app/ui/core/file-drop-guard.js": "./assets/js/app/ui/core/file-drop-guard.js?v=e2679026c893",
     "./assets/js/app/ui/core/focus-field.js": "./assets/js/app/ui/core/focus-field.js?v=41f289ac550e",
     "./assets/js/app/ui/core/focused-view-frame.js": "./assets/js/app/ui/core/focused-view-frame.js?v=ef1898b016e3",
-    "./assets/js/app/ui/core/ga-init.js": "./assets/js/app/ui/core/ga-init.js?v=b8014dd64c2a",
+    "./assets/js/app/ui/core/ga-init.js": "./assets/js/app/ui/core/ga-init.js?v=36267cec3266",
     "./assets/js/app/ui/core/kept-focus.js": "./assets/js/app/ui/core/kept-focus.js?v=79569745645c",
     "./assets/js/app/ui/core/numeric-input-contract.js": "./assets/js/app/ui/core/numeric-input-contract.js?v=f1de1c9559b3",
     "./assets/js/app/ui/core/phone-sheet-memory.js": "./assets/js/app/ui/core/phone-sheet-memory.js?v=fab040f0a151",
     "./assets/js/app/ui/core/preconnect-init.js": "./assets/js/app/ui/core/preconnect-init.js?v=c5e9121a0dd2",
     "./assets/js/app/ui/core/press-guard.js": "./assets/js/app/ui/core/press-guard.js?v=bf5194e033f2",
-    "./assets/js/app/ui/core/press-hold.js": "./assets/js/app/ui/core/press-hold.js?v=52e23c962b76",
-    "./assets/js/app/ui/core/published-lengths.js": "./assets/js/app/ui/core/published-lengths.js?v=d244653d2019",
+    "./assets/js/app/ui/core/press-hold.js": "./assets/js/app/ui/core/press-hold.js?v=6131f8585c9d",
+    "./assets/js/app/ui/core/published-lengths.js": "./assets/js/app/ui/core/published-lengths.js?v=035c8cbdedd8",
     "./assets/js/app/ui/core/selection-range-label.js": "./assets/js/app/ui/core/selection-range-label.js?v=6191234ed5f6",
     "./assets/js/app/ui/core/session-field-settlement.js": "./assets/js/app/ui/core/session-field-settlement.js?v=8cbe59d431e9",
-    "./assets/js/app/ui/core/sidebar-anchor.js": "./assets/js/app/ui/core/sidebar-anchor.js?v=cd5835e8c623",
-    "./assets/js/app/ui/core/sidebar-layout.js": "./assets/js/app/ui/core/sidebar-layout.js?v=e6b3ad2b3d2a",
-    "./assets/js/app/ui/core/theme-init.js": "./assets/js/app/ui/core/theme-init.js?v=a13db70e0da2",
-    "./assets/js/app/ui/core/ui-coordinator.js": "./assets/js/app/ui/core/ui-coordinator.js?v=3ee067f47ce0",
+    "./assets/js/app/ui/core/sidebar-anchor.js": "./assets/js/app/ui/core/sidebar-anchor.js?v=562815c5e2b3",
+    "./assets/js/app/ui/core/sidebar-layout.js": "./assets/js/app/ui/core/sidebar-layout.js?v=96c3436e66e8",
+    "./assets/js/app/ui/core/theme-init.js": "./assets/js/app/ui/core/theme-init.js?v=2c68de3b8349",
+    "./assets/js/app/ui/core/ui-coordinator.js": "./assets/js/app/ui/core/ui-coordinator.js?v=41e27c49c3a8",
     "./assets/js/app/ui/core/viewer-lifecycle.js": "./assets/js/app/ui/core/viewer-lifecycle.js?v=21bf9f7ad6b7",
     "./assets/js/app/ui/core/viewport-init.js": "./assets/js/app/ui/core/viewport-init.js?v=fc4207013e6d",
     "./assets/js/app/ui/core/visibility-gate.js": "./assets/js/app/ui/core/visibility-gate.js?v=888f8ffb86b6",
-    "./assets/js/app/ui/find/find-field.js": "./assets/js/app/ui/find/find-field.js?v=4b5fbd530ddb",
-    "./assets/js/app/ui/find/find-ranking.js": "./assets/js/app/ui/find/find-ranking.js?v=5c8b7f49059c",
+    "./assets/js/app/ui/find/find-field.js": "./assets/js/app/ui/find/find-field.js?v=9173084746f8",
+    "./assets/js/app/ui/find/find-ranking.js": "./assets/js/app/ui/find/find-ranking.js?v=a2a6bb3d134a",
     "./assets/js/app/ui/find/panel-places.js": "./assets/js/app/ui/find/panel-places.js?v=d845a802e9bf",
     "./assets/js/app/ui/keyboard-move.js": "./assets/js/app/ui/keyboard-move.js?v=8307c023354a",
     "./assets/js/app/ui/modules/address-routing.js": "./assets/js/app/ui/modules/address-routing.js?v=165a769775ff",
-    "./assets/js/app/ui/modules/benchmark/benchmark-controls.js": "./assets/js/app/ui/modules/benchmark/benchmark-controls.js?v=d85a3b6ea88c",
+    "./assets/js/app/ui/modules/benchmark/benchmark-controls.js": "./assets/js/app/ui/modules/benchmark/benchmark-controls.js?v=ccf6aaac5417",
     "./assets/js/app/ui/modules/benchmark/camera-path.js": "./assets/js/app/ui/modules/benchmark/camera-path.js?v=3e9470e47fac",
     "./assets/js/app/ui/modules/benchmark/frame-cause-sampler.js": "./assets/js/app/ui/modules/benchmark/frame-cause-sampler.js?v=269689e78f8b",
     "./assets/js/app/ui/modules/benchmark/frame-recorder.js": "./assets/js/app/ui/modules/benchmark/frame-recorder.js?v=a246d8405f87",
@@ -1062,21 +1065,21 @@
     "./assets/js/app/ui/modules/benchmark/matrix-runner.js": "./assets/js/app/ui/modules/benchmark/matrix-runner.js?v=f4767a2ef464",
     "./assets/js/app/ui/modules/benchmark/pass-profiler.js": "./assets/js/app/ui/modules/benchmark/pass-profiler.js?v=478921343392",
     "./assets/js/app/ui/modules/benchmark/performance-tracker.js": "./assets/js/app/ui/modules/benchmark/performance-tracker.js?v=5e5f0480bfc8",
-    "./assets/js/app/ui/modules/benchmark/render-probes.js": "./assets/js/app/ui/modules/benchmark/render-probes.js?v=2cef8ccfbef2",
+    "./assets/js/app/ui/modules/benchmark/render-probes.js": "./assets/js/app/ui/modules/benchmark/render-probes.js?v=f6da92281582",
     "./assets/js/app/ui/modules/benchmark/representations.js": "./assets/js/app/ui/modules/benchmark/representations.js?v=e2be5c6e0f78",
     "./assets/js/app/ui/modules/camera-controls.js": "./assets/js/app/ui/modules/camera-controls.js?v=903bb0aa297a",
     "./assets/js/app/ui/modules/camera-input-contract.js": "./assets/js/app/ui/modules/camera-input-contract.js?v=50f8921d123d",
     "./assets/js/app/ui/modules/cell-exports-ui.js": "./assets/js/app/ui/modules/cell-exports-ui.js?v=f2423c3e1130",
-    "./assets/js/app/ui/modules/cell-info.js": "./assets/js/app/ui/modules/cell-info.js?v=7ad55aef3961",
+    "./assets/js/app/ui/modules/cell-info.js": "./assets/js/app/ui/modules/cell-info.js?v=6e8f1a875d34",
     "./assets/js/app/ui/modules/cell-pick.js": "./assets/js/app/ui/modules/cell-pick.js?v=c7c333b7fbba",
     "./assets/js/app/ui/modules/cinematic-camera/captions.js": "./assets/js/app/ui/modules/cinematic-camera/captions.js?v=c8626a5ea40d",
-    "./assets/js/app/ui/modules/cinematic-camera/index.js": "./assets/js/app/ui/modules/cinematic-camera/index.js?v=a0c68ecf88f9",
+    "./assets/js/app/ui/modules/cinematic-camera/index.js": "./assets/js/app/ui/modules/cinematic-camera/index.js?v=25c43022cbb0",
     "./assets/js/app/ui/modules/cinematic-camera/interpolation-engine.js": "./assets/js/app/ui/modules/cinematic-camera/interpolation-engine.js?v=9db699bb607b",
     "./assets/js/app/ui/modules/cinematic-camera/keyframe-store.js": "./assets/js/app/ui/modules/cinematic-camera/keyframe-store.js?v=f006fc4186e4",
     "./assets/js/app/ui/modules/cinematic-camera/playback-controller.js": "./assets/js/app/ui/modules/cinematic-camera/playback-controller.js?v=9d84247672b2",
     "./assets/js/app/ui/modules/cinematic-camera/transport-bar.js": "./assets/js/app/ui/modules/cinematic-camera/transport-bar.js?v=c68d6aabb627",
     "./assets/js/app/ui/modules/cite-dialog.js": "./assets/js/app/ui/modules/cite-dialog.js?v=77def3ffd7ca",
-    "./assets/js/app/ui/modules/combine-fields-dialog.js": "./assets/js/app/ui/modules/combine-fields-dialog.js?v=4faaafc0a49e",
+    "./assets/js/app/ui/modules/combine-fields-dialog.js": "./assets/js/app/ui/modules/combine-fields-dialog.js?v=769f8de65f52",
     "./assets/js/app/ui/modules/community-annotation-controls.js": "./assets/js/app/ui/modules/community-annotation-controls.js?v=5d0b0e499512",
     "./assets/js/app/ui/modules/community-annotation/auto-pull-storage.js": "./assets/js/app/ui/modules/community-annotation/auto-pull-storage.js?v=dcb874692665",
     "./assets/js/app/ui/modules/community-annotation/browser-integration.js": "./assets/js/app/ui/modules/community-annotation/browser-integration.js?v=8599c9550b8a",
@@ -1086,7 +1089,7 @@
     "./assets/js/app/ui/modules/community-annotation/consensus-math.js": "./assets/js/app/ui/modules/community-annotation/consensus-math.js?v=0be5ac7f800f",
     "./assets/js/app/ui/modules/community-annotation/controls-panel.js": "./assets/js/app/ui/modules/community-annotation/controls-panel.js?v=608b9834a1da",
     "./assets/js/app/ui/modules/community-annotation/dom.js": "./assets/js/app/ui/modules/community-annotation/dom.js?v=d963549b6308",
-    "./assets/js/app/ui/modules/community-annotation/github-connection-flow.js": "./assets/js/app/ui/modules/community-annotation/github-connection-flow.js?v=2c860f4d979c",
+    "./assets/js/app/ui/modules/community-annotation/github-connection-flow.js": "./assets/js/app/ui/modules/community-annotation/github-connection-flow.js?v=ca7006773b52",
     "./assets/js/app/ui/modules/community-annotation/github-error-classification.js": "./assets/js/app/ui/modules/community-annotation/github-error-classification.js?v=c8a70ad98a22",
     "./assets/js/app/ui/modules/community-annotation/identity-assertions.js": "./assets/js/app/ui/modules/community-annotation/identity-assertions.js?v=33b98ac9080e",
     "./assets/js/app/ui/modules/community-annotation/identity-profile-modal.js": "./assets/js/app/ui/modules/community-annotation/identity-profile-modal.js?v=c3282fbecca4",
@@ -1098,29 +1101,29 @@
     "./assets/js/app/ui/modules/community-annotation/published-baseline.js": "./assets/js/app/ui/modules/community-annotation/published-baseline.js?v=d98a35d12dfe",
     "./assets/js/app/ui/modules/community-annotation/suggestion-card.js": "./assets/js/app/ui/modules/community-annotation/suggestion-card.js?v=b6328a499260",
     "./assets/js/app/ui/modules/community-annotation/suggestion-comments.js": "./assets/js/app/ui/modules/community-annotation/suggestion-comments.js?v=45a3cd53506b",
-    "./assets/js/app/ui/modules/community-annotation/suggestion-merges.js": "./assets/js/app/ui/modules/community-annotation/suggestion-merges.js?v=bd02fda85dc1",
+    "./assets/js/app/ui/modules/community-annotation/suggestion-merges.js": "./assets/js/app/ui/modules/community-annotation/suggestion-merges.js?v=1d829dad4b70",
     "./assets/js/app/ui/modules/community-annotation/sync-stop.js": "./assets/js/app/ui/modules/community-annotation/sync-stop.js?v=6f111e74cfa6",
-    "./assets/js/app/ui/modules/community-annotation/voting-detail.js": "./assets/js/app/ui/modules/community-annotation/voting-detail.js?v=a5d0d75afe0b",
+    "./assets/js/app/ui/modules/community-annotation/voting-detail.js": "./assets/js/app/ui/modules/community-annotation/voting-detail.js?v=b53bc7c5eabe",
     "./assets/js/app/ui/modules/community-annotation/voting-modal-shell.js": "./assets/js/app/ui/modules/community-annotation/voting-modal-shell.js?v=53728e366c19",
     "./assets/js/app/ui/modules/community-annotation/voting-modal.js": "./assets/js/app/ui/modules/community-annotation/voting-modal.js?v=7c32e3e6cfb9",
     "./assets/js/app/ui/modules/community-annotation/voting-parts.js": "./assets/js/app/ui/modules/community-annotation/voting-parts.js?v=fd28c3294e45",
-    "./assets/js/app/ui/modules/connectivity-controls.js": "./assets/js/app/ui/modules/connectivity-controls.js?v=d9eb702abeba",
-    "./assets/js/app/ui/modules/cut-field-dialog.js": "./assets/js/app/ui/modules/cut-field-dialog.js?v=8973e4d0ca9e",
-    "./assets/js/app/ui/modules/data-mapping-controls.js": "./assets/js/app/ui/modules/data-mapping-controls.js?v=1baf33bd153c",
+    "./assets/js/app/ui/modules/connectivity-controls.js": "./assets/js/app/ui/modules/connectivity-controls.js?v=92801719e548",
+    "./assets/js/app/ui/modules/cut-field-dialog.js": "./assets/js/app/ui/modules/cut-field-dialog.js?v=76d8d712bf5f",
+    "./assets/js/app/ui/modules/data-mapping-controls.js": "./assets/js/app/ui/modules/data-mapping-controls.js?v=5dcac79c7c81",
     "./assets/js/app/ui/modules/data-mapping/dom.js": "./assets/js/app/ui/modules/data-mapping/dom.js?v=ea34e4d262cd",
     "./assets/js/app/ui/modules/data-mapping/expression-values.js": "./assets/js/app/ui/modules/data-mapping/expression-values.js?v=c469a2f120f0",
-    "./assets/js/app/ui/modules/data-mapping/groups.js": "./assets/js/app/ui/modules/data-mapping/groups.js?v=b23dcd0f1bc4",
+    "./assets/js/app/ui/modules/data-mapping/groups.js": "./assets/js/app/ui/modules/data-mapping/groups.js?v=349c7d516320",
     "./assets/js/app/ui/modules/dataset-card.js": "./assets/js/app/ui/modules/dataset-card.js?v=eeb923b36b04",
-    "./assets/js/app/ui/modules/dataset-connections.js": "./assets/js/app/ui/modules/dataset-connections.js?v=33b8b73a1177",
-    "./assets/js/app/ui/modules/dataset-controls.js": "./assets/js/app/ui/modules/dataset-controls.js?v=df369608f97a",
-    "./assets/js/app/ui/modules/dataset-drop.js": "./assets/js/app/ui/modules/dataset-drop.js?v=9d6ae11daf41",
-    "./assets/js/app/ui/modules/dataset-open-action.js": "./assets/js/app/ui/modules/dataset-open-action.js?v=8c6320fe1cfb",
-    "./assets/js/app/ui/modules/empty-view.js": "./assets/js/app/ui/modules/empty-view.js?v=124e52da6407",
+    "./assets/js/app/ui/modules/dataset-connections.js": "./assets/js/app/ui/modules/dataset-connections.js?v=27904a12ae7b",
+    "./assets/js/app/ui/modules/dataset-controls.js": "./assets/js/app/ui/modules/dataset-controls.js?v=42159872431f",
+    "./assets/js/app/ui/modules/dataset-drop.js": "./assets/js/app/ui/modules/dataset-drop.js?v=15a1bc8f2116",
+    "./assets/js/app/ui/modules/dataset-open-action.js": "./assets/js/app/ui/modules/dataset-open-action.js?v=fe5583fc814d",
+    "./assets/js/app/ui/modules/empty-view.js": "./assets/js/app/ui/modules/empty-view.js?v=cc73f5399af3",
     "./assets/js/app/ui/modules/field-interaction-owner.js": "./assets/js/app/ui/modules/field-interaction-owner.js?v=582e2abd3722",
     "./assets/js/app/ui/modules/field-marks.js": "./assets/js/app/ui/modules/field-marks.js?v=599802245d72",
-    "./assets/js/app/ui/modules/field-selector-deleted-fields.js": "./assets/js/app/ui/modules/field-selector-deleted-fields.js?v=35f264a9b112",
-    "./assets/js/app/ui/modules/field-selector-gene-expression.js": "./assets/js/app/ui/modules/field-selector-gene-expression.js?v=95cdfa8ecbeb",
-    "./assets/js/app/ui/modules/field-selector.js": "./assets/js/app/ui/modules/field-selector.js?v=9ae432d2826b",
+    "./assets/js/app/ui/modules/field-selector-deleted-fields.js": "./assets/js/app/ui/modules/field-selector-deleted-fields.js?v=8be220067040",
+    "./assets/js/app/ui/modules/field-selector-gene-expression.js": "./assets/js/app/ui/modules/field-selector-gene-expression.js?v=9bbe937ef07e",
+    "./assets/js/app/ui/modules/field-selector.js": "./assets/js/app/ui/modules/field-selector.js?v=7a23f7d12461",
     "./assets/js/app/ui/modules/figure-export/components/axes-builder.js": "./assets/js/app/ui/modules/figure-export/components/axes-builder.js?v=aaa6013607d0",
     "./assets/js/app/ui/modules/figure-export/components/backdrop-look-export.js": "./assets/js/app/ui/modules/figure-export/components/backdrop-look-export.js?v=3bf5f17559c2",
     "./assets/js/app/ui/modules/figure-export/components/centroid-overlay.js": "./assets/js/app/ui/modules/figure-export/components/centroid-overlay.js?v=336e0d3307a4",
@@ -1137,9 +1140,9 @@
     "./assets/js/app/ui/modules/figure-export/components/tissue-image-figure.js": "./assets/js/app/ui/modules/figure-export/components/tissue-image-figure.js?v=a6a34316b93c",
     "./assets/js/app/ui/modules/figure-export/components/vector-field-figure.js": "./assets/js/app/ui/modules/figure-export/components/vector-field-figure.js?v=997fb75172b4",
     "./assets/js/app/ui/modules/figure-export/figure-export-contract.js": "./assets/js/app/ui/modules/figure-export/figure-export-contract.js?v=8dbaf1e70413",
-    "./assets/js/app/ui/modules/figure-export/figure-export-engine.js": "./assets/js/app/ui/modules/figure-export/figure-export-engine.js?v=7c9ee4671efe",
-    "./assets/js/app/ui/modules/figure-export/figure-export-ui.js": "./assets/js/app/ui/modules/figure-export/figure-export-ui.js?v=a672e17c647d",
-    "./assets/js/app/ui/modules/figure-export/index.js": "./assets/js/app/ui/modules/figure-export/index.js?v=20b2c1c03dca",
+    "./assets/js/app/ui/modules/figure-export/figure-export-engine.js": "./assets/js/app/ui/modules/figure-export/figure-export-engine.js?v=7bf330d78300",
+    "./assets/js/app/ui/modules/figure-export/figure-export-ui.js": "./assets/js/app/ui/modules/figure-export/figure-export-ui.js?v=0a1aa8feb68e",
+    "./assets/js/app/ui/modules/figure-export/index.js": "./assets/js/app/ui/modules/figure-export/index.js?v=9876662732dd",
     "./assets/js/app/ui/modules/figure-export/renderers/edge-sketch.js": "./assets/js/app/ui/modules/figure-export/renderers/edge-sketch.js?v=d243bcad285f",
     "./assets/js/app/ui/modules/figure-export/renderers/figure-plots.js": "./assets/js/app/ui/modules/figure-export/renderers/figure-plots.js?v=134185b25628",
     "./assets/js/app/ui/modules/figure-export/renderers/markup-sink.js": "./assets/js/app/ui/modules/figure-export/renderers/markup-sink.js?v=8af5a40701ca",
@@ -1178,25 +1181,25 @@
     "./assets/js/app/ui/modules/figure-export/utils/still-image.js": "./assets/js/app/ui/modules/figure-export/utils/still-image.js?v=59053d6f065c",
     "./assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js": "./assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js?v=171f6aaf492b",
     "./assets/js/app/ui/modules/figure-export/utils/zip-archive.js": "./assets/js/app/ui/modules/figure-export/utils/zip-archive.js?v=31d8e20e7803",
-    "./assets/js/app/ui/modules/figure-page/index.js": "./assets/js/app/ui/modules/figure-page/index.js?v=eee583a1bffe",
-    "./assets/js/app/ui/modules/figure-page/sheet.js": "./assets/js/app/ui/modules/figure-page/sheet.js?v=b693bc48988a",
+    "./assets/js/app/ui/modules/figure-page/index.js": "./assets/js/app/ui/modules/figure-page/index.js?v=9a5bb5006a45",
+    "./assets/js/app/ui/modules/figure-page/sheet.js": "./assets/js/app/ui/modules/figure-page/sheet.js?v=17c1fc0ce18b",
     "./assets/js/app/ui/modules/filter-controls.js": "./assets/js/app/ui/modules/filter-controls.js?v=00e053797b3e",
     "./assets/js/app/ui/modules/from-table-cells.js": "./assets/js/app/ui/modules/from-table-cells.js?v=fd61900058ac",
     "./assets/js/app/ui/modules/from-table-columns.js": "./assets/js/app/ui/modules/from-table-columns.js?v=f19f739f9fd9",
-    "./assets/js/app/ui/modules/from-table-dialog.js": "./assets/js/app/ui/modules/from-table-dialog.js?v=0f9d7912345f",
+    "./assets/js/app/ui/modules/from-table-dialog.js": "./assets/js/app/ui/modules/from-table-dialog.js?v=30dedbcae4ca",
     "./assets/js/app/ui/modules/from-table-files.js": "./assets/js/app/ui/modules/from-table-files.js?v=e11628fa80d7",
     "./assets/js/app/ui/modules/from-table-receptors.js": "./assets/js/app/ui/modules/from-table-receptors.js?v=f9aadbe0ddbf",
-    "./assets/js/app/ui/modules/gene-read-control.js": "./assets/js/app/ui/modules/gene-read-control.js?v=06eab489ac5c",
-    "./assets/js/app/ui/modules/group-categories-dialog.js": "./assets/js/app/ui/modules/group-categories-dialog.js?v=381ecfe9d45b",
+    "./assets/js/app/ui/modules/gene-read-control.js": "./assets/js/app/ui/modules/gene-read-control.js?v=fa48f8d144a7",
+    "./assets/js/app/ui/modules/group-categories-dialog.js": "./assets/js/app/ui/modules/group-categories-dialog.js?v=cdeb3a463aa4",
     "./assets/js/app/ui/modules/highlight-controls.js": "./assets/js/app/ui/modules/highlight-controls.js?v=c016306b175f",
     "./assets/js/app/ui/modules/highlight/annotation-cells.js": "./assets/js/app/ui/modules/highlight/annotation-cells.js?v=b0172a38bd63",
     "./assets/js/app/ui/modules/highlight/annotation-selection.js": "./assets/js/app/ui/modules/highlight/annotation-selection.js?v=cd079ef00c42",
     "./assets/js/app/ui/modules/highlight/continuous-selection-preview.js": "./assets/js/app/ui/modules/highlight/continuous-selection-preview.js?v=af0b0aa47373",
     "./assets/js/app/ui/modules/highlight/exact-contract.js": "./assets/js/app/ui/modules/highlight/exact-contract.js?v=d6ec80c6c5c8",
     "./assets/js/app/ui/modules/highlight/highlight-actions.js": "./assets/js/app/ui/modules/highlight/highlight-actions.js?v=bb34cae2c722",
-    "./assets/js/app/ui/modules/highlight/highlight-pages-ui.js": "./assets/js/app/ui/modules/highlight/highlight-pages-ui.js?v=7cd8bfc7acbd",
+    "./assets/js/app/ui/modules/highlight/highlight-pages-ui.js": "./assets/js/app/ui/modules/highlight/highlight-pages-ui.js?v=2ecbf1c0f0f2",
     "./assets/js/app/ui/modules/highlight/highlight-selection-tools.js": "./assets/js/app/ui/modules/highlight/highlight-selection-tools.js?v=0ff32c1dfe16",
-    "./assets/js/app/ui/modules/highlight/highlight-summary-ui.js": "./assets/js/app/ui/modules/highlight/highlight-summary-ui.js?v=1266f4dd88ee",
+    "./assets/js/app/ui/modules/highlight/highlight-summary-ui.js": "./assets/js/app/ui/modules/highlight/highlight-summary-ui.js?v=b4ed72c91714",
     "./assets/js/app/ui/modules/highlight/knn-selection.js": "./assets/js/app/ui/modules/highlight/knn-selection.js?v=88b5540eb63d",
     "./assets/js/app/ui/modules/highlight/lasso-selection.js": "./assets/js/app/ui/modules/highlight/lasso-selection.js?v=dbe44f694756",
     "./assets/js/app/ui/modules/highlight/mode-copy.js": "./assets/js/app/ui/modules/highlight/mode-copy.js?v=65e4613f9f35",
@@ -1206,48 +1209,48 @@
     "./assets/js/app/ui/modules/highlight/selection-state.js": "./assets/js/app/ui/modules/highlight/selection-state.js?v=3fc69139e149",
     "./assets/js/app/ui/modules/highlight/selection-sync.js": "./assets/js/app/ui/modules/highlight/selection-sync.js?v=f87a8f360929",
     "./assets/js/app/ui/modules/highlight/step-controls.js": "./assets/js/app/ui/modules/highlight/step-controls.js?v=b0c5f0ce5f78",
-    "./assets/js/app/ui/modules/kept-stores-dialog.js": "./assets/js/app/ui/modules/kept-stores-dialog.js?v=4a2c3aca6160",
-    "./assets/js/app/ui/modules/kept-stores-line.js": "./assets/js/app/ui/modules/kept-stores-line.js?v=eec42bb6b245",
-    "./assets/js/app/ui/modules/kept-stores-reading.js": "./assets/js/app/ui/modules/kept-stores-reading.js?v=0a5771ed01b9",
-    "./assets/js/app/ui/modules/layout-actions.js": "./assets/js/app/ui/modules/layout-actions.js?v=4cb4bdf7a17c",
-    "./assets/js/app/ui/modules/legend-renderer.js": "./assets/js/app/ui/modules/legend-renderer.js?v=9b8a98ea9401",
-    "./assets/js/app/ui/modules/legend/categorical-legend.js": "./assets/js/app/ui/modules/legend/categorical-legend.js?v=56c48755ab9f",
+    "./assets/js/app/ui/modules/kept-stores-dialog.js": "./assets/js/app/ui/modules/kept-stores-dialog.js?v=eb142607087e",
+    "./assets/js/app/ui/modules/kept-stores-line.js": "./assets/js/app/ui/modules/kept-stores-line.js?v=bf6f6fc685e1",
+    "./assets/js/app/ui/modules/kept-stores-reading.js": "./assets/js/app/ui/modules/kept-stores-reading.js?v=ec863d7d5f10",
+    "./assets/js/app/ui/modules/layout-actions.js": "./assets/js/app/ui/modules/layout-actions.js?v=3ff450dd0d1e",
+    "./assets/js/app/ui/modules/legend-renderer.js": "./assets/js/app/ui/modules/legend-renderer.js?v=4ab955a9461f",
+    "./assets/js/app/ui/modules/legend/categorical-legend.js": "./assets/js/app/ui/modules/legend/categorical-legend.js?v=8c8f5e301d53",
     "./assets/js/app/ui/modules/legend/range-bounds.js": "./assets/js/app/ui/modules/legend/range-bounds.js?v=4cce6ab28248",
     "./assets/js/app/ui/modules/license-dialog.js": "./assets/js/app/ui/modules/license-dialog.js?v=20c524b55e85",
     "./assets/js/app/ui/modules/linked-session-card.js": "./assets/js/app/ui/modules/linked-session-card.js?v=4de055d08fee",
-    "./assets/js/app/ui/modules/local-picks.js": "./assets/js/app/ui/modules/local-picks.js?v=d898922c9259",
-    "./assets/js/app/ui/modules/my-datasets/dialog.js": "./assets/js/app/ui/modules/my-datasets/dialog.js?v=c4ff67d9e2ce",
-    "./assets/js/app/ui/modules/my-datasets/index.js": "./assets/js/app/ui/modules/my-datasets/index.js?v=129462e5f7aa",
-    "./assets/js/app/ui/modules/my-datasets/menu.js": "./assets/js/app/ui/modules/my-datasets/menu.js?v=cabd45fda153",
-    "./assets/js/app/ui/modules/my-datasets/model.js": "./assets/js/app/ui/modules/my-datasets/model.js?v=6ce3dac8f2f5",
+    "./assets/js/app/ui/modules/local-picks.js": "./assets/js/app/ui/modules/local-picks.js?v=b6fd250d2013",
+    "./assets/js/app/ui/modules/my-datasets/dialog.js": "./assets/js/app/ui/modules/my-datasets/dialog.js?v=b07fb02881f9",
+    "./assets/js/app/ui/modules/my-datasets/index.js": "./assets/js/app/ui/modules/my-datasets/index.js?v=4f64862cfebe",
+    "./assets/js/app/ui/modules/my-datasets/menu.js": "./assets/js/app/ui/modules/my-datasets/menu.js?v=c38e03d0b8d8",
+    "./assets/js/app/ui/modules/my-datasets/model.js": "./assets/js/app/ui/modules/my-datasets/model.js?v=ff9614df1a5b",
     "./assets/js/app/ui/modules/navigation-settings.js": "./assets/js/app/ui/modules/navigation-settings.js?v=54658f016dc4",
     "./assets/js/app/ui/modules/new-field-menu.js": "./assets/js/app/ui/modules/new-field-menu.js?v=a7526f84aa55",
     "./assets/js/app/ui/modules/no-map-offers.js": "./assets/js/app/ui/modules/no-map-offers.js?v=624de9dfb0df",
-    "./assets/js/app/ui/modules/open-data-menu.js": "./assets/js/app/ui/modules/open-data-menu.js?v=1faac139df4d",
-    "./assets/js/app/ui/modules/order-categories-dialog.js": "./assets/js/app/ui/modules/order-categories-dialog.js?v=1f959dfaca1b",
-    "./assets/js/app/ui/modules/outlier-filter-control.js": "./assets/js/app/ui/modules/outlier-filter-control.js?v=bf1cba537fa6",
-    "./assets/js/app/ui/modules/paga-overlay-controls.js": "./assets/js/app/ui/modules/paga-overlay-controls.js?v=dc49e9029731",
-    "./assets/js/app/ui/modules/render-controls.js": "./assets/js/app/ui/modules/render-controls.js?v=c51f683591a6",
-    "./assets/js/app/ui/modules/representation-controls.js": "./assets/js/app/ui/modules/representation-controls.js?v=351955b5dda4",
+    "./assets/js/app/ui/modules/open-data-menu.js": "./assets/js/app/ui/modules/open-data-menu.js?v=a44a548dd7cb",
+    "./assets/js/app/ui/modules/order-categories-dialog.js": "./assets/js/app/ui/modules/order-categories-dialog.js?v=8814ce3726d3",
+    "./assets/js/app/ui/modules/outlier-filter-control.js": "./assets/js/app/ui/modules/outlier-filter-control.js?v=7f6f20121e6c",
+    "./assets/js/app/ui/modules/paga-overlay-controls.js": "./assets/js/app/ui/modules/paga-overlay-controls.js?v=f1b6fbddfd21",
+    "./assets/js/app/ui/modules/render-controls.js": "./assets/js/app/ui/modules/render-controls.js?v=6b78015160b6",
+    "./assets/js/app/ui/modules/representation-controls.js": "./assets/js/app/ui/modules/representation-controls.js?v=1082b1566599",
     "./assets/js/app/ui/modules/seen-addresses.js": "./assets/js/app/ui/modules/seen-addresses.js?v=c56d04bfebbc",
     "./assets/js/app/ui/modules/select-bar-placement.js": "./assets/js/app/ui/modules/select-bar-placement.js?v=d0150ef38a17",
     "./assets/js/app/ui/modules/session-controls.js": "./assets/js/app/ui/modules/session-controls.js?v=b7745261c37a",
-    "./assets/js/app/ui/modules/session-sections.js": "./assets/js/app/ui/modules/session-sections.js?v=ef289fae9a69",
+    "./assets/js/app/ui/modules/session-sections.js": "./assets/js/app/ui/modules/session-sections.js?v=2c7d09f02bca",
     "./assets/js/app/ui/modules/settings-actions.js": "./assets/js/app/ui/modules/settings-actions.js?v=e02ce61319a3",
-    "./assets/js/app/ui/modules/share-dialog.js": "./assets/js/app/ui/modules/share-dialog.js?v=e6eb83daac4e",
-    "./assets/js/app/ui/modules/sidebar-controls.js": "./assets/js/app/ui/modules/sidebar-controls.js?v=97bd437dcc93",
+    "./assets/js/app/ui/modules/share-dialog.js": "./assets/js/app/ui/modules/share-dialog.js?v=c10eafd455d9",
+    "./assets/js/app/ui/modules/sidebar-controls.js": "./assets/js/app/ui/modules/sidebar-controls.js?v=b94419ed697d",
     "./assets/js/app/ui/modules/smoke-control-scales.js": "./assets/js/app/ui/modules/smoke-control-scales.js?v=3cf5deaf8ade",
     "./assets/js/app/ui/modules/smoke-density.js": "./assets/js/app/ui/modules/smoke-density.js?v=cdc976b4f48b",
     "./assets/js/app/ui/modules/split-by-control.js": "./assets/js/app/ui/modules/split-by-control.js?v=a00e0ba39043",
-    "./assets/js/app/ui/modules/state/branch-map-dialog.js": "./assets/js/app/ui/modules/state/branch-map-dialog.js?v=6d5cb439a509",
-    "./assets/js/app/ui/modules/state/branch-picker.js": "./assets/js/app/ui/modules/state/branch-picker.js?v=14aee755cc32",
+    "./assets/js/app/ui/modules/state/branch-map-dialog.js": "./assets/js/app/ui/modules/state/branch-map-dialog.js?v=2c3ccacf6357",
+    "./assets/js/app/ui/modules/state/branch-picker.js": "./assets/js/app/ui/modules/state/branch-picker.js?v=96ab5e281f4a",
     "./assets/js/app/ui/modules/state/compare.js": "./assets/js/app/ui/modules/state/compare.js?v=a8461b910958",
     "./assets/js/app/ui/modules/state/dataset-facts.js": "./assets/js/app/ui/modules/state/dataset-facts.js?v=118b951b3839",
     "./assets/js/app/ui/modules/state/diff-dialog.js": "./assets/js/app/ui/modules/state/diff-dialog.js?v=3f3e7c4a91c0",
     "./assets/js/app/ui/modules/state/graph-layout.js": "./assets/js/app/ui/modules/state/graph-layout.js?v=03d45ee5295d",
-    "./assets/js/app/ui/modules/state/graph.js": "./assets/js/app/ui/modules/state/graph.js?v=9a1926a6ee48",
+    "./assets/js/app/ui/modules/state/graph.js": "./assets/js/app/ui/modules/state/graph.js?v=8751fc4a6341",
     "./assets/js/app/ui/modules/state/history-source.js": "./assets/js/app/ui/modules/state/history-source.js?v=812e54b92d31",
-    "./assets/js/app/ui/modules/state/index.js": "./assets/js/app/ui/modules/state/index.js?v=c40f33293105",
+    "./assets/js/app/ui/modules/state/index.js": "./assets/js/app/ui/modules/state/index.js?v=e79de4df2207",
     "./assets/js/app/ui/modules/state/keyboard.js": "./assets/js/app/ui/modules/state/keyboard.js?v=7272d7e7a8fd",
     "./assets/js/app/ui/modules/state/memory-dialog.js": "./assets/js/app/ui/modules/state/memory-dialog.js?v=f75de5dc6733",
     "./assets/js/app/ui/modules/state/model.js": "./assets/js/app/ui/modules/state/model.js?v=e2bce0a8409d",
@@ -1255,41 +1258,40 @@
     "./assets/js/app/ui/modules/state/recently-deleted.js": "./assets/js/app/ui/modules/state/recently-deleted.js?v=0495b02fdc63",
     "./assets/js/app/ui/modules/state/replay-report-dialog.js": "./assets/js/app/ui/modules/state/replay-report-dialog.js?v=f714b2f75ae1",
     "./assets/js/app/ui/modules/state/save-anndata-dialog.js": "./assets/js/app/ui/modules/state/save-anndata-dialog.js?v=f21bb182c275",
-    "./assets/js/app/ui/modules/state/saved-states-dialog.js": "./assets/js/app/ui/modules/state/saved-states-dialog.js?v=52aeef41b228",
-    "./assets/js/app/ui/modules/state/search.js": "./assets/js/app/ui/modules/state/search.js?v=d5e299b50714",
-    "./assets/js/app/ui/modules/state/share-dialog.js": "./assets/js/app/ui/modules/state/share-dialog.js?v=e91f11dd314b",
+    "./assets/js/app/ui/modules/state/saved-states-dialog.js": "./assets/js/app/ui/modules/state/saved-states-dialog.js?v=b805b1e6d102",
+    "./assets/js/app/ui/modules/state/search.js": "./assets/js/app/ui/modules/state/search.js?v=936be9979118",
+    "./assets/js/app/ui/modules/state/share-dialog.js": "./assets/js/app/ui/modules/state/share-dialog.js?v=2a3e45e0aab9",
     "./assets/js/app/ui/modules/state/share.js": "./assets/js/app/ui/modules/state/share.js?v=59ea2d725c22",
     "./assets/js/app/ui/modules/state/shared.js": "./assets/js/app/ui/modules/state/shared.js?v=17a563403f28",
     "./assets/js/app/ui/modules/state/step-details.js": "./assets/js/app/ui/modules/state/step-details.js?v=f7dd18682141",
     "./assets/js/app/ui/modules/state/tour.js": "./assets/js/app/ui/modules/state/tour.js?v=3436a6201f17",
     "./assets/js/app/ui/modules/state/workflow-banner.js": "./assets/js/app/ui/modules/state/workflow-banner.js?v=65c4024a2265",
     "./assets/js/app/ui/modules/stats-display.js": "./assets/js/app/ui/modules/stats-display.js?v=17b60f51006e",
-    "./assets/js/app/ui/modules/subsample-control.js": "./assets/js/app/ui/modules/subsample-control.js?v=546590c253a3",
+    "./assets/js/app/ui/modules/subsample-control.js": "./assets/js/app/ui/modules/subsample-control.js?v=6425a39d5023",
     "./assets/js/app/ui/modules/tissue-controls.js": "./assets/js/app/ui/modules/tissue-controls.js?v=b800ad6a19f6",
     "./assets/js/app/ui/modules/tissue-offers.js": "./assets/js/app/ui/modules/tissue-offers.js?v=a59e090e3b50",
-    "./assets/js/app/ui/modules/velocity-overlay-controls.js": "./assets/js/app/ui/modules/velocity-overlay-controls.js?v=fba75cb6ec10",
-    "./assets/js/app/ui/modules/view-controls.js": "./assets/js/app/ui/modules/view-controls.js?v=95860b525ab8",
+    "./assets/js/app/ui/modules/velocity-overlay-controls.js": "./assets/js/app/ui/modules/velocity-overlay-controls.js?v=0e141f4077d8",
+    "./assets/js/app/ui/modules/view-controls.js": "./assets/js/app/ui/modules/view-controls.js?v=bb19dbbdf2d8",
     "./assets/js/app/ui/modules/visualization-reset.js": "./assets/js/app/ui/modules/visualization-reset.js?v=fda346a1785b",
-    "./assets/js/app/ui/onboarding/index.js": "./assets/js/app/ui/onboarding/index.js?v=670ac4137636",
+    "./assets/js/app/ui/onboarding/index.js": "./assets/js/app/ui/onboarding/index.js?v=be20d426dfa8",
     "./assets/js/app/ui/onboarding/keyboard-shortcuts.js": "./assets/js/app/ui/onboarding/keyboard-shortcuts.js?v=2bb9a7a967a0",
-    "./assets/js/app/ui/onboarding/quotes.js": "./assets/js/app/ui/onboarding/quotes.js?v=252d3d2bc22e",
     "./assets/js/app/ui/onboarding/shortcut-table.js": "./assets/js/app/ui/onboarding/shortcut-table.js?v=9de5ea1d3a82",
-    "./assets/js/app/ui/onboarding/start-ways.js": "./assets/js/app/ui/onboarding/start-ways.js?v=a115fa141d3b",
-    "./assets/js/app/ui/onboarding/start-window.js": "./assets/js/app/ui/onboarding/start-window.js?v=8dd8369a6fa5",
+    "./assets/js/app/ui/onboarding/start-ways.js": "./assets/js/app/ui/onboarding/start-ways.js?v=2684206d3b9d",
+    "./assets/js/app/ui/onboarding/start.js": "./assets/js/app/ui/onboarding/start.js?v=b6d2853965c9",
     "./assets/js/app/ui/pointer-capture.js": "./assets/js/app/ui/pointer-capture.js?v=fdf7e58135c5",
     "./assets/js/app/ui/row-reorder.js": "./assets/js/app/ui/row-reorder.js?v=05ea7444368e",
-    "./assets/js/app/unkept-work-guard.js": "./assets/js/app/unkept-work-guard.js?v=dfb50c1b8736",
+    "./assets/js/app/unkept-work-guard.js": "./assets/js/app/unkept-work-guard.js?v=978388f5ce43",
     "./assets/js/app/unplaced-cells-notice.js": "./assets/js/app/unplaced-cells-notice.js?v=16071e1ab795",
     "./assets/js/app/url-state.js": "./assets/js/app/url-state.js?v=a6d409f4828c",
     "./assets/js/app/utils/categorical-ops.js": "./assets/js/app/utils/categorical-ops.js?v=19181078b6a2",
     "./assets/js/app/utils/category-order.js": "./assets/js/app/utils/category-order.js?v=49bf7cb5b8cc",
     "./assets/js/app/utils/category-state.js": "./assets/js/app/utils/category-state.js?v=b32640ede074",
     "./assets/js/app/utils/category-visibility-text.js": "./assets/js/app/utils/category-visibility-text.js?v=c7b7e2ece471",
-    "./assets/js/app/utils/clipboard.js": "./assets/js/app/utils/clipboard.js?v=9457462f388d",
+    "./assets/js/app/utils/clipboard.js": "./assets/js/app/utils/clipboard.js?v=2280afdd1dfd",
     "./assets/js/app/utils/control-availability.js": "./assets/js/app/utils/control-availability.js?v=0d72dd4da796",
     "./assets/js/app/utils/control-readout.js": "./assets/js/app/utils/control-readout.js?v=2a29b2189a53",
     "./assets/js/app/utils/dom-id.js": "./assets/js/app/utils/dom-id.js?v=b294b55b9830",
-    "./assets/js/app/utils/dom-utils.js": "./assets/js/app/utils/dom-utils.js?v=7b47e737254d",
+    "./assets/js/app/utils/dom-utils.js": "./assets/js/app/utils/dom-utils.js?v=9a647cc2b191",
     "./assets/js/app/utils/download.js": "./assets/js/app/utils/download.js?v=9ffebacf6c01",
     "./assets/js/app/utils/event-emitter.js": "./assets/js/app/utils/event-emitter.js?v=20a0a17689ea",
     "./assets/js/app/utils/field-constants.js": "./assets/js/app/utils/field-constants.js?v=773a75b990bd",
@@ -1297,9 +1299,9 @@
     "./assets/js/app/utils/field-names.js": "./assets/js/app/utils/field-names.js?v=2ea6cd025254",
     "./assets/js/app/utils/field-registry.js": "./assets/js/app/utils/field-registry.js?v=7f5474871248",
     "./assets/js/app/utils/field-roles.js": "./assets/js/app/utils/field-roles.js?v=08aa064fd372",
-    "./assets/js/app/utils/gene-lookup.js": "./assets/js/app/utils/gene-lookup.js?v=84dad1ab43a4",
+    "./assets/js/app/utils/gene-lookup.js": "./assets/js/app/utils/gene-lookup.js?v=d27fd4731a40",
     "./assets/js/app/utils/intent-prefetch.js": "./assets/js/app/utils/intent-prefetch.js?v=d173d9739369",
-    "./assets/js/app/utils/label-utils.js": "./assets/js/app/utils/label-utils.js?v=c1891b5aa443",
+    "./assets/js/app/utils/label-utils.js": "./assets/js/app/utils/label-utils.js?v=9bf50d1343f8",
     "./assets/js/app/utils/local-dev.js": "./assets/js/app/utils/local-dev.js?v=fef3d0e8c2ac",
     "./assets/js/app/utils/number-utils.js": "./assets/js/app/utils/number-utils.js?v=f1870bc167ac",
     "./assets/js/app/utils/other-modality.js": "./assets/js/app/utils/other-modality.js?v=da41b30aa061",
@@ -1322,16 +1324,16 @@
     "./assets/js/app/viewer-host/pointer-delivery.js": "./assets/js/app/viewer-host/pointer-delivery.js?v=dd23e4360dc5",
     "./assets/js/app/viewer-host/results.js": "./assets/js/app/viewer-host/results.js?v=c097f9d92f51",
     "./assets/js/app/worker-pool/frame-watch.js": "./assets/js/app/worker-pool/frame-watch.js?v=b401d36a9dab",
-    "./assets/js/app/worker-pool/kernel-run.js": "./assets/js/app/worker-pool/kernel-run.js?v=1d18acde4345",
+    "./assets/js/app/worker-pool/kernel-run.js": "./assets/js/app/worker-pool/kernel-run.js?v=f54a6d695767",
     "./assets/js/app/worker-pool/pace-measure.js": "./assets/js/app/worker-pool/pace-measure.js?v=410727feb2b1",
     "./assets/js/app/worker-pool/pool-worker.js": "./assets/js/app/worker-pool/pool-worker.js?v=73e659463422",
     "./assets/js/app/worker-pool/task-types.js": "./assets/js/app/worker-pool/task-types.js?v=645c8e1e977f",
-    "./assets/js/app/worker-pool/worker-pool.js": "./assets/js/app/worker-pool/worker-pool.js?v=6775a5da4e3d",
+    "./assets/js/app/worker-pool/worker-pool.js": "./assets/js/app/worker-pool/worker-pool.js?v=018d1ecc5194",
     "./assets/js/data/anndata-cellucid-metadata.js": "./assets/js/data/anndata-cellucid-metadata.js?v=8e35b8766fe7",
-    "./assets/js/data/anndata-file-source.js": "./assets/js/data/anndata-file-source.js?v=132220d2e648",
+    "./assets/js/data/anndata-file-source.js": "./assets/js/data/anndata-file-source.js?v=efd75e202337",
     "./assets/js/data/anndata-provider.js": "./assets/js/data/anndata-provider.js?v=350ac1324ecd",
-    "./assets/js/data/anndata-reader-client.js": "./assets/js/data/anndata-reader-client.js?v=10ebd33dedb9",
-    "./assets/js/data/anndata-reader-worker.js": "./assets/js/data/anndata-reader-worker.js?v=df7cba21246e",
+    "./assets/js/data/anndata-reader-client.js": "./assets/js/data/anndata-reader-client.js?v=76f0861700a8",
+    "./assets/js/data/anndata-reader-worker.js": "./assets/js/data/anndata-reader-worker.js?v=e98e6652ee11",
     "./assets/js/data/anndata-storage.js": "./assets/js/data/anndata-storage.js?v=df3afdb86b88",
     "./assets/js/data/anndata-value-kinds.js": "./assets/js/data/anndata-value-kinds.js?v=75d1ddc831bb",
     "./assets/js/data/anndata/cell-maps.js": "./assets/js/data/anndata/cell-maps.js?v=9304be5c71fa",
@@ -1350,13 +1352,13 @@
     "./assets/js/data/anndata/folder-samples.js": "./assets/js/data/anndata/folder-samples.js?v=622a2e4b86eb",
     "./assets/js/data/anndata/graph-lines.js": "./assets/js/data/anndata/graph-lines.js?v=4600917cc1cb",
     "./assets/js/data/anndata/grouping-names.js": "./assets/js/data/anndata/grouping-names.js?v=25172a0c4896",
-    "./assets/js/data/anndata/kept-column-index.js": "./assets/js/data/anndata/kept-column-index.js?v=fd8af731bdf2",
+    "./assets/js/data/anndata/kept-column-index.js": "./assets/js/data/anndata/kept-column-index.js?v=3aea0fa01613",
     "./assets/js/data/anndata/log1p-evidence.js": "./assets/js/data/anndata/log1p-evidence.js?v=98ec025dba43",
     "./assets/js/data/anndata/matrix-access.js": "./assets/js/data/anndata/matrix-access.js?v=6593bdbe1d07",
     "./assets/js/data/anndata/missing-parts.js": "./assets/js/data/anndata/missing-parts.js?v=a980e214dd0a",
     "./assets/js/data/anndata/normalized-layers.js": "./assets/js/data/anndata/normalized-layers.js?v=8959e5fea58c",
     "./assets/js/data/anndata/older-layouts.js": "./assets/js/data/anndata/older-layouts.js?v=66ed29e3b1c7",
-    "./assets/js/data/anndata/open.js": "./assets/js/data/anndata/open.js?v=c1f62ebb256e",
+    "./assets/js/data/anndata/open.js": "./assets/js/data/anndata/open.js?v=542c296c1b28",
     "./assets/js/data/anndata/paga-record.js": "./assets/js/data/anndata/paga-record.js?v=d75a5838bed3",
     "./assets/js/data/anndata/positions.js": "./assets/js/data/anndata/positions.js?v=506543910de6",
     "./assets/js/data/anndata/prefix-column-index.js": "./assets/js/data/anndata/prefix-column-index.js?v=425d98f7f375",
@@ -1381,7 +1383,7 @@
     "./assets/js/data/anndata/reader/matrices.js": "./assets/js/data/anndata/reader/matrices.js?v=52e00516666e",
     "./assets/js/data/anndata/reader/matrix-pass.js": "./assets/js/data/anndata/reader/matrix-pass.js?v=7d7a1fc6bf78",
     "./assets/js/data/anndata/reader/matrix-rows.js": "./assets/js/data/anndata/reader/matrix-rows.js?v=9693818f2aad",
-    "./assets/js/data/anndata/reader/mounted.js": "./assets/js/data/anndata/reader/mounted.js?v=8d0d974f4eee",
+    "./assets/js/data/anndata/reader/mounted.js": "./assets/js/data/anndata/reader/mounted.js?v=b189dbea524d",
     "./assets/js/data/anndata/reader/named-totals.js": "./assets/js/data/anndata/reader/named-totals.js?v=af0c38ec3cc8",
     "./assets/js/data/anndata/reader/names.js": "./assets/js/data/anndata/reader/names.js?v=bbe8726aba06",
     "./assets/js/data/anndata/reader/normalized.js": "./assets/js/data/anndata/reader/normalized.js?v=fd18fd5f30b8",
@@ -1394,20 +1396,20 @@
     "./assets/js/data/anndata/reserved-names.js": "./assets/js/data/anndata/reserved-names.js?v=69dd4462b2ca",
     "./assets/js/data/anndata/sparse.js": "./assets/js/data/anndata/sparse.js?v=a81e7da72500",
     "./assets/js/data/anndata/structure-homes.js": "./assets/js/data/anndata/structure-homes.js?v=4d3fcc2ad38e",
-    "./assets/js/data/anndata/subsample-plan.js": "./assets/js/data/anndata/subsample-plan.js?v=65c3429d5e46",
+    "./assets/js/data/anndata/subsample-plan.js": "./assets/js/data/anndata/subsample-plan.js?v=3be679e08330",
     "./assets/js/data/anndata/subset-entries.js": "./assets/js/data/anndata/subset-entries.js?v=c4ea4dddf04b",
     "./assets/js/data/anndata/transcode/anndata-model.js": "./assets/js/data/anndata/transcode/anndata-model.js?v=86c59c415cb1",
     "./assets/js/data/anndata/transcode/entries.js": "./assets/js/data/anndata/transcode/entries.js?v=db0acd489b39",
     "./assets/js/data/anndata/transcode/index.js": "./assets/js/data/anndata/transcode/index.js?v=3ca558dc8064",
     "./assets/js/data/anndata/transcode/joined-samples.js": "./assets/js/data/anndata/transcode/joined-samples.js?v=281a6c25c18c",
-    "./assets/js/data/anndata/transcode/kept-code-fingerprints.js": "./assets/js/data/anndata/transcode/kept-code-fingerprints.js?v=0caa0dae91b8",
+    "./assets/js/data/anndata/transcode/kept-code-fingerprints.js": "./assets/js/data/anndata/transcode/kept-code-fingerprints.js?v=d99faa18f2e1",
     "./assets/js/data/anndata/transcode/kept-format.js": "./assets/js/data/anndata/transcode/kept-format.js?v=62bef336ce2f",
     "./assets/js/data/anndata/transcode/kept-journal.js": "./assets/js/data/anndata/transcode/kept-journal.js?v=24f7f6a1e533",
     "./assets/js/data/anndata/transcode/kept-store.js": "./assets/js/data/anndata/transcode/kept-store.js?v=ecc1812ac411",
     "./assets/js/data/anndata/transcode/large-chunks.js": "./assets/js/data/anndata/transcode/large-chunks.js?v=52da6e41d939",
     "./assets/js/data/anndata/transcode/later-matrix.js": "./assets/js/data/anndata/transcode/later-matrix.js?v=60e7ab60244b",
     "./assets/js/data/anndata/transcode/matrix-market-droplets.js": "./assets/js/data/anndata/transcode/matrix-market-droplets.js?v=24b24582b8ad",
-    "./assets/js/data/anndata/transcode/matrix-market-lists.js": "./assets/js/data/anndata/transcode/matrix-market-lists.js?v=4757acf883c7",
+    "./assets/js/data/anndata/transcode/matrix-market-lists.js": "./assets/js/data/anndata/transcode/matrix-market-lists.js?v=bb4aafe66dad",
     "./assets/js/data/anndata/transcode/matrix-market.js": "./assets/js/data/anndata/transcode/matrix-market.js?v=1d3e099342ca",
     "./assets/js/data/anndata/transcode/parquet-table.js": "./assets/js/data/anndata/transcode/parquet-table.js?v=5619a0017054",
     "./assets/js/data/anndata/transcode/priority.js": "./assets/js/data/anndata/transcode/priority.js?v=eb32801693c9",
@@ -1425,7 +1427,7 @@
     "./assets/js/data/anndata/transcode/sce.js": "./assets/js/data/anndata/transcode/sce.js?v=9104c957d990",
     "./assets/js/data/anndata/transcode/session.js": "./assets/js/data/anndata/transcode/session.js?v=2e29d9210139",
     "./assets/js/data/anndata/transcode/seurat.js": "./assets/js/data/anndata/transcode/seurat.js?v=5d3f655c35aa",
-    "./assets/js/data/anndata/transcode/space.js": "./assets/js/data/anndata/transcode/space.js?v=d29808d94f05",
+    "./assets/js/data/anndata/transcode/space.js": "./assets/js/data/anndata/transcode/space.js?v=f3a0d41b022a",
     "./assets/js/data/anndata/transcode/store-samples.js": "./assets/js/data/anndata/transcode/store-samples.js?v=cd82cc34af56",
     "./assets/js/data/anndata/transcode/tables.js": "./assets/js/data/anndata/transcode/tables.js?v=91ae242b6e58",
     "./assets/js/data/anndata/transcode/zarr-writer.js": "./assets/js/data/anndata/transcode/zarr-writer.js?v=d09faaaf4aff",
@@ -1468,7 +1470,7 @@
     "./assets/js/data/anndata/write/records.js": "./assets/js/data/anndata/write/records.js?v=500ef73b5b0e",
     "./assets/js/data/anndata/write/table-names.js": "./assets/js/data/anndata/write/table-names.js?v=2992cb1a3783",
     "./assets/js/data/barcodes.js": "./assets/js/data/barcodes.js?v=3702e3dcef2a",
-    "./assets/js/data/base-anndata-adapter.js": "./assets/js/data/base-anndata-adapter.js?v=24954f05ac1e",
+    "./assets/js/data/base-anndata-adapter.js": "./assets/js/data/base-anndata-adapter.js?v=2de9d595463c",
     "./assets/js/data/byte-range-cache-client.js": "./assets/js/data/byte-range-cache-client.js?v=9991b8199dab",
     "./assets/js/data/byte-range-cache-worker.js": "./assets/js/data/byte-range-cache-worker.js?v=dcf9bdcbf48b",
     "./assets/js/data/byte-range-cache.js": "./assets/js/data/byte-range-cache.js?v=c6d650495691",
@@ -1492,10 +1494,10 @@
     "./assets/js/data/data-mapping-candidates.js": "./assets/js/data/data-mapping-candidates.js?v=5e22f9acaa7d",
     "./assets/js/data/data-mapping.js": "./assets/js/data/data-mapping.js?v=ab13ea097ce2",
     "./assets/js/data/data-source-manager.js": "./assets/js/data/data-source-manager.js?v=bb4c03985883",
-    "./assets/js/data/data-source.js": "./assets/js/data/data-source.js?v=5a37d6f8d94d",
+    "./assets/js/data/data-source.js": "./assets/js/data/data-source.js?v=59676d7d5b95",
     "./assets/js/data/dataset-lifecycle-errors.js": "./assets/js/data/dataset-lifecycle-errors.js?v=79b4389c3b93",
     "./assets/js/data/dataset-mapping.js": "./assets/js/data/dataset-mapping.js?v=b6f8834b2909",
-    "./assets/js/data/dimension-manager.js": "./assets/js/data/dimension-manager.js?v=e63153905f6b",
+    "./assets/js/data/dimension-manager.js": "./assets/js/data/dimension-manager.js?v=f40c3edac3c8",
     "./assets/js/data/discovered-categories.js": "./assets/js/data/discovered-categories.js?v=0d26f0efd912",
     "./assets/js/data/display-transform.js": "./assets/js/data/display-transform.js?v=138670d343a4",
     "./assets/js/data/distinct-colors.js": "./assets/js/data/distinct-colors.js?v=aafea1e2a609",
@@ -1515,16 +1517,16 @@
     "./assets/js/data/gene-sets/gene-set-files.js": "./assets/js/data/gene-sets/gene-set-files.js?v=02dbe4a21f24",
     "./assets/js/data/gene-sets/gmt.js": "./assets/js/data/gene-sets/gmt.js?v=302bc149b6c4",
     "./assets/js/data/host-link-memory.js": "./assets/js/data/host-link-memory.js?v=4cf7ebcd99c2",
-    "./assets/js/data/input-formats.js": "./assets/js/data/input-formats.js?v=45df26a7a528",
-    "./assets/js/data/kept/catalog.js": "./assets/js/data/kept/catalog.js?v=469929428c56",
+    "./assets/js/data/input-formats.js": "./assets/js/data/input-formats.js?v=965c1d404463",
+    "./assets/js/data/kept/catalog.js": "./assets/js/data/kept/catalog.js?v=efed1ea7c060",
     "./assets/js/data/kept/code-cache.js": "./assets/js/data/kept/code-cache.js?v=3608b632ea42",
-    "./assets/js/data/kept/computed-format.js": "./assets/js/data/kept/computed-format.js?v=e2ce22ac2520",
+    "./assets/js/data/kept/computed-format.js": "./assets/js/data/kept/computed-format.js?v=753237d46e34",
     "./assets/js/data/kept/computed-results.js": "./assets/js/data/kept/computed-results.js?v=b77c9d6db438",
-    "./assets/js/data/kept/computed-store.js": "./assets/js/data/kept/computed-store.js?v=6709ace42abc",
+    "./assets/js/data/kept/computed-store.js": "./assets/js/data/kept/computed-store.js?v=32123f12eb70",
     "./assets/js/data/kept/handoff.js": "./assets/js/data/kept/handoff.js?v=cbe0f8333bf3",
-    "./assets/js/data/kept/kept-parts.js": "./assets/js/data/kept/kept-parts.js?v=0e06d867ce81",
-    "./assets/js/data/kept/library-files.js": "./assets/js/data/kept/library-files.js?v=a210288ed899",
-    "./assets/js/data/kept/link-copies.js": "./assets/js/data/kept/link-copies.js?v=3d084fa7319d",
+    "./assets/js/data/kept/kept-parts.js": "./assets/js/data/kept/kept-parts.js?v=d94844b6303b",
+    "./assets/js/data/kept/library-files.js": "./assets/js/data/kept/library-files.js?v=883186d3c5e8",
+    "./assets/js/data/kept/link-copies.js": "./assets/js/data/kept/link-copies.js?v=91054376d4b9",
     "./assets/js/data/kept/locks.js": "./assets/js/data/kept/locks.js?v=e0c2482f8d89",
     "./assets/js/data/kept/not-made.js": "./assets/js/data/kept/not-made.js?v=3586ac524a4f",
     "./assets/js/data/kept/result-code.js": "./assets/js/data/kept/result-code.js?v=fbc5bcc65f1b",
@@ -1533,9 +1535,9 @@
     "./assets/js/data/latent-outliers.js": "./assets/js/data/latent-outliers.js?v=ab0fadf77785",
     "./assets/js/data/layout-reasons.js": "./assets/js/data/layout-reasons.js?v=44155564709e",
     "./assets/js/data/library-sizes.js": "./assets/js/data/library-sizes.js?v=8c1ff364ca3d",
-    "./assets/js/data/library/catalog.js": "./assets/js/data/library/catalog.js?v=dad5b3f3821f",
+    "./assets/js/data/library/catalog.js": "./assets/js/data/library/catalog.js?v=8d32b2eb451c",
     "./assets/js/data/library/celltypist-model.js": "./assets/js/data/library/celltypist-model.js?v=daac65248dc1",
-    "./assets/js/data/library/common-names.js": "./assets/js/data/library/common-names.js?v=026a5a4387ae",
+    "./assets/js/data/library/common-names.js": "./assets/js/data/library/common-names.js?v=473dc8640f7e",
     "./assets/js/data/library/dataset-common-names.js": "./assets/js/data/library/dataset-common-names.js?v=100ab4a11eb2",
     "./assets/js/data/library/droplets.js": "./assets/js/data/library/droplets.js?v=ba0938e824f3",
     "./assets/js/data/library/gene-aliases.js": "./assets/js/data/library/gene-aliases.js?v=a26fd978995c",
@@ -1547,7 +1549,7 @@
     "./assets/js/data/library/kinds.js": "./assets/js/data/library/kinds.js?v=95386891b3a9",
     "./assets/js/data/library/library-address.js": "./assets/js/data/library/library-address.js?v=5b63ed498854",
     "./assets/js/data/library/library-genes.js": "./assets/js/data/library/library-genes.js?v=64034c88f020",
-    "./assets/js/data/library/library-refused.js": "./assets/js/data/library/library-refused.js?v=21864eca71b8",
+    "./assets/js/data/library/library-refused.js": "./assets/js/data/library/library-refused.js?v=0db0e1c5e39e",
     "./assets/js/data/library/library-value.js": "./assets/js/data/library/library-value.js?v=56c01c30e8a6",
     "./assets/js/data/library/library-words.js": "./assets/js/data/library/library-words.js?v=655c14a2bb85",
     "./assets/js/data/library/ligand-receptor.js": "./assets/js/data/library/ligand-receptor.js?v=b008b56b64e7",
@@ -1562,16 +1564,16 @@
     "./assets/js/data/library/own-text.js": "./assets/js/data/library/own-text.js?v=886aa995c57e",
     "./assets/js/data/library/pickle.js": "./assets/js/data/library/pickle.js?v=37084f67ac44",
     "./assets/js/data/library/same-gene.js": "./assets/js/data/library/same-gene.js?v=6f0d73d3193b",
-    "./assets/js/data/library/store.js": "./assets/js/data/library/store.js?v=d2b0e421a836",
+    "./assets/js/data/library/store.js": "./assets/js/data/library/store.js?v=121591615b1b",
     "./assets/js/data/library/table-text.js": "./assets/js/data/library/table-text.js?v=02d043b12ee0",
-    "./assets/js/data/link-copy.js": "./assets/js/data/link-copy.js?v=7dc46690f56d",
-    "./assets/js/data/link-source.js": "./assets/js/data/link-source.js?v=98106b2e23fb",
+    "./assets/js/data/link-copy.js": "./assets/js/data/link-copy.js?v=6ca14a47ece9",
+    "./assets/js/data/link-source.js": "./assets/js/data/link-source.js?v=01fb8f94c451",
     "./assets/js/data/linked-file.js": "./assets/js/data/linked-file.js?v=516c0798b827",
     "./assets/js/data/listed-stores.js": "./assets/js/data/listed-stores.js?v=a25dc35e2e77",
     "./assets/js/data/local-demo-source.js": "./assets/js/data/local-demo-source.js?v=7fa99f057b9c",
     "./assets/js/data/local-folder.js": "./assets/js/data/local-folder.js?v=5bf7c6572d73",
     "./assets/js/data/local-user-source.js": "./assets/js/data/local-user-source.js?v=e742851a8508",
-    "./assets/js/data/matrix-market-files.js": "./assets/js/data/matrix-market-files.js?v=dccc4b379355",
+    "./assets/js/data/matrix-market-files.js": "./assets/js/data/matrix-market-files.js?v=0b6e0afea75f",
     "./assets/js/data/memory-budget.js": "./assets/js/data/memory-budget.js?v=a01a6a532723",
     "./assets/js/data/memory-census.js": "./assets/js/data/memory-census.js?v=e59389c8527d",
     "./assets/js/data/metadata-load-contract.js": "./assets/js/data/metadata-load-contract.js?v=4cce3e379d95",
@@ -1579,36 +1581,36 @@
     "./assets/js/data/obsm-column-fields.js": "./assets/js/data/obsm-column-fields.js?v=eae7e51c5810",
     "./assets/js/data/open-cells-work.js": "./assets/js/data/open-cells-work.js?v=4333f2ce734c",
     "./assets/js/data/opening-cost.js": "./assets/js/data/opening-cost.js?v=ba3befc29c12",
-    "./assets/js/data/opening-progress.js": "./assets/js/data/opening-progress.js?v=6c68b5700409",
+    "./assets/js/data/opening-progress.js": "./assets/js/data/opening-progress.js?v=3313bcc00fe5",
     "./assets/js/data/opening-rest.js": "./assets/js/data/opening-rest.js?v=8b2b29735779",
     "./assets/js/data/outlier-quantile-source.js": "./assets/js/data/outlier-quantile-source.js?v=064807e364cd",
     "./assets/js/data/palettes.js": "./assets/js/data/palettes.js?v=840b92a713a7",
     "./assets/js/data/position-layout.js": "./assets/js/data/position-layout.js?v=8371c2bd46fc",
     "./assets/js/data/raw-droplets-files.js": "./assets/js/data/raw-droplets-files.js?v=7b27447bd778",
-    "./assets/js/data/read-activity-log.js": "./assets/js/data/read-activity-log.js?v=baf33d200a08",
+    "./assets/js/data/read-activity-log.js": "./assets/js/data/read-activity-log.js?v=7c65b3cfe1a5",
     "./assets/js/data/receptor-samples.js": "./assets/js/data/receptor-samples.js?v=15e38c27a30c",
     "./assets/js/data/receptors.js": "./assets/js/data/receptors.js?v=ee6e6e7de961",
-    "./assets/js/data/refusals-in-brief.js": "./assets/js/data/refusals-in-brief.js?v=6e907813d9a3",
-    "./assets/js/data/remote-source.js": "./assets/js/data/remote-source.js?v=68cd58ad28fc",
+    "./assets/js/data/refusals-in-brief.js": "./assets/js/data/refusals-in-brief.js?v=02df4138576c",
+    "./assets/js/data/remote-source.js": "./assets/js/data/remote-source.js?v=ccfe5000c127",
     "./assets/js/data/representation-names.js": "./assets/js/data/representation-names.js?v=181cf4eade5d",
     "./assets/js/data/sample-catalog-config.js": "./assets/js/data/sample-catalog-config.js?v=db86bb9c730f",
     "./assets/js/data/served-anndata.js": "./assets/js/data/served-anndata.js?v=4c7d59819f56",
     "./assets/js/data/served-catalog.js": "./assets/js/data/served-catalog.js?v=30811655c0ae",
-    "./assets/js/data/sources/access.js": "./assets/js/data/sources/access.js?v=1113dbb59055",
-    "./assets/js/data/sources/anndata-catalog.js": "./assets/js/data/sources/anndata-catalog.js?v=f97e26646f27",
+    "./assets/js/data/sources/access.js": "./assets/js/data/sources/access.js?v=b011ed5ce3bf",
+    "./assets/js/data/sources/anndata-catalog.js": "./assets/js/data/sources/anndata-catalog.js?v=815632b35a51",
     "./assets/js/data/sources/api-request.js": "./assets/js/data/sources/api-request.js?v=2bdb98feb780",
     "./assets/js/data/sources/auth/callback-page.js": "./assets/js/data/sources/auth/callback-page.js?v=c4f1034e1015",
-    "./assets/js/data/sources/auth/google-window-page.js": "./assets/js/data/sources/auth/google-window-page.js?v=f1034466d434",
+    "./assets/js/data/sources/auth/google-window-page.js": "./assets/js/data/sources/auth/google-window-page.js?v=69e8d33f4fed",
     "./assets/js/data/sources/auth/google-window.js": "./assets/js/data/sources/auth/google-window.js?v=e4fa515a02d4",
-    "./assets/js/data/sources/auth/google.js": "./assets/js/data/sources/auth/google.js?v=90e5a34ec4dc",
-    "./assets/js/data/sources/auth/microsoft.js": "./assets/js/data/sources/auth/microsoft.js?v=e8fa254744b0",
-    "./assets/js/data/sources/auth/page-context.js": "./assets/js/data/sources/auth/page-context.js?v=abbd762f3c36",
+    "./assets/js/data/sources/auth/google.js": "./assets/js/data/sources/auth/google.js?v=cef09d347a96",
+    "./assets/js/data/sources/auth/microsoft.js": "./assets/js/data/sources/auth/microsoft.js?v=2c75c691063e",
+    "./assets/js/data/sources/auth/page-context.js": "./assets/js/data/sources/auth/page-context.js?v=a0dff489e4fb",
     "./assets/js/data/sources/auth/pkce.js": "./assets/js/data/sources/auth/pkce.js?v=d1b908dc2857",
     "./assets/js/data/sources/auth/sign-in.js": "./assets/js/data/sources/auth/sign-in.js?v=dbe3571e6c9c",
     "./assets/js/data/sources/auth/token-store.js": "./assets/js/data/sources/auth/token-store.js?v=57fc52ef6b6e",
     "./assets/js/data/sources/auth/window-link.js": "./assets/js/data/sources/auth/window-link.js?v=66f69d15cc6a",
     "./assets/js/data/sources/link-read-targets.js": "./assets/js/data/sources/link-read-targets.js?v=335ccca47290",
-    "./assets/js/data/sources/provider-config.js": "./assets/js/data/sources/provider-config.js?v=97e38183ce68",
+    "./assets/js/data/sources/provider-config.js": "./assets/js/data/sources/provider-config.js?v=cef0769d10d6",
     "./assets/js/data/sources/providers/cellxgene.js": "./assets/js/data/sources/providers/cellxgene.js?v=779d09d8b1a5",
     "./assets/js/data/sources/providers/dropbox.js": "./assets/js/data/sources/providers/dropbox.js?v=2a20e9992bbe",
     "./assets/js/data/sources/providers/figshare.js": "./assets/js/data/sources/providers/figshare.js?v=8483066adde6",
@@ -1620,7 +1622,7 @@
     "./assets/js/data/sources/providers/onedrive.js": "./assets/js/data/sources/providers/onedrive.js?v=244d3f0c7914",
     "./assets/js/data/sources/providers/zenodo.js": "./assets/js/data/sources/providers/zenodo.js?v=09367e2e46e8",
     "./assets/js/data/sources/registry.js": "./assets/js/data/sources/registry.js?v=753e5509dac4",
-    "./assets/js/data/sources/remote-file.js": "./assets/js/data/sources/remote-file.js?v=3ee075260b1d",
+    "./assets/js/data/sources/remote-file.js": "./assets/js/data/sources/remote-file.js?v=841cce9139f5",
     "./assets/js/data/sources/store-identity.js": "./assets/js/data/sources/store-identity.js?v=982079469d5a",
     "./assets/js/data/sparse-column-index.js": "./assets/js/data/sparse-column-index.js?v=1d7d101a0ca8",
     "./assets/js/data/subsample.js": "./assets/js/data/subsample.js?v=4207b7016277",
@@ -1628,13 +1630,13 @@
     "./assets/js/data/transfer-log.js": "./assets/js/data/transfer-log.js?v=f996e04a9ee9",
     "./assets/js/data/unplaced-cells.js": "./assets/js/data/unplaced-cells.js?v=963d12220b0f",
     "./assets/js/data/vector-field-manager.js": "./assets/js/data/vector-field-manager.js?v=4bfddc623f3d",
-    "./assets/js/data/viewer-channel.js": "./assets/js/data/viewer-channel.js?v=2e30aee23be8",
+    "./assets/js/data/viewer-channel.js": "./assets/js/data/viewer-channel.js?v=61f3145d0e4f",
     "./assets/js/data/viewer-embed.js": "./assets/js/data/viewer-embed.js?v=ea1708bec73f",
-    "./assets/js/data/viewer-host-source.js": "./assets/js/data/viewer-host-source.js?v=8ca9dac5bd20",
-    "./assets/js/data/viewer-protocol.js": "./assets/js/data/viewer-protocol.js?v=877201181d08",
-    "./assets/js/data/whole-download.js": "./assets/js/data/whole-download.js?v=62fb91cbe37b",
+    "./assets/js/data/viewer-host-source.js": "./assets/js/data/viewer-host-source.js?v=892fd3988407",
+    "./assets/js/data/viewer-protocol.js": "./assets/js/data/viewer-protocol.js?v=1b5f6f4f8ebc",
+    "./assets/js/data/whole-download.js": "./assets/js/data/whole-download.js?v=590cd4dce336",
     "./assets/js/data/whole-read-notice.js": "./assets/js/data/whole-read-notice.js?v=dd12e496ee07",
-    "./assets/js/dev/benchmark.js": "./assets/js/dev/benchmark.js?v=b7b47a8a547a",
+    "./assets/js/dev/benchmark.js": "./assets/js/dev/benchmark.js?v=fe16198fac01",
     "./assets/js/formats/hdf5/binary.js": "./assets/js/formats/hdf5/binary.js?v=01d80c490831",
     "./assets/js/formats/hdf5/btree-v1.js": "./assets/js/formats/hdf5/btree-v1.js?v=38beb5697baa",
     "./assets/js/formats/hdf5/btree-v2.js": "./assets/js/formats/hdf5/btree-v2.js?v=a4098c3ee6b9",
@@ -1659,19 +1661,19 @@
     "./assets/js/formats/hdf5/read-plan.js": "./assets/js/formats/hdf5/read-plan.js?v=2d0496ef8f49",
     "./assets/js/formats/hdf5/superblock.js": "./assets/js/formats/hdf5/superblock.js?v=9b8160a2c0ac",
     "./assets/js/formats/hdf5/writer.js": "./assets/js/formats/hdf5/writer.js?v=5329c6b6b11f",
-    "./assets/js/formats/io/activity.js": "./assets/js/formats/io/activity.js?v=25cb541fd443",
+    "./assets/js/formats/io/activity.js": "./assets/js/formats/io/activity.js?v=89c890925f19",
     "./assets/js/formats/io/anew.js": "./assets/js/formats/io/anew.js?v=11bdad16aa80",
     "./assets/js/formats/io/byte-cache.js": "./assets/js/formats/io/byte-cache.js?v=b0b49586c4be",
     "./assets/js/formats/io/byte-order.js": "./assets/js/formats/io/byte-order.js?v=bee2c2583350",
     "./assets/js/formats/io/byte-reader.js": "./assets/js/formats/io/byte-reader.js?v=65bfb140d06b",
-    "./assets/js/formats/io/byte-source.js": "./assets/js/formats/io/byte-source.js?v=c30510eff00a",
+    "./assets/js/formats/io/byte-source.js": "./assets/js/formats/io/byte-source.js?v=f177b4a9a2ca",
     "./assets/js/formats/io/decode-pool.js": "./assets/js/formats/io/decode-pool.js?v=67c93fc6796c",
     "./assets/js/formats/io/decode-worker.js": "./assets/js/formats/io/decode-worker.js?v=e149a07312f3",
     "./assets/js/formats/io/decoded-budget.js": "./assets/js/formats/io/decoded-budget.js?v=4cb9e10648b7",
     "./assets/js/formats/io/decoder-choice.js": "./assets/js/formats/io/decoder-choice.js?v=2f1145b0a7f6",
     "./assets/js/formats/io/decoder-memory.js": "./assets/js/formats/io/decoder-memory.js?v=73287e20a2b8",
     "./assets/js/formats/io/host-fetch.js": "./assets/js/formats/io/host-fetch.js?v=614a09116f61",
-    "./assets/js/formats/io/hosts.js": "./assets/js/formats/io/hosts.js?v=d7040106187d",
+    "./assets/js/formats/io/hosts.js": "./assets/js/formats/io/hosts.js?v=dae8530520c5",
     "./assets/js/formats/io/identity.js": "./assets/js/formats/io/identity.js?v=ff2cf2cb4945",
     "./assets/js/formats/io/inflate.js": "./assets/js/formats/io/inflate.js?v=0ac6611d0597",
     "./assets/js/formats/io/link-credentials.js": "./assets/js/formats/io/link-credentials.js?v=79e32bdf2a93",
@@ -1688,8 +1690,8 @@
     "./assets/js/formats/io/shuffle.js": "./assets/js/formats/io/shuffle.js?v=10528c69d50d",
     "./assets/js/formats/io/silence.js": "./assets/js/formats/io/silence.js?v=8bbe7f2003bb",
     "./assets/js/formats/io/sync-access.js": "./assets/js/formats/io/sync-access.js?v=119c19e3ac0a",
-    "./assets/js/formats/io/wasm-codecs.js": "./assets/js/formats/io/wasm-codecs.js?v=54f6a3d79b58",
-    "./assets/js/formats/io/wasm-module.js": "./assets/js/formats/io/wasm-module.js?v=8c228555ddbb",
+    "./assets/js/formats/io/wasm-codecs.js": "./assets/js/formats/io/wasm-codecs.js?v=ab35dad46a4d",
+    "./assets/js/formats/io/wasm-module.js": "./assets/js/formats/io/wasm-module.js?v=77730bf8c18d",
     "./assets/js/formats/io/whole-bytes.js": "./assets/js/formats/io/whole-bytes.js?v=69da51d676fb",
     "./assets/js/formats/parquet/encodings.js": "./assets/js/formats/parquet/encodings.js?v=c06b0179f75d",
     "./assets/js/formats/parquet/errors.js": "./assets/js/formats/parquet/errors.js?v=d93f37c1b0f6",
@@ -1752,16 +1754,16 @@
     "./assets/js/numerics/corrected-counts.js": "./assets/js/numerics/corrected-counts.js?v=f9ac8ff9e812",
     "./assets/js/numerics/det-math.js": "./assets/js/numerics/det-math.js?v=e0bcc3be6bfa",
     "./assets/js/numerics/dsb-values.js": "./assets/js/numerics/dsb-values.js?v=49ada93d91d5",
-    "./assets/js/numerics/engine/chain.js": "./assets/js/numerics/engine/chain.js?v=f8beee4faf7b",
-    "./assets/js/numerics/engine/control.js": "./assets/js/numerics/engine/control.js?v=782a9e7134b0",
+    "./assets/js/numerics/engine/chain.js": "./assets/js/numerics/engine/chain.js?v=616b3b9af63c",
+    "./assets/js/numerics/engine/control.js": "./assets/js/numerics/engine/control.js?v=909678e88275",
     "./assets/js/numerics/engine/gang.js": "./assets/js/numerics/engine/gang.js?v=518c23a0182a",
     "./assets/js/numerics/engine/handoff.js": "./assets/js/numerics/engine/handoff.js?v=6a8358ed38f6",
     "./assets/js/numerics/engine/held.js": "./assets/js/numerics/engine/held.js?v=4258155da314",
-    "./assets/js/numerics/engine/inline.js": "./assets/js/numerics/engine/inline.js?v=3d6486d7e63a",
+    "./assets/js/numerics/engine/inline.js": "./assets/js/numerics/engine/inline.js?v=a7705c398334",
     "./assets/js/numerics/engine/keep.js": "./assets/js/numerics/engine/keep.js?v=ea88c6e8e400",
-    "./assets/js/numerics/engine/layout.js": "./assets/js/numerics/engine/layout.js?v=62e1a9b0880e",
-    "./assets/js/numerics/engine/member.js": "./assets/js/numerics/engine/member.js?v=089b0ae4b4ac",
-    "./assets/js/numerics/engine/scratch.js": "./assets/js/numerics/engine/scratch.js?v=e71e2a77d516",
+    "./assets/js/numerics/engine/layout.js": "./assets/js/numerics/engine/layout.js?v=4d75dfb915e3",
+    "./assets/js/numerics/engine/member.js": "./assets/js/numerics/engine/member.js?v=c17d01f20d61",
+    "./assets/js/numerics/engine/scratch.js": "./assets/js/numerics/engine/scratch.js?v=7e8e5c1a0a35",
     "./assets/js/numerics/engine/share.js": "./assets/js/numerics/engine/share.js?v=a1c48eff0f1f",
     "./assets/js/numerics/enrichment/enrichment-score.js": "./assets/js/numerics/enrichment/enrichment-score.js?v=1d7227f213b1",
     "./assets/js/numerics/enrichment/first-stage.js": "./assets/js/numerics/enrichment/first-stage.js?v=480f393ed791",
@@ -1825,7 +1827,7 @@
     "./assets/js/numerics/pass/tiles.js": "./assets/js/numerics/pass/tiles.js?v=e84d463a1ca3",
     "./assets/js/numerics/pass/values.js": "./assets/js/numerics/pass/values.js?v=9fd820cae223",
     "./assets/js/numerics/perplexity.js": "./assets/js/numerics/perplexity.js?v=b6b70b2f5624",
-    "./assets/js/numerics/program.js": "./assets/js/numerics/program.js?v=061bbcccb62b",
+    "./assets/js/numerics/program.js": "./assets/js/numerics/program.js?v=a318c9bcdf8c",
     "./assets/js/numerics/programs/absorption.js": "./assets/js/numerics/programs/absorption.js?v=ce77eb1c048a",
     "./assets/js/numerics/programs/abundance-test.js": "./assets/js/numerics/programs/abundance-test.js?v=dcab544e9c11",
     "./assets/js/numerics/programs/autocorrelation.js": "./assets/js/numerics/programs/autocorrelation.js?v=22626e8f979a",
@@ -1958,10 +1960,11 @@
     "./assets/js/numerics/union-find.js": "./assets/js/numerics/union-find.js?v=600fc05a3900",
     "./assets/js/rendering/alpha-visibility.js": "./assets/js/rendering/alpha-visibility.js?v=b36a65d7e7bf",
     "./assets/js/rendering/ambient-frame-pacing.js": "./assets/js/rendering/ambient-frame-pacing.js?v=64a743378fd2",
-    "./assets/js/rendering/backdrops/backdrop-look-raster.js": "./assets/js/rendering/backdrops/backdrop-look-raster.js?v=8bf693953b6e",
-    "./assets/js/rendering/backdrops/backdrop-look-renderer.js": "./assets/js/rendering/backdrops/backdrop-look-renderer.js?v=33ce4105fc3f",
-    "./assets/js/rendering/backdrops/backdrop-look-shaders.js": "./assets/js/rendering/backdrops/backdrop-look-shaders.js?v=9374a619c5b3",
+    "./assets/js/rendering/backdrops/backdrop-look-raster.js": "./assets/js/rendering/backdrops/backdrop-look-raster.js?v=c9c06aa6c362",
+    "./assets/js/rendering/backdrops/backdrop-look-renderer.js": "./assets/js/rendering/backdrops/backdrop-look-renderer.js?v=b56b1e2ac26a",
+    "./assets/js/rendering/backdrops/backdrop-look-shaders.js": "./assets/js/rendering/backdrops/backdrop-look-shaders.js?v=518f4fa4567b",
     "./assets/js/rendering/backdrops/backdrop-looks.js": "./assets/js/rendering/backdrops/backdrop-looks.js?v=279e759c4b85",
+    "./assets/js/rendering/backdrops/sky-cells.js": "./assets/js/rendering/backdrops/sky-cells.js?v=e377dfac967a",
     "./assets/js/rendering/base-layer-cache.js": "./assets/js/rendering/base-layer-cache.js?v=3861eea0f8e5",
     "./assets/js/rendering/camera-state-contract.js": "./assets/js/rendering/camera-state-contract.js?v=8ec16648f339",
     "./assets/js/rendering/cell-pick-gesture.js": "./assets/js/rendering/cell-pick-gesture.js?v=172403163d61",
@@ -2031,7 +2034,7 @@
     "./assets/js/rendering/overlays/shared/instanced-batches.js": "./assets/js/rendering/overlays/shared/instanced-batches.js?v=01ae30b584dd",
     "./assets/js/rendering/overlays/shared/packed-texture.js": "./assets/js/rendering/overlays/shared/packed-texture.js?v=6cad5301d906",
     "./assets/js/rendering/overlays/velocity/velocity-contracts.js": "./assets/js/rendering/overlays/velocity/velocity-contracts.js?v=90873cd5e9d3",
-    "./assets/js/rendering/overlays/velocity/velocity-overlay.js": "./assets/js/rendering/overlays/velocity/velocity-overlay.js?v=d065ea4e1925",
+    "./assets/js/rendering/overlays/velocity/velocity-overlay.js": "./assets/js/rendering/overlays/velocity/velocity-overlay.js?v=78b82911f854",
     "./assets/js/rendering/overlays/velocity/velocity-render-targets.js": "./assets/js/rendering/overlays/velocity/velocity-render-targets.js?v=5c8dd40b5f18",
     "./assets/js/rendering/overlays/velocity/velocity-shaders.js": "./assets/js/rendering/overlays/velocity/velocity-shaders.js?v=daf20592aa72",
     "./assets/js/rendering/overlays/velocity/velocity-spawn-table.js": "./assets/js/rendering/overlays/velocity/velocity-spawn-table.js?v=1a7bdb15bf1a",
@@ -2047,7 +2050,7 @@
     "./assets/js/rendering/renderer-identity.js": "./assets/js/rendering/renderer-identity.js?v=a835c3f3afea",
     "./assets/js/rendering/scale-bars.js": "./assets/js/rendering/scale-bars.js?v=4db7ae16ed27",
     "./assets/js/rendering/scale-on-background.js": "./assets/js/rendering/scale-on-background.js?v=e13a2ad4cc0f",
-    "./assets/js/rendering/scene-msaa-target.js": "./assets/js/rendering/scene-msaa-target.js?v=36a7144416a3",
+    "./assets/js/rendering/scene-msaa-target.js": "./assets/js/rendering/scene-msaa-target.js?v=225c0c093d69",
     "./assets/js/rendering/select-mode.js": "./assets/js/rendering/select-mode.js?v=5b5b9adcbcc0",
     "./assets/js/rendering/selection-gesture-queries.js": "./assets/js/rendering/selection-gesture-queries.js?v=379b80d2a09b",
     "./assets/js/rendering/selection-overlay.js": "./assets/js/rendering/selection-overlay.js?v=74e3f2d711d0",
@@ -2063,20 +2066,20 @@
     "./assets/js/rendering/shaders/smoke-shaders.js": "./assets/js/rendering/shaders/smoke-shaders.js?v=733336848097",
     "./assets/js/rendering/shaders/studio-shaders.js": "./assets/js/rendering/shaders/studio-shaders.js?v=6ef371ad3ab7",
     "./assets/js/rendering/shaders/tissue-image-shaders.js": "./assets/js/rendering/shaders/tissue-image-shaders.js?v=f224090ec653",
-    "./assets/js/rendering/smoke-cloud/gpu-noise-generator.js": "./assets/js/rendering/smoke-cloud/gpu-noise-generator.js?v=a9c557696933",
+    "./assets/js/rendering/smoke-cloud/gpu-noise-generator.js": "./assets/js/rendering/smoke-cloud/gpu-noise-generator.js?v=7105e6d0ea70",
     "./assets/js/rendering/smoke-cloud/noise-textures.js": "./assets/js/rendering/smoke-cloud/noise-textures.js?v=4e769b21bdc2",
     "./assets/js/rendering/smoke-cloud/smoke-capabilities.js": "./assets/js/rendering/smoke-cloud/smoke-capabilities.js?v=3eadd948bd0b",
     "./assets/js/rendering/smoke-cloud/smoke-density-contract.js": "./assets/js/rendering/smoke-cloud/smoke-density-contract.js?v=f42b47b0d1ff",
     "./assets/js/rendering/smoke-cloud/smoke-density.js": "./assets/js/rendering/smoke-cloud/smoke-density.js?v=fcdcfde92524",
-    "./assets/js/rendering/smoke-cloud/smoke-renderer.js": "./assets/js/rendering/smoke-cloud/smoke-renderer.js?v=66b662e87e2e",
+    "./assets/js/rendering/smoke-cloud/smoke-renderer.js": "./assets/js/rendering/smoke-cloud/smoke-renderer.js?v=343f7b068b98",
     "./assets/js/rendering/stroke-gesture.js": "./assets/js/rendering/stroke-gesture.js?v=c68c22927336",
     "./assets/js/rendering/studio-backdrop.js": "./assets/js/rendering/studio-backdrop.js?v=eecc1040de6a",
     "./assets/js/rendering/tissue-image-tiles.js": "./assets/js/rendering/tissue-image-tiles.js?v=9347bfa3cbf4",
-    "./assets/js/rendering/tissue-images.js": "./assets/js/rendering/tissue-images.js?v=ce4e1995a5fd",
+    "./assets/js/rendering/tissue-images.js": "./assets/js/rendering/tissue-images.js?v=abd68ff7e374",
     "./assets/js/rendering/tissue-tone.js": "./assets/js/rendering/tissue-tone.js?v=44d3d4efc126",
     "./assets/js/rendering/unplaced-positions.js": "./assets/js/rendering/unplaced-positions.js?v=fed74ceba998",
     "./assets/js/rendering/viewer-backgrounds.js": "./assets/js/rendering/viewer-backgrounds.js?v=71cba1b6f5f5",
-    "./assets/js/rendering/viewer.js": "./assets/js/rendering/viewer.js?v=1e6cc009b38d",
+    "./assets/js/rendering/viewer.js": "./assets/js/rendering/viewer.js?v=b05fe460149f",
     "./assets/js/rendering/viewer/field-of-view.js": "./assets/js/rendering/viewer/field-of-view.js?v=b37b240102a1",
     "./assets/js/rendering/viewer/presented-view-layout.js": "./assets/js/rendering/viewer/presented-view-layout.js?v=3e57bc358969",
     "./assets/js/rendering/viewer/renderer-facade.js": "./assets/js/rendering/viewer/renderer-facade.js?v=f175735cf2ca",
@@ -2093,7 +2096,7 @@
     "./assets/js/utils/debug.js": "./assets/js/utils/debug.js?v=ebe655fa137f",
     "./assets/js/utils/embedder-policy.js": "./assets/js/utils/embedder-policy.js?v=fcbfacc2fe36",
     "./assets/js/utils/error-wire.js": "./assets/js/utils/error-wire.js?v=ee130b50c45d",
-    "./assets/js/utils/errors.js": "./assets/js/utils/errors.js?v=1252bc7d29bc",
+    "./assets/js/utils/errors.js": "./assets/js/utils/errors.js?v=1a22a9df8a95",
     "./assets/js/utils/exact-record.js": "./assets/js/utils/exact-record.js?v=4e63c67b38a1",
     "./assets/js/utils/field-names.js": "./assets/js/utils/field-names.js?v=42e9cef403c1",
     "./assets/js/utils/file-writable.js": "./assets/js/utils/file-writable.js?v=2b79356fb0af",
@@ -2101,26 +2104,26 @@
     "./assets/js/utils/format-units.js": "./assets/js/utils/format-units.js?v=86f8aa31fad1",
     "./assets/js/utils/hex-color.js": "./assets/js/utils/hex-color.js?v=7b91205b171f",
     "./assets/js/utils/indexed-db-database.js": "./assets/js/utils/indexed-db-database.js?v=2973f7466c3e",
-    "./assets/js/utils/indexed-db-open.js": "./assets/js/utils/indexed-db-open.js?v=38d041403bd8",
-    "./assets/js/utils/indexed-db-store.js": "./assets/js/utils/indexed-db-store.js?v=e9a327c8d1f3",
+    "./assets/js/utils/indexed-db-open.js": "./assets/js/utils/indexed-db-open.js?v=099bc9229fc6",
+    "./assets/js/utils/indexed-db-store.js": "./assets/js/utils/indexed-db-store.js?v=f625a4b65e8d",
     "./assets/js/utils/key-ownership.js": "./assets/js/utils/key-ownership.js?v=6070dc6a4e75",
     "./assets/js/utils/label-numbers.js": "./assets/js/utils/label-numbers.js?v=f2f387e342a1",
     "./assets/js/utils/label-places.js": "./assets/js/utils/label-places.js?v=e87cf2cae38c",
-    "./assets/js/utils/large-arrays.js": "./assets/js/utils/large-arrays.js?v=373c139f6cbf",
+    "./assets/js/utils/large-arrays.js": "./assets/js/utils/large-arrays.js?v=705d04816cde",
     "./assets/js/utils/listener-set.js": "./assets/js/utils/listener-set.js?v=d4fc7b7ba63c",
     "./assets/js/utils/loopback.js": "./assets/js/utils/loopback.js?v=c595e9af2d21",
-    "./assets/js/utils/machine.js": "./assets/js/utils/machine.js?v=00da94df65d3",
+    "./assets/js/utils/machine.js": "./assets/js/utils/machine.js?v=dac16a638924",
     "./assets/js/utils/measured-times.js": "./assets/js/utils/measured-times.js?v=d2701dc95625",
     "./assets/js/utils/media-query.js": "./assets/js/utils/media-query.js?v=238df4295dc3",
     "./assets/js/utils/memory-database.js": "./assets/js/utils/memory-database.js?v=e298826a72bb",
     "./assets/js/utils/name-order.js": "./assets/js/utils/name-order.js?v=f315a6474b91",
     "./assets/js/utils/name-pieces.js": "./assets/js/utils/name-pieces.js?v=9a2c6f7c9241",
-    "./assets/js/utils/next-frame.js": "./assets/js/utils/next-frame.js?v=d6ea34879750",
+    "./assets/js/utils/next-frame.js": "./assets/js/utils/next-frame.js?v=0028c8924a1c",
     "./assets/js/utils/nice-ticks.js": "./assets/js/utils/nice-ticks.js?v=02fad53fa9f2",
     "./assets/js/utils/notices.js": "./assets/js/utils/notices.js?v=cc16db5020d6",
     "./assets/js/utils/opaque-id.js": "./assets/js/utils/opaque-id.js?v=4430b5e98dc7",
     "./assets/js/utils/origin-allowlist.js": "./assets/js/utils/origin-allowlist.js?v=3fbccb1e7bf2",
-    "./assets/js/utils/page-leave.js": "./assets/js/utils/page-leave.js?v=b1ec6a999b24",
+    "./assets/js/utils/page-leave.js": "./assets/js/utils/page-leave.js?v=b281de88b953",
     "./assets/js/utils/person-wait.js": "./assets/js/utils/person-wait.js?v=3d270e345ed8",
     "./assets/js/utils/promise-resolvers.js": "./assets/js/utils/promise-resolvers.js?v=b4b01d4f8647",
     "./assets/js/utils/radix-order.js": "./assets/js/utils/radix-order.js?v=db38a421f248",
@@ -2128,19 +2131,18 @@
     "./assets/js/utils/sentences.js": "./assets/js/utils/sentences.js?v=1d54d32247fc",
     "./assets/js/utils/sha256.js": "./assets/js/utils/sha256.js?v=667fb69f8fb8",
     "./assets/js/utils/short-names.js": "./assets/js/utils/short-names.js?v=9754628779f8",
-    "./assets/js/utils/startup-sequence.js": "./assets/js/utils/startup-sequence.js?v=6f141e3e0c11",
     "./assets/js/utils/startup-step-deadline.js": "./assets/js/utils/startup-step-deadline.js?v=01bdb6866dcf",
-    "./assets/js/utils/storage-wait.js": "./assets/js/utils/storage-wait.js?v=4168076ae2b8",
+    "./assets/js/utils/storage-wait.js": "./assets/js/utils/storage-wait.js?v=5857a40c17d8",
     "./assets/js/utils/string-index.js": "./assets/js/utils/string-index.js?v=52e991e5ec5f",
     "./assets/js/utils/style-manager.js": "./assets/js/utils/style-manager.js?v=8c4634b70826",
     "./assets/js/utils/text-case.js": "./assets/js/utils/text-case.js?v=149a3a98124d",
     "./assets/js/utils/text-measure.js": "./assets/js/utils/text-measure.js?v=6abbd7f38f24",
-    "./assets/js/utils/theme-manager.js": "./assets/js/utils/theme-manager.js?v=0304047b928d",
+    "./assets/js/utils/theme-manager.js": "./assets/js/utils/theme-manager.js?v=8efe80d55b8b",
     "./assets/js/utils/web-storage.js": "./assets/js/utils/web-storage.js?v=c53667f799b8",
     "./assets/js/utils/yield-macrotask.js": "./assets/js/utils/yield-macrotask.js?v=d40c85d9e650",
-    "./assets/js/words/also-called.js": "./assets/js/words/also-called.js?v=c3fe0df1d702",
+    "./assets/js/words/also-called.js": "./assets/js/words/also-called.js?v=1676f0d5d0e2",
     "./assets/js/words/data-names.js": "./assets/js/words/data-names.js?v=3312f27a1bac",
-    "./assets/js/words/dimension-names.js": "./assets/js/words/dimension-names.js?v=5f3946399089",
+    "./assets/js/words/dimension-names.js": "./assets/js/words/dimension-names.js?v=23d447dc2791",
     "./assets/js/words/in-use.js": "./assets/js/words/in-use.js?v=8e3c76c7e37b",
     "./assets/js/words/no-dataset.js": "./assets/js/words/no-dataset.js?v=895e33b11eec",
     "./assets/js/words/over-reference.js": "./assets/js/words/over-reference.js?v=98d39a8d99e1",
@@ -2149,8 +2151,8 @@
     "./assets/js/workers/idle-retirement.js": "./assets/js/workers/idle-retirement.js?v=7ad988d10e04",
     "./assets/js/workers/worker-answer.js": "./assets/js/workers/worker-answer.js?v=62ddc23cd2bb",
     "./assets/js/workers/worker-failure.js": "./assets/js/workers/worker-failure.js?v=fd080d5a429f",
-    "./assets/js/workers/worker-script.js": "./assets/js/workers/worker-script.js?v=eecd6fb86116",
-    "./assets/workers/scripts.js": "./assets/workers/scripts.js?v=d2cc0828a032"
+    "./assets/js/workers/worker-script.js": "./assets/js/workers/worker-script.js?v=4a6b0c55348f",
+    "./assets/workers/scripts.js": "./assets/workers/scripts.js?v=a860102e0505"
   }
   }
   </script>
@@ -2186,10 +2188,10 @@
   <link rel="preload" as="script" href="assets/js/app/agent/bridge/connect-fragment.js?v=b908c6d97fdd" />
   <link rel="preload" as="script" href="assets/js/app/ui/core/auth-fragment-init.js?v=895ea9c0ce85" />
   <link rel="preload" as="script" href="assets/js/app/ui/core/preconnect-init.js?v=c5e9121a0dd2" />
-  <link rel="preload" as="script" href="assets/js/app/ui/core/ga-init.js?v=b8014dd64c2a" />
-  <link rel="preload" as="script" href="assets/js/app/ui/core/theme-init.js?v=a13db70e0da2" />
+  <link rel="preload" as="script" href="assets/js/app/ui/core/ga-init.js?v=36267cec3266" />
+  <link rel="preload" as="script" href="assets/js/app/ui/core/theme-init.js?v=2c68de3b8349" />
   <link rel="preload" as="script" href="assets/js/app/ui/core/viewport-init.js?v=fc4207013e6d" />
-  <link rel="preload" as="script" href="assets/js/app/ui/core/code-load-watch.js?v=9ae9428c901d" />
+  <link rel="preload" as="script" href="assets/js/app/ui/core/code-load-watch.js?v=193346708002" />
   <link rel="preload" as="script" href="assets/js/app/ui/core/file-drop-guard.js?v=e2679026c893" />
   <link rel="preload" as="script" href="assets/js/app/ui/core/press-guard.js?v=bf5194e033f2" />
   <link rel="preload" as="script" href="assets/external/gl-matrix-min.js?v=dfe167261577" />
@@ -2207,53 +2209,53 @@
   <link rel="preload" as="style" href="assets/css/themes/_base.css?v=f80f33ad4ee8" />
   <link rel="preload" as="style" href="assets/css/themes/_light.css?v=b8ba5c373c00" />
   <link rel="preload" as="style" href="assets/css/themes/_dark.css?v=7fad116fe782" />
-  <link rel="preload" as="style" href="assets/css/base/_index.css?v=4992bc6de94c" />
+  <link rel="preload" as="style" href="assets/css/base/_index.css?v=8253e0e66d4d" />
   <link rel="preload" as="style" href="assets/css/base/_reset.css?v=6a635a5bebe9" />
   <link rel="preload" as="style" href="assets/css/base/_fonts.css?v=77b4b53f2d05" />
-  <link rel="preload" as="style" href="assets/css/base/_global.css?v=20a9b83ba801" />
-  <link rel="preload" as="style" href="assets/css/base/_accessibility.css?v=90ec443566aa" />
+  <link rel="preload" as="style" href="assets/css/base/_global.css?v=0e9eb3397aea" />
+  <link rel="preload" as="style" href="assets/css/base/_accessibility.css?v=b2b4798fe7d4" />
   <link rel="preload" as="style" href="assets/css/utilities/_index.css?v=26498d1b8ec9" />
   <link rel="preload" as="style" href="assets/css/utilities/_layout.css?v=51402db4ed90" />
   <link rel="preload" as="style" href="assets/css/utilities/_spacing.css?v=39728ea766db" />
   <link rel="preload" as="style" href="assets/css/utilities/_typography.css?v=c700895ecf25" />
   <link rel="preload" as="style" href="assets/css/utilities/_colors.css?v=bf56919c26e2" />
   <link rel="preload" as="style" href="assets/css/utilities/_display.css?v=0968111ed992" />
-  <link rel="preload" as="style" href="assets/css/components/_index.css?v=d3de196fda8a" />
-  <link rel="preload" as="style" href="assets/css/components/_sidebar.css?v=9730c62252f6" />
+  <link rel="preload" as="style" href="assets/css/components/_index.css?v=7eaafc267ac1" />
+  <link rel="preload" as="style" href="assets/css/components/_sidebar.css?v=eeefcafceb5c" />
   <link rel="preload" as="style" href="assets/css/components/_accordion.css?v=7665f9360137" />
-  <link rel="preload" as="style" href="assets/css/components/_controls.css?v=50f20f59726a" />
+  <link rel="preload" as="style" href="assets/css/components/_controls.css?v=501ded68e035" />
   <link rel="preload" as="style" href="assets/css/components/_buttons.css?v=634f60b8f874" />
   <link rel="preload" as="style" href="assets/css/components/_shapes.css?v=786af053ccc9" />
   <link rel="preload" as="style" href="assets/css/components/_tables.css?v=39c8b0839643" />
   <link rel="preload" as="style" href="assets/css/components/_forms.css?v=2ad632157c19" />
-  <link rel="preload" as="style" href="assets/css/components/_legend.css?v=dd32ddd64ef8" />
+  <link rel="preload" as="style" href="assets/css/components/_legend.css?v=d3b1a6fa15e1" />
   <link rel="preload" as="style" href="assets/css/components/_filters.css?v=f580c26bfb5b" />
   <link rel="preload" as="style" href="assets/css/components/_select-bar.css?v=d2524dcac032" />
   <link rel="preload" as="style" href="assets/css/components/_field-operations.css?v=2f3fb7de97ee" />
-  <link rel="preload" as="style" href="assets/css/components/_notifications.css?v=8b7f89d28517" />
-  <link rel="preload" as="style" href="assets/css/components/_modals.css?v=cec69006ee91" />
-  <link rel="preload" as="style" href="assets/css/components/_welcome.css?v=d655db650d7d" />
+  <link rel="preload" as="style" href="assets/css/components/_notifications.css?v=8e4674c6e506" />
+  <link rel="preload" as="style" href="assets/css/components/_modals.css?v=ad669db46c64" />
+  <link rel="preload" as="style" href="assets/css/components/_brand-card.css?v=3eabf020eebb" />
   <link rel="preload" as="style" href="assets/css/components/_community-annotations.css?v=01b8d69765d0" />
-  <link rel="preload" as="style" href="assets/css/components/_analysis.css?v=28af883f586a" />
-  <link rel="preload" as="style" href="assets/css/components/_analysis-windows.css?v=960cce04f95f" />
+  <link rel="preload" as="style" href="assets/css/components/_analysis.css?v=06ac5af9518d" />
+  <link rel="preload" as="style" href="assets/css/components/_analysis-windows.css?v=30f49f28be71" />
   <link rel="preload" as="style" href="assets/css/components/_jobs.css?v=a2d973f826c1" />
   <link rel="preload" as="style" href="assets/css/components/_figure-export.css?v=c2718193c254" />
   <link rel="preload" as="style" href="assets/css/components/_figure-page.css?v=a40c342a5fa9" />
   <link rel="preload" as="style" href="assets/css/components/_cinematic-camera.css?v=32995fe7462b" />
   <link rel="preload" as="style" href="assets/css/components/_cell-info.css?v=b36a96d89002" />
   <link rel="preload" as="style" href="assets/css/components/_dataset-drop.css?v=a47ed68237b0" />
-  <link rel="preload" as="style" href="assets/css/components/_opening.css?v=552e436bcc40" />
-  <link rel="preload" as="style" href="assets/css/components/_start.css?v=c0c805d8e41a" />
+  <link rel="preload" as="style" href="assets/css/components/_opening.css?v=7368624451e0" />
+  <link rel="preload" as="style" href="assets/css/components/_start.css?v=87296a866084" />
   <link rel="preload" as="style" href="assets/css/components/_session.css?v=a411a4d85d9d" />
   <link rel="preload" as="style" href="assets/css/components/_state.css?v=0cbca3e629e2" />
   <link rel="preload" as="style" href="assets/css/components/_library.css?v=0a2c8f2e68c7" />
-  <link rel="preload" as="style" href="assets/css/components/_agents.css?v=765981b4869b" />
-  <link rel="preload" as="style" href="assets/css/layouts/_index.css?v=2585b64fa4ac" />
+  <link rel="preload" as="style" href="assets/css/components/_agents.css?v=c65a1836d319" />
+  <link rel="preload" as="style" href="assets/css/layouts/_index.css?v=b3ac31647d4b" />
   <link rel="preload" as="style" href="assets/css/layouts/_app.css?v=ea604232a43c" />
-  <link rel="preload" as="style" href="assets/css/layouts/_page.css?v=7e0a64552a4f" />
-  <link rel="preload" as="style" href="assets/css/layouts/_responsive.css?v=ad0a9fa7ca4c" />
+  <link rel="preload" as="style" href="assets/css/layouts/_page.css?v=45b9eabbf30a" />
+  <link rel="preload" as="style" href="assets/css/layouts/_responsive.css?v=5c7bdc224092" />
   <link rel="preload" as="style" href="assets/css/layouts/_print.css?v=3ebf9a060419" />
-  <link rel="preload" as="style" href="assets/css/main.css?v=bba66a38b8ea" />
+  <link rel="preload" as="style" href="assets/css/main.css?v=dc8c752d57f7" />
   <script id="cellucid-page-boot">
     // Written by scripts/generate-web-asset-inventory.mjs (renderPageBoot):
     // its sources where a server of its working tree marked the page as its
@@ -2261,86 +2263,16 @@
     (() => {
       const sources = document.querySelector("meta[name=\"cellucid-sources\"]")?.content === location.origin;
       const bundle = [
-      "assets/page/main.4455BXA5.js",
-      "assets/page/chunk.224REPYP.js",
-      "assets/page/chunk.2SKW3DYP.js",
-      "assets/page/chunk.3GJXP5KE.js",
-      "assets/page/chunk.3T55PA7I.js",
-      "assets/page/chunk.4D7EAX7X.js",
-      "assets/page/chunk.4F6YFJKX.js",
-      "assets/page/chunk.55GMKXZI.js",
-      "assets/page/chunk.5RF5EFM5.js",
-      "assets/page/chunk.63PY3NPR.js",
-      "assets/page/chunk.66AL4D77.js",
-      "assets/page/chunk.6PGIL4J4.js",
-      "assets/page/chunk.6XTGIUDA.js",
-      "assets/page/chunk.7IC22JN3.js",
-      "assets/page/chunk.7QLKECJG.js",
-      "assets/page/chunk.7QUYH24V.js",
-      "assets/page/chunk.7YSNOCFH.js",
-      "assets/page/chunk.A67EQ5QS.js",
-      "assets/page/chunk.A6KNX4U6.js",
-      "assets/page/chunk.AL2K2IQY.js",
-      "assets/page/chunk.AMJBR34N.js",
-      "assets/page/chunk.ANSGVIQ6.js",
-      "assets/page/chunk.B3JNRQUH.js",
-      "assets/page/chunk.BH5ETUIC.js",
-      "assets/page/chunk.BLB2Q6XA.js",
-      "assets/page/chunk.CANMPGEZ.js",
-      "assets/page/chunk.DH34AN2N.js",
-      "assets/page/chunk.DIML725Z.js",
-      "assets/page/chunk.DP6SI7UI.js",
-      "assets/page/chunk.EAO73LED.js",
-      "assets/page/chunk.ECBZSKNC.js",
-      "assets/page/chunk.EGI63DP7.js",
-      "assets/page/chunk.F4S5GAHL.js",
-      "assets/page/chunk.F7ICGC53.js",
-      "assets/page/chunk.FA4DCR5N.js",
-      "assets/page/chunk.FD6HXPMQ.js",
-      "assets/page/chunk.FL746TVI.js",
-      "assets/page/chunk.G457U5FZ.js",
-      "assets/page/chunk.GELV6ALN.js",
-      "assets/page/chunk.GH6ZN3HJ.js",
-      "assets/page/chunk.GSTHV2LB.js",
-      "assets/page/chunk.GXUJSLIV.js",
-      "assets/page/chunk.IQH4UMC7.js",
-      "assets/page/chunk.J3RS2ANI.js",
-      "assets/page/chunk.J5MEWIKW.js",
-      "assets/page/chunk.JFSCDW2O.js",
-      "assets/page/chunk.K2TDI7RK.js",
-      "assets/page/chunk.K4VBF7CS.js",
-      "assets/page/chunk.KOLSNAWR.js",
-      "assets/page/chunk.L3FJV7CF.js",
-      "assets/page/chunk.M7LZ5B3O.js",
-      "assets/page/chunk.MKTPBBTT.js",
-      "assets/page/chunk.MZESBOJP.js",
-      "assets/page/chunk.NLO4OFCB.js",
-      "assets/page/chunk.OQWEXROV.js",
-      "assets/page/chunk.PPW5RF6U.js",
-      "assets/page/chunk.Q5234SZT.js",
-      "assets/page/chunk.R77CZXUQ.js",
-      "assets/page/chunk.RHO37BR4.js",
-      "assets/page/chunk.SJ53GECE.js",
-      "assets/page/chunk.SNVVQTGX.js",
-      "assets/page/chunk.SXKYEXCV.js",
-      "assets/page/chunk.TWYC5QFE.js",
-      "assets/page/chunk.TZE4OGJK.js",
-      "assets/page/chunk.U2SEYT33.js",
-      "assets/page/chunk.UEGQQDJ3.js",
-      "assets/page/chunk.UHD473CT.js",
-      "assets/page/chunk.VA6NVU3I.js",
-      "assets/page/chunk.VOYE6BEU.js",
-      "assets/page/chunk.VXMOHKH6.js",
-      "assets/page/chunk.WIQ2FJMZ.js",
-      "assets/page/chunk.WKCNN36A.js",
-      "assets/page/chunk.WUUECPLI.js",
-      "assets/page/chunk.X4IKKEAA.js",
-      "assets/page/chunk.XEFNS7CB.js",
-      "assets/page/chunk.XKJUIXX4.js",
-      "assets/page/chunk.XRQPM2IV.js",
-      "assets/page/chunk.XZ74K7CF.js",
-      "assets/page/chunk.YFCQQGRA.js",
-      "assets/page/chunk.YZ5W5G2C.js"
+      "assets/page/main.MU5YNZVU.js",
+      "assets/page/chunk.5OL5NAES.js",
+      "assets/page/chunk.6AIVVCEE.js",
+      "assets/page/chunk.BMRPASA2.js",
+      "assets/page/chunk.CCLAPJVB.js",
+      "assets/page/chunk.D6SU3MMP.js",
+      "assets/page/chunk.KCCGAAOM.js",
+      "assets/page/chunk.USW2VOHT.js",
+      "assets/page/chunk.VFHQW4AN.js",
+      "assets/page/chunk.VNA2J32F.js"
       ];
       const entry = new URL(sources ? "assets/js/app/main.js" : bundle[0], document.baseURI).href;
       // Settled once this page's code may start: true when this page
@@ -2508,25 +2440,24 @@
     "@graph": [
       {
         "@type": "WebSite",
-        "@id": "https://www.cellucid.com/#website",
+        "@id": "https://app.cellucid.com/#website",
         "name": "Cellucid",
-        "alternateName": ["cellucid", "cellucid.com"],
-        "url": "https://www.cellucid.com/",
+        "alternateName": "cellucid.com",
+        "url": "https://app.cellucid.com/",
         "inLanguage": "en"
       },
       {
         "@type": "WebApplication",
-        "@id": "https://www.cellucid.com/#app",
+        "@id": "https://app.cellucid.com/#app",
         "name": "Cellucid",
-        "alternateName": "cellucid",
-        "description": "Cellucid is a free, open-source web app for single-cell data. Open a count matrix or an annotated file, find cell types, compare conditions and samples, and make figures. It reads AnnData, MuData, Loom, 10x Cell Ranger, MatrixMarket and Seurat or SingleCellExperiment files in the browser, without uploading them. The cellucid Python package (Scanpy/AnnData, Jupyter) and R package (Seurat, SingleCellExperiment) prepare data for it and show data in it.",
-        "url": "https://www.cellucid.com/",
-        "isPartOf": { "@id": "https://www.cellucid.com/#website" },
-        "image": "https://www.cellucid.com/assets/img/og-preview.jpg",
+        "description": "Cellucid is a free, open-source web app for single-cell data. Open a count matrix or an annotated file, find cell types, compare conditions and samples, and make figures. It reads AnnData, MuData, Loom, 10x Cell Ranger, MatrixMarket and Seurat or SingleCellExperiment files in the browser, without uploading them. The Cellucid Python package (Scanpy/AnnData, Jupyter) and R package (Seurat, SingleCellExperiment) prepare data for it and show data in it.",
+        "url": "https://app.cellucid.com/",
+        "isPartOf": { "@id": "https://app.cellucid.com/#website" },
+        "image": "https://app.cellucid.com/assets/img/og-preview.jpg",
         "applicationCategory": "ScientificApplication",
         "applicationSubCategory": "Single-cell data analysis and visualization",
         "operatingSystem": "Web browser",
-        "softwareVersion": "0.9.9",
+        "softwareVersion": "0.9.10",
         "browserRequirements": "Requires WebGL2",
         "isAccessibleForFree": true,
         "license": "https://opensource.org/licenses/BSD-3-Clause",
@@ -2579,35 +2510,22 @@
   }</script>
 
   <!-- Analytics is initialized only on the public site, never in a frame. -->
-  <script src="assets/js/app/ui/core/ga-init.js?v=b8014dd64c2a"></script>
+  <script src="assets/js/app/ui/core/ga-init.js?v=36267cec3266"></script>
 
-  <!-- Favicons -->
-  <link rel="icon" type="image/png" sizes="256x256" href="assets/img/favicon-256x256.png" />
-  <link rel="icon" type="image/png" sizes="128x128" href="assets/img/favicon-128x128.png" />
-  <link rel="icon" type="image/png" sizes="96x96" href="assets/img/favicon-96x96.png" />
-  <link rel="icon" type="image/png" sizes="64x64" href="assets/img/favicon-64x64.png" />
-  <link rel="icon" type="image/png" sizes="48x48" href="assets/img/favicon-48x48.png" />
-  <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32x32.png" />
-  <link rel="icon" type="image/png" sizes="16x16" href="assets/img/favicon-16x16.png" />
+  <!-- The tab's icon: the drawing, and for a browser that shows no SVG there the
+       ICO, with a size so that no other browser takes it for the better one. -->
+  <link rel="icon" sizes="32x32" href="favicon.ico" />
   <link rel="icon" type="image/svg+xml" href="assets/img/favicon.svg" />
-  <link rel="icon" type="image/x-icon" href="favicon.ico" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/img/apple-touch-icon.png" />
-  <link rel="apple-touch-icon" sizes="167x167" href="assets/img/apple-touch-icon-167x167.png" />
-  <link rel="apple-touch-icon" sizes="152x152" href="assets/img/apple-touch-icon-152x152.png" />
-  <link rel="apple-touch-icon" sizes="120x120" href="assets/img/apple-touch-icon-120x120.png" />
-  <link rel="mask-icon" href="assets/img/safari-pinned-tab.svg" color="#111827" />
   <link rel="manifest" href="site.webmanifest" />
-  <meta name="msapplication-config" content="browserconfig.xml" />
-  <meta name="msapplication-TileImage" content="assets/img/mstile-150x150.png" />
-  <meta name="msapplication-TileColor" content="#111827" />
   <meta name="theme-color" content="#ffffff" />
 
   <!-- Apply persisted theme early to avoid a flash when loading CSS -->
-  <script src="assets/js/app/ui/core/theme-init.js?v=a13db70e0da2"></script>
+  <script src="assets/js/app/ui/core/theme-init.js?v=2c68de3b8349"></script>
   <!-- iOS only: stop the focus zoom into small field text (see the file). -->
   <script src="assets/js/app/ui/core/viewport-init.js?v=fc4207013e6d"></script>
   <!-- Reports a module that failed to download, which the module graph cannot -->
-  <script src="assets/js/app/ui/core/code-load-watch.js?v=9ae9428c901d"></script>
+  <script src="assets/js/app/ui/core/code-load-watch.js?v=193346708002"></script>
   <!-- A file dropped anywhere on the page never makes the browser leave it -->
   <script src="assets/js/app/ui/core/file-drop-guard.js?v=e2679026c893"></script>
   <!-- A double click or a held key presses a start/stop or commit button once -->
@@ -2619,7 +2537,7 @@
        up by CELLUCID_STYLE_GATE once it has. -->
   <link rel="preload" href="assets/fonts/inter-latin.woff2?v=3100e775e861" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="assets/fonts/inter-symbols.woff2?v=af130d112d07" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="assets/css/main.css?v=bba66a38b8ea" />
+  <link rel="stylesheet" href="assets/css/main.css?v=dc8c752d57f7" />
 
   <!--
     CELLUCID_STYLE_GATE
@@ -2631,7 +2549,7 @@
 
     Without it WebKit parses on and fires DOMContentLoaded while the
     stylesheet is still on its way (measured with its response held 4 s: the
-    code started 0.3 s in, in a document where `class="welcome-modal hidden"`
+    code started 0.3 s in, in a document where what the stylesheet hides
     was displayed and no design token had a value, and the analysis tools
     then failed to load on a token that resolved to nothing). Chromium and
     Firefox hold DOMContentLoaded for the stylesheet by themselves, through
@@ -2706,14 +2624,14 @@
        the visually hidden section above. -->
   <noscript>
     <section class="page-screen page-screen-fixed" aria-labelledby="noscript-title">
-      <div class="welcome-content">
-        <div class="welcome-header">
-          <img src="assets/img/cellucid-logo.svg?v=b823f668e075" alt="Cellucid" class="welcome-logo" width="260" height="80" />
+      <div class="brand-card">
+        <div class="brand-header">
+          <img src="assets/img/cellucid-logo.svg?v=2b3303c1e17e" alt="Cellucid" class="brand-logo" width="240" height="60" />
         </div>
-        <div class="welcome-body">
-          <h1 id="noscript-title" class="welcome-title">Cellucid needs JavaScript</h1>
-          <p class="welcome-intro">Turn on JavaScript for this site, then reload the page. Cellucid also needs a browser with WebGL2.</p>
-          <ul class="welcome-links" aria-label="More about Cellucid">
+        <div class="brand-body">
+          <h1 id="noscript-title" class="brand-title">Cellucid needs JavaScript</h1>
+          <p class="brand-intro">Turn on JavaScript for this site, then reload the page. Cellucid also needs a browser with WebGL2.</p>
+          <ul class="brand-links" aria-label="More about Cellucid">
             <li><a href="https://docs.cellucid.com/en/latest/">Documentation</a></li>
             <li><a href="https://github.com/theislab/cellucid">GitHub</a></li>
             <li><a href="https://docs.cellucid.com/en/latest/citing.html">Cite Cellucid</a></li>
@@ -2722,30 +2640,6 @@
       </div>
     </section>
   </noscript>
-
-  <!-- The start's window (ui/onboarding/start-window.js): an ordinary visit
-       begins with it, and the logo in the sidebar's head calls it up again.
-       An app dialog (ui/components/app-dialog.js) drawn as a full-screen
-       layer holding its card; the ways to open data (start-ways.js) are put
-       above its foot. -->
-  <dialog id="welcome-modal" class="dialog-layer welcome-modal start-window" aria-labelledby="welcome-title">
-    <div class="welcome-content">
-      <!-- The wordmark is fixed dark ink, so every surface it sits on stays in
-           the light theme whatever theme the page is in. -->
-      <div class="welcome-header">
-        <a href="https://www.cellucid.com" target="_blank" rel="noopener noreferrer" class="start-site"><img src="assets/img/cellucid-logo.svg?v=b823f668e075" alt="cellucid" class="welcome-logo" /></a>
-        <h2 id="welcome-title" class="welcome-tagline">Explore and analyze single-cell data in your browser</h2>
-      </div>
-
-      <div class="welcome-body">
-        <div class="start-foot">
-          <a href="https://docs.cellucid.com/en/latest/" target="_blank" rel="noopener noreferrer">Guide</a>
-          <q class="start-quote"></q>
-          <span class="start-quote-author"></span>
-        </div>
-      </div>
-    </div>
-  </dialog>
 
   <!-- What agents may do without asking (assets/js/app/agent/presence/
        permissions.js): the mode, each kind of action, and what was allowed
@@ -2988,7 +2882,7 @@
         <div class="field-label-row">
           <label for="share-badge">Badge</label>
           <button type="button" id="share-badge-info-btn" class="info-btn" aria-label="About the badge" aria-controls="share-badge-info-tooltip" aria-haspopup="dialog" aria-expanded="false"><span aria-hidden="true">i</span></button>
-          <img class="share-badge-preview" src="assets/img/open-in-cellucid.svg?v=ab11e7ef727b" alt="Open in Cellucid" width="130" height="20" />
+          <img class="share-badge-preview" src="assets/img/open-in-cellucid.svg?v=d56c4587f67a" alt="Open in Cellucid" width="130" height="20" />
         </div>
         <div id="share-badge-info-tooltip" class="info-tooltip" role="dialog" aria-labelledby="share-badge-info-btn" tabindex="-1" data-info-tip="share-badge" hidden></div>
         <div class="share-row">
@@ -3087,14 +2981,14 @@
     </div>
     <div id="agent-approval-info-tooltip" class="info-tooltip" role="dialog" aria-labelledby="agent-approval-info-btn" tabindex="-1" data-info-tip="agent-approval" hidden></div>
     <div class="app-dialog-body">
-      <p id="agent-approval-who" class="agent-approval-who"></p>
+      <p id="agent-approval-who" class="agent-approval-who" tabindex="-1"></p>
       <p id="agent-approval-where" class="field-help"></p>
       <ul id="agent-approval-warnings" class="agent-approval-warnings" hidden></ul>
       <p class="agent-approval-code-row"><span class="field-label">Code</span> <span id="agent-approval-code" class="agent-approval-code"></span></p>
       <p class="field-help">It matches the code on the page that asked.</p>
       <p id="agent-approval-status" class="status-line" role="status" aria-live="polite" hidden></p>
       <div class="app-dialog-actions">
-        <button type="button" id="agent-approval-deny" class="btn btn-compact">Deny</button>
+        <button type="button" id="agent-approval-deny" class="btn btn-compact" data-single-press>Deny</button>
         <button type="button" id="agent-approval-allow" class="btn btn-compact btn-primary">Allow</button>
       </div>
     </div>
@@ -3169,7 +3063,7 @@
     <div class="app-dialog-body">
       <h3 class="section-title" id="saved-states-list-title">Saved in this browser</h3>
       <div id="saved-states-list" class="list-box saved-states-list" role="list" aria-labelledby="saved-states-list-title" hidden></div>
-      <p id="saved-states-empty" class="empty-state">No states are saved in this browser yet.</p>
+      <p id="saved-states-empty" class="empty-state" role="status"></p>
       <p id="saved-states-status" class="status-line" role="status" aria-live="polite" hidden></p>
       <h3 class="section-title">From a file</h3>
       <div class="app-dialog-actions">
@@ -3623,9 +3517,9 @@
 		    <div id="sidebar-resize-handle" title="Drag to resize"></div>
 		    <div class="sidebar-scroll">
 		      <div class="sidebar-brand">
-		        <button type="button" id="start-window-open" class="sidebar-brand-link" aria-haspopup="dialog" aria-controls="welcome-modal" aria-label="Cellucid: your datasets, files and samples" title="Cellucid: your datasets, files and samples" disabled>
-		          <img src="assets/img/cellucid-logo.svg?v=b823f668e075" alt="" class="sidebar-logo" />
-		        </button>
+		        <a class="sidebar-brand-link" href="https://www.cellucid.com/" target="_blank" rel="noopener noreferrer" aria-label="Cellucid's website" title="www.cellucid.com">
+		          <img src="assets/img/cellucid-logo.svg?v=2b3303c1e17e" alt="" class="sidebar-logo" width="240" height="60" />
+		        </a>
 		      </div>
 		      <!-- ui/find/find-field.js: disabled until what it leads to exists -->
 		      <div class="find-field" data-state-serializer-skip="true">
@@ -3702,6 +3596,8 @@
             <div class="control-group-header">
               <h3 class="section-title" id="open-data-title">Open data</h3>
               <button type="button" id="open-data-info-btn" class="info-btn" aria-label="About opening data" aria-controls="open-data-info-tooltip" aria-haspopup="dialog" aria-expanded="false"><span aria-hidden="true">i</span></button>
+              <!-- Shown while something is open or opening (ui/onboarding/start.js) -->
+              <button type="button" id="start-over-btn" class="btn btn-quiet control-group-action" title="Close the dataset and go back to the start. The work on it is kept with it." hidden>Start over</button>
             </div>
             <div id="open-data-info-tooltip" class="info-tooltip" role="dialog" aria-labelledby="open-data-info-btn" tabindex="-1" data-info-tip="open-data" hidden></div>
             <p id="data-source-status" class="status-line" role="status" aria-live="polite">Starting Cellucid. The controls below open as soon as it is ready.</p>
@@ -4309,9 +4205,10 @@
             <div id="display-info-tooltip" class="info-tooltip" role="dialog" aria-labelledby="display-info-btn" tabindex="-1" data-info-tip="display" hidden></div>
             <div class="control-block" id="theme-controls">
               <label for="theme-select">Theme</label>
-              <select id="theme-select" class="obs-select">
+              <select id="theme-select" class="obs-select" data-session-preference="light">
                 <option value="light" selected>Light</option>
                 <option value="dark">Dark</option>
+                <option value="system">System</option>
               </select>
             </div>
             <div class="control-block">

@@ -213,6 +213,13 @@ class FakeElement {
     for (const child of children) this.appendChild(child);
   }
 
+  before(sibling) {
+    sibling.remove();
+    this.parentNode.children.splice(this.parentNode.children.indexOf(this), 0, sibling);
+    sibling.parentNode = this.parentNode;
+    sibling._setConnected(this.isConnected);
+  }
+
   after(sibling) {
     sibling.remove();
     this.parentNode.children.splice(this.parentNode.children.indexOf(this) + 1, 0, sibling);

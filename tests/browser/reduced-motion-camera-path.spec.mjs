@@ -11,7 +11,8 @@ import {
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { waitForPageAtRest, whenActionsShown } from './helpers/dataset-ready.mjs';
 import { clickOnEdge } from './helpers/split-clicks.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const PREPARED_DATASET_URL =
   `${APP_ORIGIN}/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=reduced-motion-camera-path-ci`;
@@ -27,11 +28,9 @@ const CANVAS_CLIP = { x: 420, y: 260, width: 480, height: 380 };
 // whole of what it asserts.
 const SAMPLE_COUNT = 4;
 const SAMPLE_INTERVAL_MS = 300;
-// The path has to still be playing while the samples that matter are taken, or
-// they all land after the end, hash identically, and "it animated" reads as "it
-// did not" (as on hosted macOS Firefox). Eight seconds leaves room for a screenshot an order
-// of magnitude slower than on developer hardware, and the transport poll below
-// allows thirty.
+// Long enough that a sample falls into the path wherever a screenshot takes a
+// second or two. Where the path has ended before the first one, its endpoint is
+// the second picture beside the idle one: no result depends on this length.
 const PATH_DURATION_SECONDS = 8;
 
 function observeProductErrors(page) {
@@ -51,7 +50,7 @@ function observeProductErrors(page) {
 }
 
 async function hashCanvas(page) {
-  const buffer = await page.screenshot({ clip: CANVAS_CLIP });
+  const buffer = await page.screenshot({ clip: CANVAS_CLIP, ...WITHOUT_NOTICES });
   return createHash('sha256').update(buffer).digest('hex');
 }
 
@@ -83,7 +82,7 @@ async function settle(page) {
  */
 async function preparePath(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );
@@ -162,16 +161,22 @@ async function playAndMeasure(page, reducedMotion) {
   // Keep the auto-hiding transport bar interactive.
   await page.mouse.move(VIEWPORT.width - 120, VIEWPORT.height / 2);
   await expect(playButton).toBeEnabled();
+  // What the button says from here on, each time it changes: 'Pause' while a
+  // path plays. Read afterwards, so a path that ended while a slow renderer
+  // was still answering the click has played all the same.
+  await playButton.evaluate(button => {
+    window.__playButtonSaid = [];
+    new MutationObserver(() => window.__playButtonSaid.push(button.title)).observe(button, { attributes: true, attributeFilter: ['title'] });
+  });
+  const said = () => page.evaluate(() => window.__playButtonSaid);
   // Play takes a click on its bottom edge: its hover lifts its look, never its box.
   await clickOnEdge(page, playButton, 'bottom');
   // Reduced motion completes synchronously and never enters the playback
-  // frame loop. Ordinary playback must remain active here. Assert that
-  // semantic state separately from pixels, then wait until the synchronous
-  // endpoint publication has reached the real canvas before sampling it.
-  await expect(playButton).toHaveAttribute(
-    'title',
-    reducedMotion ? 'Play' : 'Pause',
-  );
+  // frame loop; ordinary playback does. Assert that semantic state separately
+  // from pixels (reduced motion's below, once it has ended), then wait until
+  // the synchronous endpoint publication has reached the real canvas before
+  // sampling it.
+  if (!reducedMotion) await expect.poll(said).toContain('Pause');
   await waitForViewerPaint(page);
 
   const framesWhilePlaying = new Set();
@@ -201,6 +206,7 @@ async function playAndMeasure(page, reducedMotion) {
   await expect
     .poll(() => playButton.getAttribute('title'))
     .toBe('Play');
+  if (reducedMotion) expect(await said()).not.toContain('Pause');
   // Both paths publish the exact endpoint synchronously before the stop that
   // flips the title. Let the viewer consume it on real frames, so any residual
   // motion would already have moved the camera off that endpoint.

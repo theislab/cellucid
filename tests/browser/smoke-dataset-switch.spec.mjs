@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 
@@ -81,7 +81,7 @@ test('smoke mode followed by a dataset switch, repeated, leaves no GL state behi
   test.setTimeout(240_000);
   const errors = collectBrowserErrors(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   // The smallest volume and noise: the switches, not the build, are tested.
@@ -135,7 +135,7 @@ test('smoke mode followed by a dataset switch, repeated, leaves no GL state behi
 test('a smoke volume build never re-binds a texture deleted while Chrome still reports it bound', async ({ page }) => {
   const errors = collectBrowserErrors(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   const outcome = await page.evaluate(async () => {
     const { createDensityTexture3D, buildDerivedVolumesGPU } = await import(

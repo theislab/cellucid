@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
@@ -44,7 +44,7 @@ async function openFile(page, file, cells) {
 
 async function openLarger(page) {
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await openFile(page, LARGER, 300);
@@ -109,11 +109,11 @@ async function describeShownDataset(page) {
   });
 }
 
-test('a dataset opened over one in use replaces it', async ({ page }) => {
+test('a dataset opened while edges are shown replaces the one with edges', async ({ page }) => {
   const errors = collectBrowserErrors(page);
   await openLarger(page);
 
-  await test.step('a dataset opened while edges are shown replaces the one with edges', async () => {
+  await test.step('the smaller dataset opens over the larger one', async () => {
     await showEdges(page);
     await keepView(page);
 
@@ -135,15 +135,24 @@ test('a dataset opened over one in use replaces it', async ({ page }) => {
     });
     // The new dataset's own graph is read when its edges are turned on.
     await showEdges(page);
-    expect(await page.evaluate(
+    await expect.poll(() => page.evaluate(
       () => window._cellucidViewer.getEdgeSelectionStatsForView('live').current
     )).toBe(true);
-    expect(errors).toEqual([]);
   });
 
-  await test.step('a dataset opened while a gene colors a kept view and the live view replaces both', async () => {
-    // The larger file again, over the smaller one with its edges shown.
+  await test.step('the larger one opens again over the smaller one with its edges shown', async () => {
     await openFile(page, LARGER, 300);
+    await settleFrames(page);
+    expect((await describeShownDataset(page)).errors).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+});
+
+test('a dataset opened while a gene colors a kept view and the live view replaces both', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  await openLarger(page);
+
+  await test.step('the smaller dataset opens over the larger one', async () => {
     const colored = await colorByLastGene(page);
     expect(colored).toEqual({ index: 7, source: 'var' });
     await keepView(page);
@@ -169,8 +178,9 @@ test('a dataset opened over one in use replaces it', async ({ page }) => {
       snapshots: 0,
       errors: [],
     });
+  });
 
-    // And back: the larger dataset opens again over the smaller one.
+  await test.step('the larger one opens again over the smaller one colored by a gene', async () => {
     await colorByLastGene(page);
     await openFile(page, LARGER, 300);
     await settleFrames(page);

@@ -2,7 +2,7 @@
 
 > Cellucid is a free, open-source web app for single-cell data. Open a count matrix or an annotated file, find cell types, compare conditions and samples, and make figures. It reads AnnData, MuData, Loom, 10x Cell Ranger, MatrixMarket and Seurat or SingleCellExperiment files in the browser, without uploading them. The `cellucid` Python package (Scanpy/AnnData, Jupyter) and the `cellucid` R package (Seurat, SingleCellExperiment) prepare data for it and show data in it.
 
-The app runs at https://www.cellucid.com/ in any browser with WebGL2; there is nothing to install. It is for biologists and bioinformaticians who work with single-cell data, and is licensed BSD 3-Clause.
+The app runs at https://app.cellucid.com/ in any browser with WebGL2; there is nothing to install. It is for biologists and bioinformaticians who work with single-cell data, and is licensed BSD 3-Clause.
 
 What it does:
 
@@ -45,7 +45,7 @@ AI agents can use Cellucid under the person's permissions: a chat bar in the app
 ## Source code
 
 - [Web app](https://github.com/theislab/cellucid)
-- [Python package](https://github.com/theislab/cellucid-python), on PyPI as [cellucid](https://pypi.org/project/cellucid/)
+- [Python package](https://github.com/theislab/cellucid-python), on PyPI as [`cellucid`](https://pypi.org/project/cellucid/)
 - [R package](https://github.com/theislab/cellucid-r)
 
 ## Optional

@@ -10,7 +10,7 @@
  * @module data/sources/auth/page-context
  */
 
-/** The page's origin (`https://www.cellucid.com`), or '' when it has none. */
+/** The page's origin (`https://app.cellucid.com`), or '' when it has none. */
 export function pageOrigin(win) {
   return win.location?.origin ?? '';
 }

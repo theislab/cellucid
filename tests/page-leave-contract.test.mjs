@@ -1,18 +1,34 @@
 // The page's rule for a load that fails while it is being left (`utils/page-leave.js`), as the page's own
 // code follows it (`app/app-code.js` `failedLoad`, held in the browser by `code-load-failure.spec.mjs`) and as
-// every worker the page starts follows it (`workers/worker-script.js` `startWorker`): from `beforeunload` on,
-// a failure is held until the page hides (said nowhere) or shows it stays (said, once). Work the app starts on
-// its own schedule waits meanwhile (`untilPageStays`), and starts nothing once the page is left.
+// every worker the page starts follows it (`workers/worker-script.js` `startWorker`): from `beforeunload` on, or
+// from the app's own word that it leaves for another site (`beginPageLeave`), a failure is held until the page
+// hides (said nowhere) or shows it stays (said, once). Work the app starts on its own schedule waits meanwhile
+// (`untilPageStays`), and starts nothing once the page is left. A page gone Back to before its code is in loads
+// itself anew (`app/ui/core/code-load-watch.js`), which is a leaving too.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as scripts from '../assets/workers/scripts.js';
-import { pageLeaving, untilPageStays, watchPageLeave } from '../assets/js/utils/page-leave.js';
+import { beginPageLeave, pageLeaving, untilPageStays, watchPageLeave } from '../assets/js/utils/page-leave.js';
 import { onWorkerScriptFailure, startWorker } from '../assets/js/workers/worker-script.js';
+import { isCancellation } from '../assets/js/utils/abort.js';
+import { runHeadScript } from './helpers/head-script.mjs';
 
-// The page's window and its navigation, as the page's start watches them (one watch a page).
-const page = Object.assign(new EventTarget(), { navigation: new EventTarget() });
+// The page's window and its navigation, as the page's start watches them (one watch a page): the script of its head
+// first, then the page's code. The code behind its first view is still on its way, until the first test has it in.
+let loadedAnew = 0;
+const page = Object.assign(new EventTarget(), { navigation: new EventTarget(), location: { search: '', reload: () => { loadedAnew += 1; } } });
+/** What the start's own failure screen would say. */
+const start = { dataset: {} };
+runHeadScript('app/ui/core/code-load-watch.js', {
+  AbortSignal, Event, URLSearchParams, window: page,
+  location: { pathname: '/' },
+  fetch: (...asked) => fetch(...asked),
+  document: { documentElement: start, body: null, getElementById: () => null, querySelector: () => null },
+});
 watchPageLeave(page);
+// What the page's code asks once a worker or a part of it failed: which build the server has, unanswered here.
+Object.assign(globalThis, { document: { querySelector: () => null }, location: page.location });
 
 const transition = (type, persisted) => Object.assign(new Event(type), { persisted });
 const beginLeaving = () => page.dispatchEvent(new Event('beforeunload'));
@@ -82,6 +98,46 @@ async function withStartedWorker(body) {
   }
 }
 
+test('a page gone Back to, or shown again, before its code is in loads itself anew and says nothing of the loads that stopped; one that has its code stays as it is', async t => {
+  /** @type {PromiseWithResolvers<Response>} */
+  let server;
+  t.mock.method(globalThis, 'fetch', () => server.promise);
+  const { failedLoad } = await import('../assets/js/app/app-code.js');
+  const stopped = () => new TypeError('Importing a module script failed.');
+  for (const [name, told] of [['Back', () => page.dispatchEvent(new Event('popstate'))], ['shown again', () => page.dispatchEvent(transition('pageshow', true))]]) {
+    loadedAnew = 0;
+    server = Promise.withResolvers();
+    const parts = [];
+    const fail = () => {
+      page.dispatchEvent(Object.assign(new Event('cellucid-code-load-failed'), { detail: { entry: 'main.js', error: stopped() } }));
+      void failedLoad(stopped()).then(outcome => { parts.push(outcome); });
+    };
+    // A load can end before the page is told, and after; the server answers before the browser's own word of the reload.
+    fail();
+    await settled();
+    told();
+    server.resolve(new Response('<meta name="cellucid-web-build-id" content="this-build">'));
+    fail();
+    await settled();
+    await settled();
+    assert.equal(loadedAnew, 1, name);
+    assert.deepEqual(parts, [], `${name}: held until the page goes`);
+    left();
+    await settled();
+    assert.deepEqual(parts.map(isCancellation), [true, true], name);
+    assert.deepEqual(start.dataset, {}, name);
+    page.dispatchEvent(new Event('keydown'));
+  }
+  // Shown for the first time, a page loads nothing anew; nor does one whose code is in.
+  loadedAnew = 0;
+  page.dispatchEvent(transition('pageshow', false));
+  page.dispatchEvent(new Event('cellucid-code-is-in'));
+  page.dispatchEvent(new Event('popstate'));
+  page.dispatchEvent(transition('pageshow', true));
+  assert.equal(loadedAnew, 0);
+  assert.equal(pageLeaving(), null);
+});
+
 test('the page being left: from beforeunload on, until it hides for good or shows it stays', async () => {
   assert.equal(pageLeaving(), null);
   beginLeaving();
@@ -108,6 +164,15 @@ test('the page being left: from beforeunload on, until it hides for good or show
   assert.equal(pageLeaving(), cached);
   page.dispatchEvent(new Event('keydown'));
   assert.equal(await cached, false);
+  // The app that leaves for another site says so itself: one leaving with what the browser says of it, if it does.
+  beginPageLeave();
+  const own = pageLeaving();
+  assert.ok(own instanceof Promise);
+  beginLeaving();
+  assert.equal(pageLeaving(), own);
+  left();
+  assert.equal(await own, true);
+  page.dispatchEvent(new Event('keydown'));
 });
 
 test('work on the app\'s own schedule goes on at once while the page is not being left, once it shows it stays, and never once it is left', async () => {

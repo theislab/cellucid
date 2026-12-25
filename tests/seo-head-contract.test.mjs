@@ -1,6 +1,6 @@
 /**
  * What a search engine, a link preview or a crawler reads about
- * www.cellucid.com.
+ * app.cellucid.com.
  *
  * - One canonical address. The canonical link, the Open Graph URL, the JSON-LD
  *   `url` and the sitemap's only entry are the same string, trailing slash
@@ -67,7 +67,7 @@ const SECURITY_TXT = await read('.well-known/security.txt');
 const PAGE = parsePage(INDEX);
 const READING_PAGES = ['privacy.html', 'terms.html', 'accessibility.html'];
 
-const SITE = 'https://www.cellucid.com/';
+const SITE = 'https://app.cellucid.com/';
 const DOCS = 'https://docs.cellucid.com/en/latest/';
 const CITING = `${DOCS}citing.html`;
 const GITHUB = 'https://github.com/theislab/cellucid';
@@ -330,8 +330,9 @@ test('crawlable text says what Cellucid is and links out without taking Tab stop
   const links = about.querySelectorAll('a');
   assert.deepEqual(links.map(link => link.getAttribute('href')).sort(), [CITING, DOCS, GITHUB].sort());
   for (const link of links) assert.equal(link.getAttribute('tabindex'), '-1', `${link.getAttribute('href')} stays out of the Tab order`);
-  // The visible app links to the documentation too: the start window and the footer.
-  for (const selector of [`.start-foot a[href="${DOCS}"]`, `#copyright a[href="${DOCS}"]`]) {
+  // The visible app links to the documentation in its footer, and by its logo to the site, each in a tab of its own:
+  // the person's work stays.
+  for (const selector of [`#copyright a[href="${DOCS}"]`, '.sidebar-brand a[href="https://www.cellucid.com/"]']) {
     const link = one(selector);
     assert.deepEqual([link.getAttribute('target'), link.getAttribute('rel')], ['_blank', 'noopener noreferrer'], selector);
   }

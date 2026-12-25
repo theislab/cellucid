@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test } from './helpers/test.mjs';
 import { DEPLOYED_APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { PAGE_EXTERNALS } from '../../scripts/build-page-bundle.mjs';
 
@@ -66,7 +66,7 @@ test('a deployed page runs the page bundle: its startup files at once, nothing o
   await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('link[rel="modulepreload"]')]
     .map(link => new URL(link.href).pathname))).toEqual(STARTUP_FILES);
   arrive();
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect.poll(inert).toBe(false);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('html')).toHaveAttribute('data-code-started', 'true');
@@ -82,12 +82,16 @@ test('a deployed page runs the page bundle: its startup files at once, nothing o
     .filter(({ path }) => path.startsWith('/assets/js/') && !allowed.has(path))
     .map(({ path }) => path)).toEqual([]);
   expect(errors).toEqual([]);
+
+  // A test that asks this page by a module's path, and not by what the page holds, would be answered by a second
+  // instance of it: the server says so instead (`scripts/serve-browser-tests.mjs` `HELD_BY_THE_PAGE`).
+  await expect(page.evaluate(() => import('/assets/js/app/actions/index.js'))).rejects.toThrow('Ask the page: window._cellucidActions');
 });
 
 test('the page its working tree\'s server marks as its own runs its sources and asks for nothing of the page bundle', async ({ page }) => {
   const scripts = observeScripts(page);
   await page.goto(LOCAL_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   expect(scripts.map(({ path }) => path)).toContain('/assets/js/app/main.js');
   expect(scripts.filter(({ path }) => path.startsWith('/assets/page/')).map(({ path }) => path)).toEqual([]);
@@ -100,7 +104,7 @@ test('a deployed page whose startup file does not download says so instead of st
   const failure = page.locator('#cellucid-startup-failure');
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('data-code-failure', 'download');
-  await expect(failure.locator('.welcome-title')).toHaveText('Cellucid could not load');
-  await expect(failure.locator('.welcome-details-text')).toContainText('did not download');
+  await expect(failure.locator('.brand-title')).toHaveText('Cellucid could not load');
+  await expect(failure.locator('.brand-details-text')).toContainText('did not download');
   await expect(page.locator('html')).not.toHaveAttribute('data-code-started', /.*/);
 });

@@ -22,6 +22,8 @@
  *   question names their datasets either way.
  * - What another open tab uses stays, and is said: that tab has a sign-in of
  *   its own.
+ * - **A storage that gives no answer is said** (`askOnPress`), before the
+ *   question and while it removes: what is kept may still be there.
  *
  * The page knows how a file was opened, not whose it is: a public file read
  * with the sign-in counts, one read without it does not, and the files of two
@@ -33,14 +35,17 @@
 import { fileFields } from '../data/anndata/transcode/kept-format.js';
 import { listKeptStores, removeKeptStores } from '../data/anndata/transcode/space.js';
 import { readersLeft } from '../data/anndata-reader-client.js';
+import { KEPT_DATABASE } from '../data/kept/catalog.js';
 import { filesReadSignedIn } from '../data/link-copy.js';
-import { sayFailure } from '../utils/errors.js';
+import { joinFailure, sayFailure } from '../utils/errors.js';
 import { formatBytes, formatCountOf } from '../utils/format-units.js';
+import { storageSilent } from '../utils/indexed-db-open.js';
+import { askOnPress } from '../utils/storage-wait.js';
 import { staysInUse } from '../words/in-use.js';
 import { PLACES, placePath } from '../words/place-names.js';
 import { plainSentence, quoteName } from './actions/targets/names.js';
 import { readSavedStates, removeSavedStates } from './history/autosave.js';
-import { forgetMyDatasets, listMyDatasets } from './library/my-datasets.js';
+import { forgetMyDatasets, readMyDatasets } from './library/my-datasets.js';
 import { showConfirmDialog } from './ui/components/confirm-dialog.js';
 import { removalQuestion } from './ui/modules/kept-stores-dialog.js';
 import { unkeptWorkSentence } from './unkept-work-guard.js';
@@ -81,10 +86,15 @@ function namedWork(saved) {
  * @returns {(accounts: SignedOutAccount[]) => Promise<void>}
  */
 export function createSignOutQuestion({ linked, forgetLink, saveShown, notifications, opener = null, ask = showConfirmDialog }) {
-  /** What is kept of the files read with a sign-in of `providers`. */
+  /** What is kept of the files read with a sign-in of `providers`; rejects where the browser's storage gives no answer. */
   async function keptOf(providers) {
-    const read = await filesReadSignedIn(providers);
-    const items = read.size === 0 ? [] : (await listKeptStores()).filter(item => read.has(/** @type {string} */ (item.address)));
+    const answer = await askOnPress(async () => {
+      const read = await filesReadSignedIn(providers);
+      return { read, stored: read.size === 0 ? [] : await listKeptStores() };
+    }, null);
+    if (answer === null) throw storageSilent(KEPT_DATABASE);
+    const { read, stored } = answer;
+    const items = stored.filter(item => read.has(/** @type {string} */ (item.address)));
     const addresses = new Set(items.map(item => item.address));
     return { ids: items.map(item => item.id), bytes: items.reduce((sum, item) => sum + item.bytes, 0), addresses, datasets: new Set([...addresses].flatMap(address => [...read.get(address)])) };
   }
@@ -112,7 +122,7 @@ export function createSignOutQuestion({ linked, forgetLink, saveShown, notificat
       const { ids, addresses } = await keptOf(providers);
       await removeKeptStores(ids);
       const left = await keptOf(providers);
-      const listed = (await listMyDatasets()).flatMap(entry => entry.ways).filter(way => kept.datasets.has(way.id) && providers.includes(way.link?.provider));
+      const listed = (await readMyDatasets()).flatMap(entry => entry.ways).filter(way => kept.datasets.has(way.id) && providers.includes(way.link?.provider));
       await forgetMyDatasets(listed.map(way => way.id));
       const states = savedStates ? (await removeSavedStates((await savedOf(kept.datasets)).map(state => state.id), undefined, { whenFree: true })).held : 0;
       const gone = addresses.size - left.addresses.size;
@@ -129,12 +139,19 @@ export function createSignOutQuestion({ linked, forgetLink, saveShown, notificat
 
   return async accounts => {
     const providers = accounts.flatMap(account => account.providers);
-    const kept = await keptOf(providers);
+    const names = joined => accounts.map(account => account.name).join(joined);
+    /** @type {Awaited<ReturnType<typeof keptOf>>} */
+    let kept;
+    try {
+      kept = await keptOf(providers);
+    } catch (error) {
+      notifications.error(`${joinFailure(`What this browser keeps of your ${names(' and ')} files could not be read`, sayFailure(error))} See ${STORED}.`, { category: 'data' });
+      return;
+    }
     if (kept.addresses.size === 0) return;
     const [open, saved] = await Promise.all([openOf(kept.addresses), savedOf(kept.datasets).catch(() => [])]);
     const shown = open?.shown ?? null;
     const unkept = shown?.unkept ?? null;
-    const names = joined => accounts.map(account => account.name).join(joined);
     await new Promise(answered => {
       ask({
         title: `Remove your ${names(' and ')} files from this browser?`,

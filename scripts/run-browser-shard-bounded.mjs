@@ -2,16 +2,22 @@
 
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   BROWSER_TEST_PORT_VARIABLE,
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
+  OTHER_WAY,
   isBrowserBlockedPort,
   resolveBrowserTestPorts,
+  servedTheOtherWay,
 } from './browser-test-ports.mjs';
 import { ContractError } from '../assets/js/utils/errors.js';
+import { dealFiles, secondsOn } from './lib/browser-parts.mjs';
+import { openBrowserRuns } from './lib/browser-runs.mjs';
+import { relativePath } from './lib/relative-path.mjs';
+import { systemOf } from './lib/second-tries.mjs';
 import { wasStarted } from './lib/started.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -84,16 +90,27 @@ function readOption(argument, name) {
 /**
  * Parse the deliberately small public surface used by CI.
  *
+ * `--shard=k/n` is the k-th of n parts of about the same time
+ * (`planBrowserParts`). `--plan` prints all n and runs none; `RUNNER_OS=macOS`
+ * in the environment plans for that system.
+ *
  * `--global-timeout=<ms>`, Playwright's own option, bounds the whole shard: each
- * browser process is given what is left of it (`playwrightRunArguments`).
+ * browser process is given what is left of it (`openBrowserRuns`), so a test
+ * that hangs is failed and named by Playwright, its trace and page kept, before
+ * CI's step is killed with neither.
+ *
+ * `--served-the-other-way` serves the application the way a run that says
+ * nothing is not (`servedTheOtherWay`, `browser-test-ports.mjs`).
  *
  * @param {string[]} arguments_
- * @returns {Readonly<{project: string, shard: string, headed: boolean, globalTimeoutMs: number|null}>}
+ * @returns {Readonly<{project: string, shard: string, headed: boolean, plan: boolean, otherWay: boolean, globalTimeoutMs: number|null}>}
  */
 export function parseBoundedShardArguments(arguments_) {
   let project = null;
   let shard = null;
   let headed = false;
+  let plan = false;
+  let otherWay = false;
   let globalTimeoutMs = null;
 
   for (let index = 0; index < arguments_.length; index += 1) {
@@ -116,6 +133,16 @@ export function parseBoundedShardArguments(arguments_) {
       if (globalTimeoutMs !== null) throw new ContractError('script-option-twice', '--global-timeout may be supplied once.');
       if (!/^[1-9][0-9]*$/.test(timeoutValue)) throw new ContractError('shard-time-form', '--global-timeout must be a whole number of milliseconds above 0.');
       globalTimeoutMs = Number(timeoutValue);
+      continue;
+    }
+    if (argument === '--plan') {
+      if (plan) throw new ContractError('script-option-twice', '--plan may be supplied once.');
+      plan = true;
+      continue;
+    }
+    if (argument === OTHER_WAY) {
+      if (otherWay) throw new ContractError('script-option-twice', `${OTHER_WAY} may be supplied once.`);
+      otherWay = true;
       continue;
     }
     if (argument === '--headed') {
@@ -161,25 +188,17 @@ export function parseBoundedShardArguments(arguments_) {
     ), { code: 'shard-numerator' });
   }
 
-  return Object.freeze({ project, shard: `${current}/${total}`, headed, globalTimeoutMs });
+  return Object.freeze({ project, shard: `${current}/${total}`, headed, plan, otherWay, globalTimeoutMs });
 }
 
 /**
- * Playwright's arguments for one batch of a shard. With `remainingMs`, the time
- * left of the shard's own limit, a test that hangs in it is failed and named by
- * Playwright, its trace and page kept, before CI's step is killed with neither.
+ * Playwright's arguments for one batch of a shard, after `test`.
  *
- * @param {{ project: string, headed: boolean, files: ReadonlyArray<string>, remainingMs: number|null }} batch
+ * @param {{ project: string, headed: boolean, files: ReadonlyArray<string> }} batch
  * @returns {string[]}
  */
-export function playwrightRunArguments({ project, headed, files, remainingMs }) {
-  return [
-    'test',
-    `--project=${project}`,
-    ...(headed ? ['--headed'] : []),
-    ...(remainingMs === null ? [] : [`--global-timeout=${remainingMs}`]),
-    ...files,
-  ];
+export function playwrightBatchArguments({ project, headed, files }) {
+  return [`--project=${project}`, ...(headed ? ['--headed'] : []), ...files];
 }
 
 /** A child's environment with color off, so its output reads as plain text. */
@@ -205,8 +224,8 @@ function describeFailedProcess(result, operation) {
 }
 
 /**
- * Playwright's JSON listing of what `selection` (`--shard=k/n`, or the files
- * of one batch) selects in `project`.
+ * Playwright's JSON listing of what `selection` (the files of one batch, or
+ * nothing: the whole set) selects in `project`.
  */
 function listTests(project, selection, headed, environment) {
   const result = spawnSync(
@@ -251,24 +270,24 @@ function collectSuiteSpecs(suites, owner, specs) {
 
 function repositoryRelativeTestFile(testDirectory, file) {
   const absoluteFile = isAbsolute(file) ? resolve(file) : resolve(testDirectory, file);
-  const relativeFile = relative(REPOSITORY_ROOT, absoluteFile);
+  const relativeFile = relativePath(REPOSITORY_ROOT, absoluteFile);
   if (
     relativeFile === '..' ||
-    relativeFile.startsWith(`..${sep}`) ||
+    relativeFile.startsWith('../') ||
     isAbsolute(relativeFile)
   ) {
     throw Object.assign(new RangeError(
       `Playwright shard file is outside the repository: ${absoluteFile}`
     ), { code: 'shard-file-outside' });
   }
-  return relativeFile.split(sep).join('/');
+  return relativeFile;
 }
 
 /**
- * Recover the exact weighted file inventory Playwright assigned to one shard.
- * `fullyParallel` is false, so files are the indivisible shard owners and can
- * be replayed independently without dropping or duplicating a test. Test count
- * is retained because file count alone does not bound browser-process lifetime.
+ * The files of one Playwright listing, each with its count of tests.
+ * `fullyParallel` is false, so a file is never divided: it can be dealt to any
+ * part and run there without dropping or duplicating a test. Its test count is
+ * kept because file count alone does not bound browser-process lifetime.
  *
  * A test's file is the top-level suite of Playwright's JSON report, never the
  * `file` of its spec: that is the source location of the `test()` call, which
@@ -548,8 +567,9 @@ export function describeBatchSelectionMismatch(planned, listed) {
  * }>} [limits]
  * @returns {ReadonlyArray<Readonly<{
  *   files: ReadonlyArray<string>,
+ *   hostTerminal: boolean,
  *   testCount: number,
- * }>>}
+ * }>>} `hostTerminal`: nothing may run on this host after the batch
  */
 export function partitionBrowserShardInventory(
   inventory,
@@ -628,10 +648,11 @@ export function partitionBrowserShardInventory(
   const batches = [];
   let batchFiles = [];
   let batchTestCount = 0;
-  const publishBatch = () => {
+  const publishBatch = (hostTerminal = false) => {
     if (batchFiles.length === 0) return;
     batches.push(Object.freeze({
       files: Object.freeze(batchFiles),
+      hostTerminal,
       testCount: batchTestCount,
     }));
     batchFiles = [];
@@ -674,7 +695,7 @@ export function partitionBrowserShardInventory(
   for (const item of hostTerminalInventory) {
     batchFiles.push(item.file);
     batchTestCount = item.tests;
-    publishBatch();
+    publishBatch(true);
   }
   if (batches.length > processCapacity) {
     throw Object.assign(new RangeError(
@@ -858,67 +879,101 @@ function recordHostStateAfterFailure(environment) {
   );
 }
 
-function runBatch(batch, ports, environment) {
-  const childEnvironment = {
-    ...environmentWithoutForcedColor(environment),
+/** `environment` with the ports of one pair of the plan. */
+function onPorts(environment, ports) {
+  return {
+    ...environment,
     [BROWSER_TEST_PORT_VARIABLE]: String(ports.port),
     [BROWSER_TEST_SAMPLE_PORT_VARIABLE]: String(ports.samplePort),
   };
-  return spawnSync(
-    process.execPath,
-    [PLAYWRIGHT_CLI, ...playwrightRunArguments(batch)],
-    {
-      cwd: REPOSITORY_ROOT,
-      env: childEnvironment,
-      stdio: 'inherit',
-    }
-  );
 }
 
-export function runBoundedBrowserShard(
-  { project, shard, headed, globalTimeoutMs },
-  environment
+/** `environment` with a pair of ports that nothing holds now, for one more run. */
+export function onFreeBrowserPorts(environment) {
+  return onPorts(environment, planBrowserBatchPorts(environment, 1)[0]);
+}
+
+/** What `partitionBrowserShardInventory` refuses of a part that holds too much for one host. */
+const TOO_MUCH_FOR_ONE_PART = new Set(['shard-file-capacity', 'shard-process-capacity', 'shard-host-terminal-files']);
+
+/**
+ * Every part of a run in `count` parts, each with its files, its bounded
+ * browser processes and the seconds its files are measured to take. The parts
+ * are even in time (`scripts/lib/browser-parts.mjs`), and none holds more than
+ * one host can (`partitionBrowserShardInventory`).
+ *
+ * @param {ReturnType<typeof extractBoundedShardInventory>} inventory - The whole set
+ * @param {{ project: string, count: number, environment: Record<string, string | undefined>, secondsOf?: (file: string) => number }} run
+ */
+export function planBrowserParts(inventory, { project, count, environment, secondsOf = secondsOn(systemOf(environment), project, environment.CELLUCID_BROWSER_SET) }) {
+  const isolate = shouldIsolateProcessIntensiveFiles(project, environment);
+  const batchesOf = items => partitionBrowserShardInventory(items, isolate, resolveBrowserShardLimits(environment));
+  const fits = items => {
+    try {
+      batchesOf(items);
+      return true;
+    } catch (error) {
+      if (TOO_MUCH_FOR_ONE_PART.has(error?.code)) return false;
+      throw error;
+    }
+  };
+  return dealFiles(inventory, count, secondsOf, fits)
+    .map(({ files, seconds }) => ({ inventory: files, seconds, batches: files.length === 0 ? [] : batchesOf(files) }));
+}
+
+/** The parts as a person chooses their count by: each one's minutes, and how even they are. */
+export function describeBrowserParts(parts) {
+  const minutes = seconds => (seconds / 60).toFixed(1);
+  const all = parts.map(part => part.seconds);
+  const mean = all.reduce((sum, seconds) => sum + seconds, 0) / all.length;
+  return [
+    ...parts.map((part, index) => `${index + 1}/${parts.length}: ${minutes(part.seconds)} minutes, ${part.inventory.length} files in ${part.batches.length} browser processes`),
+    `The longest ${minutes(Math.max(...all))} minutes, the mean ${minutes(mean)}: ${(Math.max(...all) / mean).toFixed(2)} times.`,
+  ].join('\n');
+}
+
+export async function runBoundedBrowserShard(
+  { project, shard, headed, plan, otherWay, globalTimeoutMs },
+  asked
 ) {
-  // Monotonic: a stepped wall clock is no time of the shard's.
-  const endsAt = globalTimeoutMs === null ? null : performance.now() + globalTimeoutMs;
-  const report = listTests(project, [`--shard=${shard}`], headed, environment);
-  const inventory = extractBoundedShardInventory(report, project);
-  const limits = resolveBrowserShardLimits(environment);
-  const isolateProcessIntensiveFiles =
-    shouldIsolateProcessIntensiveFiles(project, environment) &&
-    inventory.some(item => item.intensive);
-  const batches = partitionBrowserShardInventory(
-    inventory,
-    isolateProcessIntensiveFiles,
-    limits,
-  );
+  const environment = otherWay ? servedTheOtherWay(asked) : asked;
+  const [current, count] = shard.split('/').map(Number);
+  if (plan) {
+    const whole = extractBoundedShardInventory(listTests(project, [], headed, environment), project);
+    console.log(describeBrowserParts(planBrowserParts(whole, { project, count, environment })));
+    return;
+  }
+  const runs = openBrowserRuns({
+    root: REPOSITORY_ROOT,
+    playwright: PLAYWRIGHT_CLI,
+    environment,
+    timeLimitMs: globalTimeoutMs,
+    onFreePorts: onFreeBrowserPorts,
+  });
+  const whole = extractBoundedShardInventory(listTests(project, [], headed, environment), project);
+  const { inventory, batches, seconds } = planBrowserParts(whole, { project, count, environment })[current - 1];
+  if (batches.length === 0) {
+    throw Object.assign(new RangeError(`${count} parts are more than the ${whole.length} spec files of ${project}: part ${current} has none.`), { code: 'shard-no-files' });
+  }
   const portPlan = planBrowserBatchPorts(environment, batches.length);
   const fileCount = inventory.length;
   const testCount = inventory.reduce((total, item) => total + item.tests, 0);
-  const failures = [];
-
   console.log(
     `Running ${project} shard ${shard}: ${fileCount} files and ` +
       `${testCount} tests in ` +
-      `${batches.length} bounded browser processes` +
-      `${isolateProcessIntensiveFiles
-        ? ' with process- and host-terminal native-GPU isolation'
-        : ''}` +
-      `${limits === WINDOWS_BROWSER_SHARD_LIMITS
-        ? ' under the Windows low-churn network budget'
-        : ''}.`,
+      `${batches.length} bounded browser processes, ` +
+      `about ${Math.ceil(seconds / 60)} minutes on GitHub's machines.`,
   );
-  batches.forEach((batch, index) => {
-    if (endsAt !== null && performance.now() >= endsAt) {
-      failures.push({ files: batch.files, termination: `not run: the shard's ${globalTimeoutMs} ms were over` });
-      return;
-    }
+  for (const [index, batch] of batches.entries()) {
+    // Nothing may run after the batch that wears the host's GPU service out,
+    // the other batches' second tries included.
+    if (batch.hostTerminal) await runs.tryAgain();
     console.log(
       `\n[bounded ${index + 1}/${batches.length}: ` +
         `${batch.testCount} tests]\n` +
         batch.files.map(file => `  ${file}`).join('\n'),
     );
-    const mismatch = describeBatchSelectionMismatch(
+    const mismatch = runs.timeIsOver() ? null : describeBatchSelectionMismatch(
       inventory.filter(item => batch.files.includes(item.file)),
       extractBoundedShardInventory(
         listTests(project, batch.files, headed, environment),
@@ -926,26 +981,21 @@ export function runBoundedBrowserShard(
       ),
     );
     if (mismatch !== null) throw Object.assign(new Error(mismatch), { code: 'shard-mismatch' });
-    // Playwright reads a limit of 0 as none.
-    const remainingMs = endsAt === null ? null : Math.max(1, Math.floor(endsAt - performance.now()));
-    const result = runBatch({ project, headed, files: batch.files, remainingMs }, portPlan[index], environment);
-    if (result.error || result.status !== 0) {
-      failures.push({
-        files: batch.files,
-        termination: result.error?.message ?? result.signal ?? result.status,
-      });
-      recordHostStateAfterFailure(environment);
-    }
-  });
+    const passed = await runs.run({
+      name: batch.files.join(', '),
+      arguments: playwrightBatchArguments({ project, headed, files: batch.files }),
+      environment: onPorts(environmentWithoutForcedColor(environment), portPlan[index]),
+    });
+    if (!passed) recordHostStateAfterFailure(environment);
+  }
+  await runs.tryAgain();
 
+  const failures = runs.failures();
   if (failures.length > 0) {
-    const details = failures
-      .map(failure =>
-        `  - ${failure.files.join(', ')} (${failure.termination})`
-      )
-      .join('\n');
     throw Object.assign(new Error(
-      `${failures.length} bounded browser batch(es) failed:\n${details}`
+      `${failures.length} failure(s) in ${project} shard ${shard}:\n${
+        failures.map(failure => `  - ${failure}`).join('\n')
+      }`
     ), { code: 'shard-batches-failed' });
   }
   console.log(
@@ -955,14 +1005,14 @@ export function runBoundedBrowserShard(
   );
 }
 
-function main() {
+async function main() {
   const options = parseBoundedShardArguments(process.argv.slice(2));
-  runBoundedBrowserShard(options, process.env);
+  await runBoundedBrowserShard(options, process.env);
 }
 
 if (wasStarted(import.meta)) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

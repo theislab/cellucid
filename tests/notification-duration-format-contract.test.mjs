@@ -19,6 +19,7 @@ import {
   formatDuration,
   formatRemaining,
 } from '../assets/js/utils/format-units.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 test('one duration format, with no unit rounding up into the next', () => {
   assert.equal(formatDuration(0), '0 ms');
@@ -85,10 +86,10 @@ test('no application or data message formats seconds, durations or sizes by hand
     if (file === owner) continue;
     const text = await readFile(file, 'utf8');
     if (/\/ ?1000\)\.toFixed\(\d\)\} ?s/.test(text)) {
-      offenders.push(`${path.relative(jsRoot, file)}: hand-formatted seconds`);
+      offenders.push(`${relativePath(jsRoot, file)}: hand-formatted seconds`);
     }
     if (/\bfunction _?format(?:[A-Z]\w*)?(?:Duration|Bytes|Remaining)\s*\(/.test(text)) {
-      offenders.push(`${path.relative(jsRoot, file)}: a private duration or size formatter`);
+      offenders.push(`${relativePath(jsRoot, file)}: a private duration or size formatter`);
     }
   }
   assert.deepEqual(offenders, []);

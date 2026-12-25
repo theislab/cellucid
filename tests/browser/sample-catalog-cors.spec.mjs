@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { sampleUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { expectMapOf } from './helpers/shown-map.mjs';
 
 const TRUNCATED_CATALOG = fileURLToPath(new URL(
@@ -47,7 +47,7 @@ test('direct CORS catalog startup adopts its explicit default sample', async ({ 
     launchUrl(CORS_SAMPLE_ROOT, 'sample-cors-catalog'),
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
 
   const datasetSelect = page.locator('#dataset-select');
   await expect(
@@ -174,7 +174,7 @@ test('a failed direct CORS catalog names its own cause, whatever the cause, and 
       launchUrl(missingRoot, 'sample-cors-failure'),
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
 
     // One unreachable sample catalog is that catalog's failure. The selector
     // stays usable so a dataset opened from disk still needs no network at all.

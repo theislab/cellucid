@@ -44,6 +44,7 @@ import { ActionRefused } from '../actions/dispatcher.js';
 import { requireNewCategoryLabel, requireNewName } from '../actions/targets/fields.js';
 import { ContractError, failureDetails, failureSentence } from '../../utils/errors.js';
 import { isHexColor } from '../../utils/hex-color.js';
+import { writeText } from '../utils/dom-utils.js';
 import { openADatasetTo } from '../../words/no-dataset.js';
 
 const DROP_MIME = 'application/x-highlight-page';
@@ -1379,9 +1380,9 @@ export class CategoryBuilder {
     });
     uncoveredKeep.replaceChildren(take, ...keep);
     uncoveredKeep.value = names.includes(previous) ? previous : '';
-    uncoveredLabelName.textContent = uncoveredKeep.value === ''
+    writeText(uncoveredLabelName, uncoveredKeep.value === ''
       ? 'Label for uncovered cells'
-      : 'Label where it has none';
+      : 'Label where it has none');
   }
 
   _updateConfirmState() {

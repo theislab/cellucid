@@ -15,9 +15,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { expectPositionsOff, expectPositionsOn } from './helpers/positions.mjs';
+import { notificationsMark, notificationsShown, whenNotified } from './helpers/what-pages-said.mjs';
 
 // The address names a catalog and no dataset: the catalog's default opens.
 const APP_URL =
@@ -112,16 +113,12 @@ async function closeMode(page, mode) {
   await expect(header).toHaveAttribute('aria-expanded', 'false');
 }
 
-async function expectInfo(page, text) {
-  await expect(
-    page.locator('.notification-info .notification-message', { hasText: text }),
-  ).toHaveCount(1);
-  await page.locator('.notification-info', { hasText: text })
-    .locator('.notification-dismiss[data-role="dismiss"]')
-    .click();
-  await expect(
-    page.locator('.notification-info', { hasText: text }),
-  ).toHaveCount(0);
+/** `press` makes the page say `text`, once: read from the record of what it said, since a card leaves by itself after seconds. */
+async function expectInfo(page, text, press) {
+  const since = await notificationsMark(page);
+  await press();
+  await expect.poll(async () => (await notificationsShown(page, { since }))
+    .filter(({ type, message }) => type === 'info' && message.includes(text)).length).toBe(1);
 }
 
 async function selectAcrossCanvas(page) {
@@ -147,7 +144,7 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   const { pageErrors, consoleErrors } = observeProductErrors(page);
 
   await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(SAMPLE_NAME);
   await openSections(page);
   const sessionPath = await saveSession(page, testInfo);
@@ -198,10 +195,9 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   }
   // Such a mode has no form, so there are no settings to copy into a window.
   for (const mode of [...GENE_MODES, ...OTHER_MODES]) {
-    await page
+    await expectInfo(page, NO_DATASET_TO_ANALYZE, () => page
       .locator(`.analysis-mode[data-mode="${mode}"] .analysis-mode-copy-btn`)
-      .click();
-    await expectInfo(page, NO_DATASET_TO_ANALYZE);
+      .click());
   }
   // Camera path: nothing to clear is dimmed.
   await expect(page.locator('#cinematic-clear-btn')).toBeDisabled();
@@ -210,11 +206,9 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   ).toHaveCount(0);
 
   // The diagnostics measure drawn cells; with none they say what to do.
-  await page.locator('#bottleneck-analyze-btn').click();
-  await expectInfo(page, NO_CELLS_TO_MEASURE);
+  await expectInfo(page, NO_CELLS_TO_MEASURE, () => page.locator('#bottleneck-analyze-btn').click());
   await expect(page.locator('#bottleneck-analyze-btn')).toBeEnabled();
-  await page.locator('#benchmark-report-btn').click();
-  await expectInfo(page, NO_CELLS_TO_MEASURE);
+  await expectInfo(page, NO_CELLS_TO_MEASURE, () => page.locator('#benchmark-report-btn').click());
 
   // A repository is connected per dataset.
   const annotation = page.locator('#community-annotation-controls');
@@ -232,10 +226,8 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
     await selectAcrossCanvas(page);
   }
   // Neighbors says there is no dataset, not that a dataset has no graph.
-  await expect(page.locator('.notification', {
-    hasText: 'No dataset is open. Open one in Session › Open data to select cells by their neighbors.',
-  })).not.toHaveCount(0);
-  await expect(page.locator('.notification', { hasText: 'no neighbor graph' })).toHaveCount(0);
+  await whenNotified(page, /No dataset is open\. Open one in Session › Open data to select cells by their neighbors\./);
+  expect((await notificationsShown(page)).filter(({ text }) => text.includes('no neighbor graph'))).toEqual([]);
   await expect(page.locator('#highlight-select-mode')).toHaveAttribute('aria-checked', 'false');
 
   // The plot's keyboard shortcuts act on the camera and the empty runtime.
@@ -264,14 +256,11 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   ).toHaveCount(1);
   await keepView.click();
   await expect(page.locator('.split-badge')).toHaveCount(2);
-  // Save… › Save file says the file it wrote, for a few seconds: watched from before the save.
-  const saidSaved = expect(
-    page.locator('.notification-success', {
-      hasText: /Saved .+\.cellucid-session\./,
-    }),
-  ).not.toHaveCount(0);
+  // Save… › Save file says the file it wrote.
+  const beforeSave = await notificationsMark(page);
   await saveSession(page, testInfo);
-  await saidSaved;
+  await expect.poll(async () => (await notificationsShown(page, { since: beforeSave }))
+    .some(({ type, text }) => type === 'success' && /Saved .+\.cellucid-session\./.test(text))).toBe(true);
 
   expect(pageErrors).toEqual([]);
   // The refused session load is the one error the app reports, by design.

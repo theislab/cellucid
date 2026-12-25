@@ -48,7 +48,7 @@ import os from 'node:os';
 import { expect, test } from './helpers/test.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
 import { skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { SUO_CELLS as CELLS, openSuo, serveSuo } from './helpers/suo-sample.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from '../../scripts/lib/browser-launch.mjs';
 import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
@@ -71,8 +71,6 @@ test.use({
 });
 skipWithoutSample(test, 'suo');
 
-/** Every action asked of the page so far is done, with what it reads on the way. */
-const whenActionsDone = page => page.evaluate(() => window._cellucidActions.idle());
 /**
  * The workers a UMAP of every cell would take now: every worker of the pool, or fewer as the page's frames taught.
  * Priced under a seed no run of this walk uses, so it is a layout to compute before the walk and after it.

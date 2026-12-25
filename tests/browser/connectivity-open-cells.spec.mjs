@@ -2,13 +2,16 @@
  * Connectivity edges kept on while other cells of the dataset are opened:
  * a share, a smaller share, every cell again. Each opening ends with
  * the edges still on, drawn among the cells open now, and no failure; and the
- * history steps back through them.
+ * history steps back through them. A picture asked for as they are switched
+ * on has them.
  */
 import { expect, test } from './helpers/test.mjs';
 import { appUrl, encodedAppUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
+import { EDGE_RGB } from './helpers/neighbor-edges.mjs';
+import { decodePng } from './helpers/png-pixels.mjs';
 
 const START_URL =
   `/?sampleCatalog=${encodedAppUrl('/tests/browser/fixtures/demo-catalog/')}`
@@ -36,6 +39,14 @@ async function showEdges(page) {
   await waitForPageAtRest(page);
 }
 
+/** How many pixels of a picture (`view.picture`'s PNG) are of an edge drawn in `EDGE_RGB`. */
+function edgePixels(png) {
+  const { pixels, channels } = decodePng(Buffer.from(png, 'base64'));
+  let count = 0;
+  for (let at = 0; at < pixels.length; at += channels) if (EDGE_RGB.every((value, channel) => pixels[at + channel] === value)) count += 1;
+  return count;
+}
+
 const edgesState = page => page.evaluate(() => ({
   on: document.getElementById('toggle-connectivity').checked,
   info: document.getElementById('connectivity-info').textContent,
@@ -47,7 +58,7 @@ test('edges stay on and follow the cells open through a share, a smaller share a
   page.on('pageerror', error => errors.push(`page: ${error.message}`));
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
 
@@ -78,12 +89,40 @@ test('edges stay on and follow the cells open through a share, a smaller share a
   expect(errors).toEqual([]);
 });
 
+test('a figure and a picture of the screen asked for as the edges are switched on have them', async ({ page }) => {
+  await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
+  await expectStarted(page);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page);
+  const pictures = await page.evaluate(async rgb => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const viewer = window._cellucidViewer;
+    viewer.setConnectivityColor(...rgb);
+    viewer.setConnectivityAlpha(1);
+    viewer.setConnectivityLineWidth(6);
+    const switchEdges = value => getActions().dispatch('setting.set', { setting: 'toggle-connectivity', value });
+    const picturesNow = () => Promise.all(['figure', 'screen'].map(async source => (
+      (await getActions().dispatch('view.picture', { source, width: 640, height: 480, legend: false })).outcome.png
+    )));
+    // The graph is read after the switch: every picture is asked for before it is.
+    await switchEdges(true);
+    const on = await picturesNow();
+    // Switched off, which lets the edges go, on again and off while they are read: nothing is waited for that will not be drawn.
+    await switchEdges(false);
+    await switchEdges(true);
+    await switchEdges(false);
+    return { on, off: await picturesNow() };
+  }, EDGE_RGB);
+  for (const png of pictures.on) expect(edgePixels(png)).toBeGreaterThan(0);
+  for (const png of pictures.off) expect(edgePixels(png)).toBe(0);
+});
+
 test('each pane draws its own edges, the panel counts the selected pane, and one Max edges serves every pane', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(`page: ${error.message}`));
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   await showEdges(page);
@@ -167,7 +206,7 @@ test('an edge refresh the GPU keeps refusing at a new level of detail is tried t
   page.on('pageerror', error => errors.push(`page: ${error.message}`));
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(root)}&dataset=connectivity-lod&acceptance=connectivity-lod-refused`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   await showEdges(page);

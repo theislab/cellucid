@@ -249,10 +249,9 @@ const UNDERLINED = Object.freeze({
   'components/_controls.css :: .fact-list > dd[title]': 'a fact whose whole text is its title (dotted cue, not an action)',
   'components/_modals.css :: .app-dialog-body a': 'links (`a`) in a dialog\'s prose',
   'components/_session.css :: .connection-help': 'the sign-in help link (`a`)',
-  'components/_start.css :: .start-foot a': 'the guide\'s link (`a`) at the foot of the start window',
   'components/_state.css :: .history-tip-settings-link': 'History settings…, a link inside a sentence of the History tip',
-  'components/_welcome.css :: .welcome-links a': 'the start window\'s links (`a`)',
-  'layouts/_page.css :: .page-prose a:not(.welcome-links a)': 'links (`a`) in a standalone page\'s prose',
+  'components/_brand-card.css :: .brand-links a': 'the brand card\'s links (`a`)',
+  'layouts/_page.css :: .page-prose a:not(.brand-links a)': 'links (`a`) in a standalone page\'s prose',
 });
 
 test('no button is drawn as an underlined text link, apart from the listed links in running text', async () => {

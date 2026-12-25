@@ -66,8 +66,8 @@ import { choose, chooseCategories, openRow, runFromRow, saveSession, valuesByCel
 import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
-import { clickLoadSession } from './helpers/session-buttons.mjs';
-import { dismissWelcome, reopenFromStart } from './helpers/welcome.mjs';
+import { clickLoadSession, whenSessionWhole } from './helpers/session-buttons.mjs';
+import { expectStarted, publishSite, visitSite } from './helpers/start.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
@@ -76,6 +76,7 @@ import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { expectOwnFilesKept, openFolder, saveIntoFolder } from './helpers/private-folder.mjs';
 import { answerFolderPicker, copyFolderOut, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 
 const HE = Object.freeze({ id: 'he', name: 'Developing human lung (He)', cells: 71_650, folder: SAMPLES.he, by: 'sample_ID' });
@@ -460,7 +461,7 @@ async function openByLink(page, { id, name, cells }) {
   const server = await serveDatasets({ held: [SAMPLES[id]] });
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=${id}&acceptance=compute-quality`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(name, { timeout: 120_000 });
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(cells);
   await waitForHistory(page);
@@ -544,17 +545,17 @@ test.describe('He', () => {
             for (const key of written.keys()) await expect(adds.getByRole('listitem').filter({ hasText: new RegExp(`^obs/${key}$`) })).toHaveCount(1);
           },
         });
-        await expect(page.locator('.notification', { hasText: /Saved into he\.zarr: \d+ added/ })).toHaveCount(1);
+        await whenNotified(page, /Saved into he\.zarr: \d+ added/);
         expect(await page.evaluate(() => window.__folderAsked)).toEqual([{ mode: 'readwrite', inClick: true }]);
         const saved = testInfo.outputPath(HE.folder);
         await copyFolderOut(page, HE.folder, saved);
         await expectOwnFilesKept(path.join(DATASETS, HE.folder), saved);
         expectAnndataReads(testInfo, saved, written, uns, HE.cells);
 
-        // Reloaded, the folder opens again from the start's window by its kept handle, with the walk's columns its own.
-        await page.reload({ waitUntil: 'domcontentloaded' });
-        await dismissWelcome(page);
-        await reopenFromStart(page, HE.name);
+        // Coming back, the folder opens by itself by its kept handle, which the browser still lets the page read, with the
+        // walk's columns its own.
+        await publishSite(page);
+        await visitSite(page);
         await expect(page.locator('#dataset-name')).toHaveText(HE.name, { timeout: 120_000 });
         await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(HE.cells);
         await waitForHistory(page);
@@ -888,8 +889,10 @@ test.describe('A Cell Ranger folder', () => {
       const chooser = other.waitForEvent('filechooser');
       await clickLoadSession(other);
       await (await chooser).setFiles(session);
-      await expect.poll(async () => (await act(other, 'compute.result', { result: 'obs/decontX_contamination' })).summary?.empty_droplets ?? null, { timeout: 60_000 }).toBe(first.droplets);
+      // The result is there before the file it was computed with is among the row's choices: read once the session is whole.
+      await whenSessionWhole(other);
       await whenActionsDone(other);
+      expect((await act(other, 'compute.result', { result: 'obs/decontX_contamination' })).summary?.empty_droplets ?? null).toBe(first.droplets);
       const row = await openRow(other, 'quality');
       await choose(row, 'Method', 'decontx');
       const option = row.locator('[data-option="droplets"]');

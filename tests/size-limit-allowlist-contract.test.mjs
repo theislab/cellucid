@@ -43,6 +43,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NAME = /(^|_)(MAX|MAXIMUM|LIMIT|LIMITS|CAP|CAPACITY|BUDGET|CEILING)(_|$)/;
 const DECLARATION = /\b(?:const|let)\s+([A-Z][A-Z0-9_]*)\s*=/g;
@@ -394,7 +396,7 @@ function scanLimits() {
 
 function scanLimitsUnder(base, prefix, found) {
   for (const file of sourceFiles(base)) {
-    const relative = prefix + path.relative(base, file).split(path.sep).join('/');
+    const relative = prefix + relativePath(base, file);
     const text = readFileSync(file, 'utf8');
     for (const match of text.matchAll(DECLARATION)) {
       const name = match[1];
@@ -487,7 +489,7 @@ function scanInlineCaps() {
   const found = new Set();
   for (const { base, prefix } of SCANNED) {
     for (const file of sourceFiles(base)) {
-      const relative = prefix + path.relative(base, file).split(path.sep).join('/');
+      const relative = prefix + relativePath(base, file);
       for (const key of inlineCaps(relative, readFileSync(file, 'utf8'))) found.add(key);
     }
   }

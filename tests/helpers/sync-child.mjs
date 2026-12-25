@@ -6,6 +6,7 @@
  * hold the run. `runChild` stops it at `CHILD_PROCESS_TIMEOUT_MS`
  * (`scripts/test-stall.mjs`, half the runner's stall bound) and throws,
  * naming the command, so the test that started it fails and says what hung.
+ * A command line longer than Windows takes throws too, on every system.
  * Any other end (a status, a signal of its own, a command that is not on
  * this machine) is the caller's to read, as `spawnSync` gives it.
  *
@@ -14,17 +15,20 @@
  */
 import { spawnSync } from 'node:child_process';
 
+import { tooLongForWindows } from '../../scripts/lib/command-line.cjs';
 import { CHILD_PROCESS_TIMEOUT_MS } from '../../scripts/test-stall.mjs';
 
 /**
  * `spawnSync(command, args, options)`, stopped once it has run for
- * `CHILD_PROCESS_TIMEOUT_MS`; that end throws.
+ * `CHILD_PROCESS_TIMEOUT_MS`; that end throws, and so does a command line Windows does not take.
  *
  * @param {string} command
  * @param {readonly string[]} args
  * @param {import('node:child_process').SpawnSyncOptions} [options]
  */
 export function runChild(command, args, options = {}) {
+  const tooLong = tooLongForWindows(command, args);
+  if (tooLong !== null) throw Object.assign(new Error(tooLong), { code: 'ENAMETOOLONG' });
   const run = spawnSync(command, args, { ...options, timeout: CHILD_PROCESS_TIMEOUT_MS });
   if (/** @type {NodeJS.ErrnoException | undefined} */ (run.error)?.code === 'ETIMEDOUT') {
     const named = [command, ...args].map(part => (part.length > 120 ? `${part.slice(0, 117)}...` : part)).join(' ');

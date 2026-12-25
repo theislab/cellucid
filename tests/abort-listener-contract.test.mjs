@@ -11,10 +11,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { awaitWithSignal, onAbort } from '../assets/js/utils/abort.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scripts = path.join(root, 'assets', 'js');
-const HELPER = path.join('assets', 'js', 'utils', 'abort.js');
+const HELPER = 'assets/js/utils/abort.js';
 
 function sources(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
@@ -47,7 +48,7 @@ test('no abort listener is added or removed outside onAbort (utils/abort.js)', (
   const pattern = /\b(?:add|remove)EventListener\s*\(\s*(['"`])abort\1/g;
   const offenders = [];
   for (const file of sources(scripts)) {
-    const relative = path.relative(root, file);
+    const relative = relativePath(root, file);
     if (relative === HELPER) continue;
     const text = readFileSync(file, 'utf8');
     for (const match of text.matchAll(pattern)) {
@@ -62,7 +63,7 @@ test('no local copy of awaitWithSignal is kept (untilAborted and the like)', () 
   const offenders = [];
   for (const file of sources(scripts)) {
     const text = readFileSync(file, 'utf8');
-    if (/function\s+untilAborted\s*\(/.test(text)) offenders.push(path.relative(root, file));
+    if (/function\s+untilAborted\s*\(/.test(text)) offenders.push(relativePath(root, file));
   }
   assert.deepEqual(offenders, []);
 });

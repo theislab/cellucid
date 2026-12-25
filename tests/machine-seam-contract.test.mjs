@@ -14,7 +14,7 @@
  *   (its requests still measured by the source's meter), the host's seed,
  *   the decoding rate, the opening cost, the index pass rates, the cores
  *   (the chunks a store decodes at once among them), the reader's time an
- *   entry of a pass.
+ *   entry of a pass, how long the browser's storage is waited for.
  * - The measures are the app's: every one is read somewhere in the
  *   sources, none is pinned beside this module, and the cores a pool is
  *   sized by are read nowhere else.
@@ -40,8 +40,12 @@ import { decodeWorkerCount } from '../assets/js/formats/io/decode-pool.js';
 import { decodeConcurrency } from '../assets/js/formats/zarr/open.js';
 import { kernelPace, passEntryNs, passIntakeNs } from '../assets/js/app/worker-pool/kernel-run.js';
 import { analysisWorkerCount } from '../assets/js/app/analysis/shared/performance-config.js';
+import { ANSWER_WITHIN_MS, STORAGE_SILENT, indexedDbConnection } from '../assets/js/utils/indexed-db-open.js';
+import { createStorageWait } from '../assets/js/utils/storage-wait.js';
 import { recordShownCells, resetShownCells, shownMsPerCell } from '../assets/js/data/opening-cost.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { DEVICE_DEFAULTS, deviceOf, machineOf } from './browser/helpers/device.mjs';
+import { until } from './helpers/until.mjs';
 import { LINK_AT_REST, MACHINE_AT_REST, holdMachineAtRest } from './helpers/machine-at-rest.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -442,8 +446,31 @@ function sources(directory = path.join(ROOT, 'assets/js')) {
   return files;
 }
 
+test('a storage held to answer late is waited for that long, by the page\'s questions as by its databases\' opens', async t => {
+  releasing(t);
+  /** What waits: each timer's length, run by hand. */
+  const timers = [];
+  const after = (ms, callback) => {
+    timers.push({ ms, callback });
+    return () => {};
+  };
+  const opens = () => indexedDbConnection({ open: () => ({}) }, 'silent', 1, () => {}, { after }).open();
+  const asks = () => createStorageWait({ now: () => 0, after }).ask(() => new Promise(() => {}), 'none');
+  for (const [held, waited] of [[null, ANSWER_WITHIN_MS], [{ storageAnswerMs: 600_000 }, 600_000]]) {
+    holdMachine(held);
+    timers.length = 0;
+    const [opened, asked] = [opens(), asks()];
+    await until(() => timers.length === 2);
+    assert.deepEqual(timers.map(({ ms }) => ms), [waited, waited]);
+    for (const { callback } of timers) callback();
+    await assert.rejects(opened, { code: STORAGE_SILENT });
+    assert.equal(await asked, 'none');
+  }
+  assert.throws(() => holdMachine({ storageAnswerMs: 0 }), RangeError);
+});
+
 test('the measures are the app\'s: each is read in the sources, and none is pinned or read beside the seam', () => {
-  const files = sources().map(file => ({ name: path.relative(ROOT, file).split(path.sep).join('/'), text: readFileSync(file, 'utf8') }));
+  const files = sources().map(file => ({ name: relativePath(ROOT, file), text: readFileSync(file, 'utf8') }));
   const seam = 'assets/js/utils/machine.js';
   const read = new Set();
   for (const { name, text } of files) {
@@ -478,6 +505,8 @@ test('the tests\' machines hold measures only, and the specs\' device holds ever
   // The browser specs' device: its defaults hold every measure, at values the seam takes.
   const held = machineOf(deviceOf());
   assert.deepEqual(Object.keys(held).sort(), [...MACHINE_MEASURES].sort());
+  assert.ok(held.storageAnswerMs > ANSWER_WITHIN_MS, 'a busy disk is waited for longer than the app waits');
+  assert.equal(machineOf(deviceOf({ storageAnswerMs: 'measured' })).storageAnswerMs, undefined);
   holdMachine(held);
   assert.equal(heldMachine().cores, DEVICE_DEFAULTS.hardwareConcurrency);
   assert.equal(heldMachine().shownCellMs, DEVICE_DEFAULTS.openingMsPerCell);
@@ -485,7 +514,8 @@ test('the tests\' machines hold measures only, and the specs\' device holds ever
   assert.deepEqual(DEVICE_DEFAULTS.link, LINK_AT_REST, 'one link at rest in both suites');
   // A spec whose subject is a measurement leaves it measured; one about a slow link gives its link.
   const measuring = machineOf(deviceOf({ link: 'measured', decodeBytesPerMs: 'measured', openingMsPerCell: 'measured' }));
-  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'framePageMs', 'gangWorkers', 'heldPassNs', 'indexPassMs', 'keptReadBytesPerMs', 'keptWriteBytesPerMs', 'kernelPace', 'kernelRuns', 'orderMadeMs', 'passEntryNs', 'passIntakeNs', 'workerStartMs']);
+  const theirs = ['link', 'decodeBytesPerMs', 'shownCellMs'];
+  assert.deepEqual(Object.keys(measuring).sort(), MACHINE_MEASURES.filter(name => !theirs.includes(name)).sort());
   holdMachine(machineOf(deviceOf({ link: { latencyMs: 200, bytesPerMs: 100 } })));
   assert.deepEqual(heldMachine().link, { latencyMs: 200, bytesPerMs: 100 });
   assert.throws(() => deviceOf({ decodeRate: 5 }), /Unknown device input/);

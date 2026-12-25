@@ -24,8 +24,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { expectStarted } from './helpers/start.mjs';
+import { waitForDatasetReady, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 
@@ -111,7 +111,7 @@ async function exportSvg(page, testInfo, label) {
 test('a share of the cells is read in place, a highlight keeps its cells and shows the open ones, and a figure names the cells it shows', async ({ page }, testInfo) => {
   const errors = collectBrowserErrors(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), FILE);
@@ -196,6 +196,8 @@ test('a share of the cells is read in place, a highlight keeps its cells and sho
   await expectProbeOpen(page, 120);
   await expect(closedCount).toHaveText(`0 of ${closed.length} open`);
   for (const [percent, count] of [[60, 180], [40, 120]]) {
+    // Typed once the reading before has ended: its end sets the share to what it opened.
+    await whenActionsDone(page);
     await page.locator('#subsample-percent').fill(String(percent));
     await page.locator('#subsample-apply').click();
     await expect.poll(() => pointCount(page)).toBe(count);
@@ -204,6 +206,7 @@ test('a share of the cells is read in place, a highlight keeps its cells and sho
   }
 
   // Back to every cell.
+  await whenActionsDone(page);
   await page.locator('#subsample-percent').fill('100');
   await expect(page.locator('#subsample-apply')).toBeEnabled();
   await page.locator('#subsample-apply').click();
@@ -231,7 +234,7 @@ test('a link with a subsample opens exactly those cells and keeps them in the ad
   const bytes = await readFile(FILE);
   await page.route(url, route => fulfillFile(route, bytes));
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(url)}&cells=40%25&sample=uniform&seed=7`, { waitUntil: 'domcontentloaded' });
-  await expect.poll(() => pointCount(page)).toBe(120);
+  await waitForDatasetReady(page, 120);
   const { kept, expected, digest } = await page.evaluate(async () => {
     const { subsampleUniform } = await import('/assets/js/data/subsample.js');
     const identity = window._cellucidState.cellIdentity;
@@ -256,7 +259,7 @@ test('one cell is not offered, and every count of the open cells says how many o
   await test.step('one cell is not offered: a link asking for it is refused with the reason, and the control says why', async () => {
     // One cell has no coordinate variation to draw (`FEWEST_OPEN_CELLS`).
     await expect(page.getByText('"cells" must be at least 2: one cell has no coordinate variation to draw; got "1".').first()).toBeVisible();
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     expect(await page.evaluate(() => window._cellucidState.cellIdentity.isSubset)).toBe(false);
     await openCollapsedPanels(page);
@@ -283,7 +286,13 @@ test('one cell is not offered, and every count of the open cells says how many o
     await page.locator('#subsample-percent').fill('50');
     await page.locator('#subsample-method').selectOption('uniform');
     await page.locator('#subsample-seed').fill('0');
-    await page.locator('#subsample-apply').click();
+    // The next share is typed while these cells are read: in the task of the press, so that no engine has read them by then.
+    await page.evaluate(() => {
+      document.getElementById('subsample-apply').click();
+      const share = document.getElementById('subsample-percent');
+      share.value = '100';
+      share.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     await expect.poll(() => pointCount(page)).toBe(60);
     const option = page.locator('#dataset-select option', { hasText: 'Current UI fixture' });
     // The chosen sample says its name alone at rest (the Dataset card says its
@@ -292,9 +301,10 @@ test('one cell is not offered, and every count of the open cells says how many o
     await page.locator('#dataset-select').focus();
     await expect(option).toHaveText('Current UI fixture (60 of 120 cells · 2D)');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 60 of 120 cells');
-    // Every cell again, once the reading before has ended (its end sets the share to what it opened): the counts are the dataset's.
+    // The end of that reading leaves the share typed, and Apply opens it: every cell again, and the counts are the dataset's.
     await whenActionsDone(page);
-    await page.locator('#subsample-percent').fill('100');
+    await expect(page.locator('#subsample-percent')).toHaveValue('100');
+    await expect(page.locator('#subsample-slider')).toHaveValue('100');
     await page.locator('#subsample-apply').click();
     await expect.poll(() => pointCount(page)).toBe(120);
     await page.locator('#dataset-select').focus();
@@ -310,7 +320,7 @@ test.describe('in a locale that writes a decimal comma', () => {
   test('a share typed with a decimal comma is that share: in the box, the count and the cells opened', async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await openCollapsedPanels(page);
     expect(await page.evaluate(() => navigator.language)).toBe('de-DE');

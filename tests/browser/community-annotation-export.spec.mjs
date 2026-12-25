@@ -3,7 +3,7 @@ import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { readFile } from 'node:fs/promises';
 
 import { SAMPLE_CATALOG_URL as FIXTURE_ROOT } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 test('consensus snapshot downloads once and reports the exact success', async ({
@@ -35,7 +35,7 @@ test('consensus snapshot downloads once and reports the exact success', async ({
       '&acceptance=community-consensus-export',
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );

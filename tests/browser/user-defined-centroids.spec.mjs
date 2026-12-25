@@ -19,11 +19,12 @@
 
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
+import { whenActionsShown } from './helpers/dataset-ready.mjs';
 
 import { shownDomainValue } from './helpers/session-files.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { expectMapOf, showDimension, showMap } from './helpers/shown-map.mjs';
@@ -161,7 +162,7 @@ async function openDataset(page) {
       + `&dataset=${DATASET_ID}&acceptance=user-defined-centroids-ci`,
     { waitUntil: 'domcontentloaded' },
   );
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-cells')).toHaveText(String(CELL_COUNT));
   await showMap(page, 3);
@@ -169,7 +170,8 @@ async function openDataset(page) {
 }
 
 /** What the live view draws for the active field right now. */
-function readLiveCentroids(page) {
+async function readLiveCentroids(page) {
+  await whenActionsShown(page);
   return page.evaluate(() => {
     const state = window._cellucidState;
     const labels = [
@@ -209,7 +211,7 @@ function readStoredCentroids(page) {
     );
     return {
       byLayout: Object.fromEntries(
-        [...field.centroidsByLayout].sort(([a], [b]) => a.localeCompare(b))
+        [...field.centroidsByLayout].sort(([a], [b]) => a.localeCompare(b, 'en'))
       ),
       normalized: [...field._normalizedLayouts].sort(),
     };
@@ -334,7 +336,7 @@ test('a categorical from a selection keeps exact labels across dimensions and se
   // Restoring the codes recomputes centroids for every resident layout (on
   // this fresh page the flat one it opened on and the restored 3D one), and
   // they equal the ones the field had before saving.
-  expect(await readStoredCentroids(page)).toEqual({
+  await expect.poll(() => readStoredCentroids(page)).toEqual({
     byLayout: { X_umap_2d: storedBefore.byLayout.X_umap_2d, X_umap_3d: storedBefore.byLayout.X_umap_3d },
     normalized: ['X_umap_2d', 'X_umap_3d'],
   });

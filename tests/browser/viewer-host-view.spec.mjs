@@ -14,6 +14,7 @@
 import path from 'node:path';
 
 import { expect, test } from './helpers/test.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { serveAnnDataServer } from './helpers/anndata-server.mjs';
 import { APP_ORIGIN, appUrl } from './helpers/origins.mjs';
 import {
@@ -70,6 +71,7 @@ test('a host viewer carries out what was asked before it opened, sends hover, cl
   await expect(page.locator('#categorical-field option:checked')).toHaveText('batch');
   expect(sentOfType(host.events, 'command_error')).toEqual([]);
 
+  await waitForPageAtRest(page);
   const point = await findCellPoint(page);
 
   await test.step('a hover on a cell, then off the canvas, reaches the host', async () => {
@@ -102,7 +104,7 @@ test('a host viewer carries out what was asked before it opened, sends hover, cl
     const answers = () => host.events.filter(event => event?.requestId === 'r2');
     // Playwright's host reads each frame's Blob on its own, so in no order; that the file goes first, `viewer-host-source-contract` holds.
     await expect.poll(() => answers().map(event => event.type).sort()).toEqual(['action_file', 'action_result']);
-    const [file, answer] = answers().sort((a, b) => a.type.localeCompare(b.type));
+    const [file, answer] = answers().sort((a, b) => a.type.localeCompare(b.type, 'en'));
     expect(file.body.toString('utf8')).toMatch(/^<\?xml|^<svg/);
     expect(JSON.parse(answer.body.toString('utf8'))).toEqual({ files: [{ format: 'svg', file: file.name, dpi: null }], zip: false });
     expect(downloads).toEqual([]);

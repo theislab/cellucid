@@ -24,6 +24,7 @@ import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
 import { StoreOrder } from '../assets/js/rendering/high-perf/store-order.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RENDERER = 'assets/js/rendering/high-perf-renderer.js';
@@ -40,7 +41,7 @@ async function sources(directory) {
 
 const FILES = await sources(path.join(ROOT, 'assets', 'js'));
 const CODE = new Map(await Promise.all(FILES.map(async file => [
-  path.relative(ROOT, file).split(path.sep).join('/'),
+  relativePath(ROOT, file),
   await readFile(file, 'utf8'),
 ])));
 

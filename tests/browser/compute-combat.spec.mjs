@@ -21,9 +21,12 @@ const mapped = page => page.evaluate(() => {
 
 /** The (i) of `at`, opened over the row and looked at, then closed. */
 async function lookAtTip(page, testInfo, at, name) {
+  const tip = page.locator('.info-tooltip:not([hidden])');
   await at.locator('.info-btn').first().click();
+  await expect(tip).toBeVisible();
   await look(page, testInfo, name, 'integration', { with: '.info-tooltip:not([hidden])' });
   await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
 }
 
 test('ComBat asks for a batch field, refuses to keep a field that follows the batches, and lands components the next steps read, which Undo takes back', async ({ page }, testInfo) => {
@@ -48,7 +51,7 @@ test('ComBat asks for a batch field, refuses to keep a field that follows the ba
   const kept = region.getByRole('combobox', { name: 'Keep differences between', exact: true });
   await kept.selectOption('condition');
   await expect(run).toBeDisabled();
-  expect(await run.getAttribute('title')).toMatch(/^"condition" follows the batches of "sample"/);
+  await expect(run).toHaveAttribute('title', /^"condition" follows the batches of "sample"/);
   await look(page, testInfo, 'follows-the-batches', 'integration');
   await lookAtTip(page, testInfo, region.locator('.compute-status-row'), 'follows-the-batches-why');
 

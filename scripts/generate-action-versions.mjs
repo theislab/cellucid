@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { actionParamsShape, createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { sortedKeys } from './generate-action-catalog.mjs';
+import { relativePath } from './lib/relative-path.mjs';
 import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -140,7 +141,7 @@ function main() {
       if (existsSync(target)) continue;
       writeFileSync(target, renderVersionFile(definition));
       written += 1;
-      console.log(`wrote   ${path.relative(ROOT, target)}`);
+      console.log(`wrote   ${relativePath(ROOT, target)}`);
     }
     console.log(`${written} written, ${recorded.length} recorded actions`);
   }

@@ -1,9 +1,8 @@
 /**
  * Visual consistency of the running app in both themes.
  *
- * - In dark theme the start's window's logo, dark ink by design, does not sit
- *   on the dark dialog surface and vanish; the sidebar's copy of the same logo
- *   is on a light card.
+ * - The logo is legible on the panel's brand card in either theme: dark letters
+ *   on a dark card would vanish.
  * - Selects draw no chevron over their own text ("Current UI
  *   fixture (120 cells)" would run underneath it), and text inputs that borrow
  *   the select box style draw no chevron for a list that does not exist.
@@ -13,10 +12,11 @@
  * - An opened analysis row does not cut its description off with an ellipsis,
  *   the only way to read it being a hover that touch screens do not have.
  */
-import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expect, test } from './helpers/test.mjs';
+import { chooseCategoricalField, waitForPageAtRest, whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
-import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
+import { expectStarted, startOver } from './helpers/start.mjs';
+import { expectLogoLegible } from './helpers/logo.mjs';
 import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 import { settleStyleTransitions } from './helpers/style-transitions.mjs';
 
@@ -43,7 +43,7 @@ async function useTheme(page, theme) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -483,7 +483,7 @@ function cutLetters(page, scope = '#sidebar') {
   }, scope);
 }
 
-/** The controls that open the dialogs measured beside the start's window and the licence. */
+/** The controls that open the dialogs measured beside the licence. */
 const DIALOG_OPENERS = Object.freeze([
   '#share-dataset-btn',
   '#kept-stores-manage-btn',
@@ -495,12 +495,9 @@ const DIALOG_OPENERS = Object.freeze([
 ]);
 
 /**
- * One test a theme, on one opening. The start's window and the dialogs come
- * first (the start's window, called up from the logo), then the sidebar, then
- * the colormap menu:
+ * One test a theme, on one opening: the dialogs, then the sidebar, then the
+ * colormap menu, last the empty viewer's ways to open data (Start over):
  *
- * - The surfaces outside the sidebar: the start's window's quote attribution
- *   (secondary text faded to 60%) keeps its contrast in the light theme.
  * - The sidebar sweep samples a closed legend. The colormap menu only exists
  *   for a continuous field and only renders while open, so its selected row
  *   (the one row drawn on the inverse highlight) is measured open: its
@@ -509,51 +506,28 @@ const DIALOG_OPENERS = Object.freeze([
  *   badge is measured on the same highlight.
  */
 for (const theme of ['light', 'dark']) {
-  test(`the start's window, the dialogs, the sidebar and the colormap menu as rendered in ${theme} theme`, async ({
+  test(`the dialogs, the sidebar, the colormap menu and the empty viewer as rendered in ${theme} theme`, async ({
     page,
   }) => {
     const productErrors = observeProductErrors(page);
     await useTheme(page, theme);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
 
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-    await page.locator('#start-window-open').click();
-    await expectWelcomeShown(page);
 
     if (theme === 'dark') {
-      // Read while the start's window stands; the next step closes it.
-      await test.step('in dark theme both logo surfaces follow the theme and the wordmark is inverted', async () => {
+      await test.step('in dark theme the logo\'s surface follows the theme', async () => {
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-        const welcome = page.locator('#welcome-modal');
-        await expect(welcome).toBeVisible();
-
-        const surfaces = await page.evaluate(() => ({
-          welcome: getComputedStyle(document.querySelector('.welcome-header'))
-            .backgroundColor,
-          sidebar: getComputedStyle(document.querySelector('.sidebar-brand'))
-            .backgroundColor,
-          dialog: getComputedStyle(document.querySelector('.welcome-content'))
-            .backgroundColor,
-          filters: [...document.querySelectorAll('.sidebar-logo, .welcome-logo')]
-            .map(logo => getComputedStyle(logo).filter),
-        }));
-        expect(luminance(surfaces.welcome)).toBeLessThan(0.1);
-        expect(luminance(surfaces.sidebar)).toBeLessThan(0.1);
-        expect(luminance(surfaces.dialog)).toBeLessThan(0.1);
-        expect(surfaces.filters).toEqual([
-          'invert(1) hue-rotate(180deg)',
-          'invert(1) hue-rotate(180deg)',
-        ]);
+        const surface = await page.locator('.sidebar-brand').evaluate(element => getComputedStyle(element).backgroundColor);
+        expect(luminance(surface)).toBeLessThan(0.1);
         expect(productErrors).toEqual([]);
       });
     }
 
-    await test.step(`the start's window and the dialogs clear WCAG AA as rendered in ${theme} theme`, async () => {
+    await test.step(`the dialogs clear WCAG AA as rendered in ${theme} theme`, async () => {
       await settleStyleTransitions(page);
-      expect(await renderedContrastFailures(page, '#welcome-modal')).toEqual([]);
-      await page.keyboard.press('Escape');
-      await expect(page.locator('#welcome-modal')).toBeHidden();
+      await expectLogoLegible(page.locator('.sidebar-logo'));
       await openCollapsedPanels(page);
       await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
       // The openers sit in the Session, State and Agents panels and the footer.
@@ -584,12 +558,8 @@ for (const theme of ['light', 'dark']) {
     if (theme === 'light') {
       await test.step('every dialog card is the same square card', async () => {
         // The license and expanded-analysis dialogs are not rounded glass panels
-        // with gradients beside square welcome, confirm, figure-export and
-        // community dialogs: every dialog is one square card with the quiet
-        // surface edge.
-        await page.locator('#start-window-open').click();
-        const welcome = page.locator('#welcome-modal');
-        await expectWelcomeShown(page);
+        // with gradients beside square confirm, figure-export and community
+        // dialogs: every dialog is one square card with the quiet surface edge.
         const frame = selector => page.locator(selector).evaluate(element => {
           const style = getComputedStyle(element);
           return {
@@ -598,14 +568,11 @@ for (const theme of ['light', 'dark']) {
             backgroundImage: style.backgroundImage,
           };
         });
-        const reference = await frame('.welcome-content');
-        expect(reference).toEqual({
+        const reference = {
           radius: '0px',
           border: '1px solid',
           backgroundImage: 'none',
-        });
-        await page.keyboard.press('Escape');
-        await expect(welcome).toBeHidden();
+        };
 
         // The page has finished moving: a press and a release over different things is no click.
         await waitForPageAtRest(page);
@@ -637,6 +604,7 @@ for (const theme of ['light', 'dark']) {
 
     await test.step(`sidebar copy clears WCAG AA contrast as rendered in ${theme} theme`, async () => {
       await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+      await whenActionsDone(page);
       await expect(page.locator('.legend-item')).toHaveCount(3);
       await page.evaluate(() => {
         for (const section of document.querySelectorAll(
@@ -654,6 +622,7 @@ for (const theme of ['light', 'dark']) {
       await page.locator('#continuous-field').selectOption('score');
       await page.locator('#split-keep-view-btn').click();
       await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
+      await whenActionsShown(page);
 
       const palette = page.locator('#legend .colorbar-gradient');
       await palette.click();
@@ -666,6 +635,15 @@ for (const theme of ['light', 'dark']) {
       // Let the theme and menu transitions settle before sampling color.
       await settleStyleTransitions(page);
       expect(await renderedContrastFailures(page)).toEqual([]);
+      expect(productErrors).toEqual([]);
+      await page.keyboard.press('Escape');
+    });
+
+    await test.step(`the empty viewer's ways to open data clear WCAG AA in ${theme} theme`, async () => {
+      await startOver(page);
+      await settleStyleTransitions(page);
+      expect(await renderedContrastFailures(page, '.opening-panel')).toEqual([]);
+      expect(await cutLetters(page, '.opening-panel')).toEqual([]);
       expect(productErrors).toEqual([]);
     });
   });
@@ -700,7 +678,7 @@ test('a theme change settles while a long legend\'s rows are out of view', async
   await page.locator('#sidebar').evaluate(sidebar => { sidebar.scrollTop = sidebar.scrollHeight; });
   const skipped = () => rows.evaluateAll(items => items.filter(row => !row.querySelector('button')
     ?.checkVisibility({ contentVisibilityAuto: true })).length);
-  expect(await skipped(), 'rows whose content is skipped').toBeGreaterThan(0);
+  await expect.poll(skipped, 'rows whose content is skipped').toBeGreaterThan(0);
   const theme = await page.locator('html').getAttribute('data-theme');
   const other = theme === 'dark' ? 'light' : 'dark';
   await page.locator('#theme-select').selectOption(other);
@@ -716,32 +694,30 @@ test.describe('a phone held sideways', () => {
   test('keeps every dialog inside the screen, scrolling instead of clipping', async ({
     page,
   }) => {
-    // A card taller than a short screen (the start's window on a 375px-tall
-    // screen) is not cut off past the top and bottom edges with nothing to scroll;
-    // the expanded analysis view has no fixed 500px minimum height.
+    // A dialog taller than a short screen is not cut off past the top and
+    // bottom edges with nothing to scroll; the expanded analysis view has no
+    // fixed 500px minimum height.
     const productErrors = observeProductErrors(page);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-    // On a phone's width the logo is in the panel's sheet.
+    // On a phone's width the footer is in the panel's sheet.
     await openPhoneSheet(page);
-    await page.locator('#start-window-open').click();
-    const welcome = page.locator('#welcome-modal');
-    await expect(welcome).toBeVisible();
-    const card = page.locator('.welcome-content');
-    const box = await card.boundingBox();
+    await page.locator('#license-link').click();
+    const license = page.locator('#license-modal');
+    await expect(license).toBeVisible();
+    const box = await license.boundingBox();
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.y + box.height).toBeLessThanOrEqual(375);
-    // Whatever the card does not show it scrolls to.
-    const { overflows, scrolls } = await card.evaluate(element => {
+    // Whatever of it is not shown it scrolls to.
+    const body = license.locator('.license-body');
+    const { overflows, scrolls } = await body.evaluate(element => {
       element.scrollTop = element.scrollHeight;
       return { overflows: element.scrollHeight > element.clientHeight, scrolls: element.scrollTop > 0 };
     });
     expect(scrolls).toBe(overflows);
-    // The card's last part, its quote, is on the screen.
-    await expect(page.locator('#welcome-modal .start-quote')).toBeInViewport();
     await page.keyboard.press('Escape');
-    await expect(welcome).toBeHidden();
+    await expect(license).toBeHidden();
 
     const analysisMinimum = await page.evaluate(() => {
       const probe = document.createElement('div');

@@ -119,7 +119,7 @@ export async function servedStore(layout) {
     ]) {
       keys.set(name, (await corpus.entry(`mtx/cellranger3/${inside}`).read()).slice());
     }
-    const files = [...keys].map(([path, bytes]) => ({ path, size: bytes.length, etag: ETAG })).sort((a, b) => a.path.localeCompare(b.path));
+    const files = [...keys].map(([path, bytes]) => ({ path, size: bytes.length, etag: ETAG })).sort((a, b) => a.path.localeCompare(b.path, 'en'));
     return { file: { url: '_cellucid/anndata/GSM7/', kind: 'mtx', layout: 'folder', files }, keys, type: 'mtx', counts: null, defaults: { embedding2d: { key: 'X_umap', columns: [0, 1] } } };
   }
   return { file: { url: '_cellucid/anndata/data-mapping-full.zarr/', kind: 'zarr', layout }, keys: await zarrFolderKeys(), type: 'zarr' };

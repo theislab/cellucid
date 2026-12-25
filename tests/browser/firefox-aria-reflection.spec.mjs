@@ -33,7 +33,8 @@ test('an unguarded Firefox page with no script crashes on the same queries', asy
     });
     await page.setContent(PAGE);
     await expect(queryInBothWorlds(page)).rejects.toThrow();
-    expect(crashed).toBe(true);
+    // The page's `crash` event and the refused query are two messages of the browser's: either may come first.
+    await expect.poll(() => crashed).toBe(true);
     // The crashed page ran no application, and nothing can be evaluated in it.
     await page.close();
     await closeContextWithApplicationRetirement(context);

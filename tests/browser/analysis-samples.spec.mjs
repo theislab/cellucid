@@ -11,12 +11,12 @@ import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 import { middleOfMark } from './helpers/shown-plot.mjs';
-import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { whenActionsDone, whenRecorded } from './helpers/dataset-ready.mjs';
 import { study } from '../helpers/samples-study.mjs';
 
 const DATASET = 'analysis-samples';
@@ -54,7 +54,7 @@ async function open(page, more = {}, analysis = 'samples') {
     return route.fulfill({ status: 404, body: `Unexpected fixture request: ${relative}\n` });
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await page.waitForFunction(() => window._comparisonModule?.state?.pointCount > 0);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator(`#analysis-header-${analysis}`);
@@ -105,6 +105,8 @@ test('samples: one run maps the donors by every cell type, another map and color
     await shown.selectOption('B cell');
     await expect(resultLine(panel)).toHaveText(/^10 samples · /);
     await color.selectOption('age');
+    // Undo takes the last step recorded: the choice is one by now.
+    await whenRecorded(page);
     await expect(color).toHaveValue('age');
     await page.keyboard.press('ControlOrMeta+z');
     await expect(color).not.toHaveValue('age');
@@ -229,8 +231,7 @@ test('facts about the donors: rows copied from a spreadsheet become fields Sampl
       return [0, 2, 5, 6, 9].map(donor => [Number.isNaN(fields.BMI.values[cellOf(donor)]) ? null : fields.BMI.values[cellOf(donor)], fields.Smoker.categories[fields.Smoker.codes[cellOf(donor)]] ?? null]);
     })).toEqual([[21.5, 'no'], [null, 'no'], [31, 'yes'], [26, 'no'], [null, null]]);
     await page.keyboard.press('ControlOrMeta+z');
-    await expect.poll(offered).not.toEqual(expect.arrayContaining(['BMI']));
-    expect(await offered()).not.toContain('Smoker');
+    await expect.poll(async () => (await offered()).filter(name => ['BMI', 'Smoker'].includes(name))).toEqual([]);
   });
 
   await test.step('a table dropped on the page opens there when it names the donors, and is refused as before when it names nothing', async () => {
@@ -251,6 +252,14 @@ test('facts about the donors: rows copied from a spreadsheet become fields Sampl
     await dialog.getByRole('combobox', { name: 'What the column holds' }).selectOption({ label: 'Number, decimal point' });
     await expect(noteOf('Sorted')).toContainText('(1,250 is 1250)');
     await expect(dialog.locator('#from-table-apply')).toBeEnabled();
+    // The browser says that a dialog closed when it next draws, on a busy page once the next table is in the window: held here until then.
+    await dialog.evaluate(element => {
+      window.addEventListener('close', event => {
+        if (event.target !== element) return;
+        event.stopImmediatePropagation();
+        window.sayClosed = () => element.dispatchEvent(new Event('close'));
+      }, { capture: true, once: true });
+    });
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
   });
@@ -264,6 +273,8 @@ test('facts about the donors: rows copied from a spreadsheet become fields Sampl
     await drop('clonotypes.csv', clonotypes());
     await expect(dialog).toBeVisible();
     await expect(found).toHaveText('4 of 480 cells found');
+    await page.waitForFunction(() => window.sayClosed !== undefined);
+    await page.evaluate(() => window.sayClosed());
     await expect(dialog.locator('#from-table-by option:checked')).toHaveText('barcode');
     await expect(dialog.locator('#from-table-field option:checked')).toHaveText('cell (barcode)');
     await expect(column('chain').locator('.from-table-note')).toHaveText('TRA, TRB; the rows of 1 cell differ');

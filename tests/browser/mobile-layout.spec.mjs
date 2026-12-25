@@ -9,9 +9,11 @@
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { chooseCategoricalField, waitForPageAtRest, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { expectFloatingSettled, openPhoneSheet } from './helpers/panels.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
+import { clearNotices } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -41,7 +43,7 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
       await route.continue().catch(() => {});
     });
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     const sidebar = page.locator('#sidebar');
     await expect(sidebar).toHaveClass(/\bhidden\b/);
     await expect(page.locator('#dataset-name')).not.toHaveText(
@@ -51,12 +53,12 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     await expect(sidebar).not.toHaveClass(/\bhidden\b/);
     await page.locator('#sidebar-toggle').tap();
     await expect(sidebar).toHaveClass(/\bhidden\b/);
-    await page.locator('#phone-sheet-bar').tap();
+    // The dataset lands, and is named on the bar, while the bar is pressed: the press still opens the menu.
+    await pressAcross(page, page.locator('#phone-sheet-name'), async () => {
+      releaseCatalog();
+      await expect(page.locator('#phone-sheet-name')).toHaveText('Current UI fixture');
+    }, { position: { x: 20, y: 8 } });
     await expect(sidebar).not.toHaveClass(/\bhidden\b/);
-    releaseCatalog();
-    await expect(page.locator('#dataset-name')).toHaveText(
-      'Current UI fixture',
-    );
   });
 
   await test.step('a phone starts with the plot, and the panel opens from its peek bar and closes back to it', async () => {
@@ -120,7 +122,10 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     await bar.click();
     await expect(sidebar).not.toHaveClass(/\bhidden\b/);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
+    // The panel, its bar and its control are in the page's markup, so they show before the code that makes them work
+    // has run: until then the panel is as the markup has it, and a press reaches a control nobody listens to.
+    await waitForPageAtRest(page);
     await expect(page.locator('#sidebar')).not.toHaveClass(/\bhidden\b/);
     expect(new URL(page.url()).search).not.toMatch(/sheet|sidebar/);
   });
@@ -129,11 +134,6 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     // The reload above opened the sheet as it was left: closed again, the bar is back.
     await page.locator('#sidebar-toggle').tap();
     await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
-    // The bar is in the page's markup, so it shows before the code that makes
-    // it work has run: the events below are dispatched as they are, with no
-    // wait of their own, and on a slow start they would reach a bar nobody listens
-    // to yet (Linux WebKit: the sidebar stays hidden).
-    await waitForPageAtRest(page);
     const bar = await page.locator('#phone-sheet-bar').boundingBox();
     const x = bar.x + bar.width / 2;
     const y = bar.y + bar.height / 2;
@@ -166,8 +166,10 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     expect(box.width).toBeLessThan(viewport.width / 2);
   });
 
-  await test.step('a notice covers neither the open menu nor the open chat: a line beside them opens it', async () => {
+  await test.step('a notice covers neither the open menu, a window nor the open chat: a line beside them opens it', async () => {
     await openPhoneSheet(page);
+    // The opening's own cards would be counted beside it.
+    await clearNotices(page);
     // An error stays until dismissed, so it is there for the whole check.
     await page.evaluate(async () => {
       const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
@@ -175,11 +177,11 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     });
     const card = page.locator('.notification', { hasText: 'Mobile layout probe notification' });
     const line = page.locator('.notification-overflow-toggle');
-    /** What of the notices lies over the menu's scroll box or the chat, over the close button or outside the window. */
+    /** What of the notices lies over the menu's scroll box, a window or the chat, over the close button or outside the screen. */
     const over = () => page.evaluate(() => {
       const shown = element => element !== null && element.checkVisibility({ visibilityProperty: true }) && element.getClientRects().length > 0;
       const notices = [...document.querySelectorAll('.notification, .notification-overflow')].filter(shown).map(node => node.getBoundingClientRect());
-      const kept = ['.sidebar-scroll', '#sidebar-toggle', '#agent-dock', '#phone-sheet-bar']
+      const kept = ['.sidebar-scroll', '#sidebar-toggle', '.floating-sheet.sheet-active', '#agent-dock', '#phone-sheet-bar']
         .map(selector => document.querySelector(selector)).filter(node => shown(node) && node.closest('#sidebar.hidden') === null);
       const meets = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
       return {
@@ -190,20 +192,40 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     });
     await expect(line).toHaveText('Show 1 earlier message · 1 failed');
     await expect(card).toBeHidden();
-    expect(await over()).toEqual({ notices: 1, over: [], inside: true });
+    await expect.poll(over).toEqual({ notices: 1, over: [], inside: true });
     // The line opens the notice over the menu, until it is folded again.
-    await line.click();
+    await line.tap();
     await expect(card).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(card).toBeHidden();
     await expect(page.locator('#sidebar')).not.toHaveClass(/hidden/);
 
-    // The menu closed, the notice stands on the plot, and a finger on its words reaches what is under it.
-    await page.locator('#sidebar-toggle').click();
+    // A window as high as it goes, over the menu: the line stands above it, and so does the menu's close button.
+    await page.locator('.analysis-mode[data-mode="simple"] .analysis-mode-copy-btn').dispatchEvent('click');
+    const sheet = page.locator('#floating-panels-root > .floating-sheet.sheet-active');
+    const grip = sheet.locator('> .floating-sheet-grip');
+    await expect(grip).toHaveAttribute('aria-valuenow', '75');
+    await grip.tap();
+    await expect(grip).toHaveAttribute('aria-valuenow', '100');
+    await expect.poll(over).toEqual({ notices: 1, over: [], inside: true });
+
+    // The menu closed, nothing but the window fills the screen: still the line, until the window is low enough for the notice.
+    await page.locator('#sidebar-toggle').tap();
+    await expect(page.locator('#sidebar')).toHaveClass(/hidden/);
+    await expect(line).toBeVisible();
+    await expect.poll(over).toEqual({ notices: 1, over: [], inside: true });
+    await grip.tap();
+    await expect(grip).toHaveAttribute('aria-valuenow', '40');
+    await expect(card).toBeVisible();
+    await expect.poll(over).toEqual({ notices: 1, over: [], inside: true });
+
+    // The window closed, the notice stands on the plot, and a finger on its words reaches what is under it.
+    await sheet.locator('.accordion-close-btn').tap();
+    await expect(sheet).toHaveCount(0);
     await expect(card).toBeVisible();
     await expect(card).toHaveClass(/notification-enter/);
     await expect.poll(() => card.evaluate(element => getComputedStyle(element).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
-    expect(await over()).toEqual({ notices: 1, over: [], inside: true });
+    await expect.poll(over).toEqual({ notices: 1, over: [], inside: true });
     expect(await card.evaluate(element => {
       const hit = (box, along) => document.elementFromPoint(box.left + box.width * along, box.top + box.height / 2);
       const button = element.querySelector('button');
@@ -222,7 +244,7 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
 
 test('on a phone the controls are sized for a finger, shown without hover, and a floating panel fits the screen and moves under a finger', async ({ page }) => {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openPhoneSheet(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 

@@ -586,7 +586,7 @@ export async function downloadRemoteFile(resource, { signal = null, onBytes = ()
     signal,
     clock,
     retryable: error => isTransientFailure(error) && error.details?.phase === 'body',
-    onRetry: error => clock.onRetry?.(error),
+    onRetry: (error, attempts) => clock.onRetry?.(error, attempts),
     random: spreadOf(`${resource.url} whole`),
   });
   try {
@@ -621,7 +621,7 @@ async function downloadOnce(resource, { signal, onBytes, environment, title, clo
       });
       if (isTransientAnswer(answer.response, answer.said)) throw transientStatusError(answer.response, resource.url, answer.said);
       return answer;
-    }, { signal, clock, onRetry: error => clock.onRetry?.(error), random: spreadOf(`${resource.url} answer`), delivered: () => delivered }));
+    }, { signal, clock, onRetry: (error, attempts) => clock.onRetry?.(error, attempts), random: spreadOf(`${resource.url} answer`), delivered: () => delivered }));
   } catch (error) {
     if (isCancellation(error) || signal?.aborted) throw error;
     if (error?.details?.hostFault !== undefined || hostFaultOfStatus(error?.status) !== null) {
@@ -676,6 +676,8 @@ async function downloadOnce(resource, { signal, onBytes, environment, title, clo
     );
   }
   let received = 0;
+  /** The body the bytes come from now: the answer's, or the rest of the file asked for after a cut. */
+  let rest = body;
   // Where the bytes still to come are asked for after a body cut short: the
   // rest of the file, of the version that started arriving.
   const resumable = resource.contentCoded !== true && resource.rangesIgnored !== true;
@@ -689,12 +691,11 @@ async function downloadOnce(resource, { signal, onBytes, environment, title, clo
     });
     if (isTransientAnswer(answer.response, answer.said)) throw transientStatusError(answer.response, resource.url, answer.said);
     return answer;
-  }, { signal, clock, onRetry: error => clock.onRetry?.(error), random: spreadOf(`${resource.url} ${at}-`), delivered: () => true });
+  }, { signal, clock, onRetry: (error, attempts) => clock.onRetry?.(error, attempts), random: spreadOf(`${resource.url} ${at}-`), delivered: () => true });
   // A short or long answer fails the download before it is kept; a body
   // that stops arriving fails it as stalled (`fetchOnce`, `stream`), and
   // goes on from where it stopped where the host serves the rest.
   async function* pieces() {
-    let rest = body;
     for (;;) {
       try {
         for await (const value of rest) {
@@ -752,14 +753,19 @@ async function downloadOnce(resource, { signal, onBytes, environment, title, clo
   // content-coded it has had it decoded by the browser already, and a
   // stream that is not gzip passes as it is. Its length is checked as it
   // arrived (above), its decompressed length by gzip's own trailer.
-  const arriving = pieces();
-  const kept = resource.compression === undefined ? arriving : (await decompressed(arriving, { signal, bytes: resource.size })).pieces;
-  const { file, checks } = await keepDownload(resource.identity ?? null, kept, {
-    name: resource.name,
-    url: resource.url,
-    title,
-    size: resource.contentCoded === true || resource.compression !== undefined ? null : resource.size,
-    environment,
-  });
-  return { file, checks };
+  try {
+    const arriving = pieces();
+    const kept = resource.compression === undefined ? arriving : (await decompressed(arriving, { signal, bytes: resource.size })).pieces;
+    const { file, checks } = await keepDownload(resource.identity ?? null, kept, {
+      name: resource.name,
+      url: resource.url,
+      title,
+      size: resource.contentCoded === true || resource.compression !== undefined ? null : resource.size,
+      environment,
+    });
+    return { file, checks };
+  } finally {
+    // Storage may refuse the file before a piece of it is taken: its host is let go all the same.
+    await rest.return();
+  }
 }

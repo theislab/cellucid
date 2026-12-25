@@ -40,8 +40,9 @@
  *
  * With no opening shown and no dataset on screen (an ordinary start, None
  * chosen, a link opened without, an opening canceled), the same panel is the
- * beginning: the ways to open data the start's window offers
- * (`beginning`, `ui/onboarding/start-window.js`). `refreshEmptyViewer`
+ * beginning: the ways to open data (`beginning`, `ui/onboarding/start.js`),
+ * after the plot in the page's order, so Tab comes to them from it, before
+ * the sidebar. `refreshEmptyViewer`
  * re-reads it when the cells on screen come or go. What waits for the person
  * before anything can be shown (a session a link opened, whose data are
  * theirs to open) is said there in place of the beginning, with its button
@@ -52,7 +53,6 @@
 
 import { notices } from '../utils/notices.js';
 import { createButton, createInfoTip } from './ui/components/controls.js';
-import { NO_DATASET_LABEL } from '../words/no-dataset.js';
 import { setControlAvailability } from './utils/control-availability.js';
 import { getOpeningProgress } from '../data/opening-progress.js';
 import { readWaits } from '../data/read-activity-log.js';
@@ -62,6 +62,7 @@ import { describeHostFault, explainedSentence, isExplainedFailure } from '../dat
 import { refusalInBrief } from '../data/refusals-in-brief.js';
 import { formatBytes, formatCountOf, formatDuration } from '../utils/format-units.js';
 import { debounce } from '../utils/debounce.js';
+import { writeText } from './utils/dom-utils.js';
 
 /** A running opening's figures are drawn at most this often (its name and its end at once); a second's tick keeps the elapsed time live. */
 const UPDATE_EVERY_MS = 200;
@@ -157,13 +158,13 @@ function buildOverlay(documentOwner, onCancel) {
   pace.append(paceText, paceForget);
   const cancel = createButton({ label: 'Cancel', className: 'btn-compact opening-cancel', onClick: onCancel });
   // A failed opening: the failure's own message, folded (the brand card's
-  // Details, components/_welcome.css), and the ways on.
+  // Details, components/_brand-card.css), and the ways on.
   const failure = documentOwner.createElement('details');
-  failure.className = 'welcome-details opening-failure';
+  failure.className = 'brand-details opening-failure';
   const failureSummary = documentOwner.createElement('summary');
   failureSummary.textContent = 'Details';
   const failureText = documentOwner.createElement('p');
-  failureText.className = 'welcome-details-text';
+  failureText.className = 'brand-details-text';
   failure.append(failureSummary, failureText);
   // What a person should know before they pick (`choice.facts`), its (i) beside it.
   const facts = documentOwner.createElement('div');
@@ -176,7 +177,7 @@ function buildOverlay(documentOwner, onCancel) {
   return { root, panel, title, step, bar, fill, detail, pace, paceText, paceForget, note, cancel, failure, failureText, facts, actions };
 }
 
-/** The shown view's re-read of the empty viewer (one view per page). */
+/** The shown view's re-read of the empty viewer (one view per page). @type {((options?: {atOnce?: boolean}) => void)|null} */
 let settleEmptyOfView = null;
 
 /**
@@ -203,9 +204,11 @@ export function sayInEmptyViewer(words) {
 /**
  * The cells on screen came or went (a dataset published, None chosen): the
  * empty viewer's panel is shown or withdrawn to match.
+ *
+ * @param {{atOnce?: boolean}} [options] - `atOnce`: with no wait for an opening that may follow
  */
-export function refreshEmptyViewer() {
-  settleEmptyOfView?.();
+export function refreshEmptyViewer(options) {
+  settleEmptyOfView?.(options);
 }
 
 /** How long the viewer is empty before it says so: an opening's end and its first cells are not one moment. */
@@ -219,6 +222,7 @@ const EMPTY_AFTER_MS = 250;
  *   now (an opening begun then shows as a notification)
  * @param {HTMLElement|null} [options.beginning] - The ways to open data, shown over the empty viewer
  * @param {Document} [options.documentOwner]
+ * @param {HTMLElement} [options.host] - Where the overlay stands in the page's order
  * @param {Object} [options.progress] - Opening progress
  * @param {import('../utils/notices.js').NoticeCards} [options.notifications] - Where its notices are published (`utils/notices.js`)
  * @returns {() => void} Stop showing openings
@@ -227,6 +231,7 @@ export function showOpeningProgress({
   hasDataset,
   beginning = null,
   documentOwner = document,
+  host = documentOwner.body,
   progress = getOpeningProgress(),
   notifications = notices,
   forgetPace = forgetHostPace,
@@ -237,7 +242,7 @@ export function showOpeningProgress({
     beginning.classList.add('opening-beginning');
     overlay.panel.append(beginning);
   }
-  documentOwner.body.appendChild(overlay.root);
+  host.appendChild(overlay.root);
   // A question closes on Escape, as every dialog does: the opening that asks it is stopped.
   overlay.panel.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || overlay.root.dataset.state !== 'choosing') return;
@@ -366,7 +371,7 @@ export function showOpeningProgress({
       const amount = typed();
       const things = amount === null ? 0 : held[levels.findIndex(level => level >= amount)] ?? 0;
       setControlAvailability(open, amount === null ? 'Type a whole number of 1 or more.' : things === 0 ? `No ${noun} has as many.` : null);
-      open.textContent = amount === null ? 'Open' : `Open ${formatCountOf(things, noun)}`;
+      writeText(open, amount === null ? 'Open' : `Open ${formatCountOf(things, noun)}`);
     };
     input.addEventListener('input', count);
     input.addEventListener('keydown', event => {
@@ -486,7 +491,7 @@ export function showOpeningProgress({
   function drawEmpty() {
     const waiting = waitingWords;
     overlay.root.dataset.state = waiting === null ? 'empty' : 'waiting';
-    overlay.panel.setAttribute('aria-label', waiting?.title ?? NO_DATASET_LABEL);
+    overlay.panel.setAttribute('aria-label', waiting?.title ?? 'Open data');
     if (waiting !== null) {
       overlay.title.textContent = waiting.title;
       overlay.step.textContent = waiting.text;
@@ -502,12 +507,13 @@ export function showOpeningProgress({
   const redrawEmpty = () => { if (showsEmpty()) drawEmpty(); };
   redrawEmptyOfView = redrawEmpty;
 
-  // The empty viewer's panel is drawn once nothing else showed for EMPTY_AFTER_MS.
-  const drawEmptySoon = debounce(() => {
+  const drawEmptyIfFree = () => {
     if (shown === null && !hasDataset() && overlay.root.dataset.state === 'running') drawEmpty();
-  }, EMPTY_AFTER_MS);
+  };
+  // The empty viewer's panel is drawn once nothing else showed for EMPTY_AFTER_MS.
+  const drawEmptySoon = debounce(drawEmptyIfFree, EMPTY_AFTER_MS);
   /** Show the empty viewer's panel when nothing else is, withdraw it when a dataset is. */
-  function settleEmpty() {
+  function settleEmpty({ atOnce = false } = {}) {
     drawEmptySoon.cancel();
     const state = overlay.root.dataset.state;
     if (hasDataset()) {
@@ -515,7 +521,8 @@ export function showOpeningProgress({
       return;
     }
     if (shown !== null || state === 'failed' || state === 'choosing' || showsEmpty()) return;
-    drawEmptySoon();
+    if (atOnce) drawEmptyIfFree();
+    else drawEmptySoon();
   }
 
   function clearEmpty() {

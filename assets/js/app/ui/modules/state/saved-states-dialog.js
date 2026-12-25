@@ -12,7 +12,12 @@
  *
  * While it is open it follows the list: what is written, removed or let go,
  * here or in another tab, is drawn as it is by then, but never over a row
- * that is being renamed or asked about.
+ * that is being renamed or asked about. While it shows no list, one line in
+ * the list's place says why (nothing read yet, no answer from the browser's
+ * storage, none saved), and what lands by itself waits for a press under way:
+ * the buttons under the list never move from under a pointer. While the list
+ * is read, and while what was asked of a saved state is done, it says that it
+ * is busy.
  *
  * The store is this browser's saved histories (`app/history/current.js`
  * `SavedHistories`); while none is published, the list says so and a file
@@ -27,6 +32,7 @@ import { formatWhen } from '../../../history/exports/report.js';
 import { onlyHere } from '../../../history/autosave.js';
 import { ICONS, createButton, createIconButton } from '../../components/controls.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
+import { holdBusy } from '../../components/busy.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { InlineEditor } from '../../components/inline-editor.js';
 import { formatBytes, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
@@ -34,7 +40,8 @@ import { STORAGE_SILENT, saysWhatToDo } from '../../../../utils/indexed-db-open.
 import { upperFirst } from '../../../../utils/text-case.js';
 import { pressEnded } from '../../core/press-hold.js';
 import { focusField } from '../../core/focus-field.js';
-import { NO_ANSWER_YET, UNTIL_IT_ANSWERS } from '../kept-stores-reading.js';
+import { writeText } from '../../../utils/dom-utils.js';
+import { NO_ANSWER_YET, READING, UNTIL_IT_ANSWERS } from '../kept-stores-reading.js';
 
 /** What the list names a saved state: its name, or an autosave by its latest step. */
 function listedName(entry) {
@@ -66,6 +73,8 @@ function spokenName(entry) {
  * @param {() => boolean} options.hasHistory - Whether a history is shown (Replay needs one)
  * @param {(entry: import('../../../history/current.js').SavedHistoryEntry) => Promise<{file: string, paused: boolean}>} options.toFile -
  *   write one that is not shown to a session file (`library/saved-state-file.js`) and download it
+ * @param {(words: string, tone: 'success'|'warning') => void} options.tell - Say on the page how a row's action ended,
+ *   where this dialog was closed meanwhile
  * @param {() => void} options.saveShown - Save… of the history shown, which has its results at hand
  * @param {((entry: import('../../../history/current.js').SavedHistoryEntry) => void)|null} [options.onReplay] -
  *   Replay a saved state's steps on the dataset shown (the State panel runs it and shows its report)
@@ -73,10 +82,10 @@ function spokenName(entry) {
  */
 export function createSavedStatesDialog({
   dialog, list, empty, status, remove, replayFileButton, openFileButton, onReplayFile = null,
-  store, hasHistory, toFile, saveShown, onReplay = null, now = () => Date.now(),
+  store, hasHistory, toFile, tell, saveShown, onReplay = null, now = () => Date.now(),
 }) {
   const ownerDocument = dialog.ownerDocument;
-  const app = wireAppDialog(dialog);
+  const app = wireAppDialog(dialog, { onClose: () => stopFollowing() });
   const controller = new AbortController();
   replayFileButton.addEventListener('click', () => {
     if (onReplayFile === null || !hasHistory()) return;
@@ -87,7 +96,7 @@ export function createSavedStatesDialog({
   // dialog steps aside, and the file opens on the page as any session does.
   openFileButton.addEventListener('click', () => app.close(), { signal: controller.signal });
   let generation = 0;
-  /** What was said of a list that could not be read, until it is. @type {string|null} */
+  /** What was said under a list that could not be read again, until it is. @type {string|null} */
   let unread = null;
   /** The saved states being written to a file: a second press writes no second one. */
   const writing = new Set();
@@ -95,10 +104,10 @@ export function createSavedStatesDialog({
   let entries = new Map();
   /** Stops following the list (`SavedHistories` `subscribe`), from the dialog's opening until it closes. */
   let stopFollowing = () => {};
-  dialog.addEventListener('close', () => stopFollowing(), { signal: controller.signal });
   /** A newer list waits for the row being renamed or asked about. */
   let behind = false;
-  const rowInHand = () => list.querySelector('[data-confirming], .inline-rename-input') !== null;
+  /** The row being renamed or asked about, until it has had its answer. */
+  const rowInHand = () => list.querySelector('[data-confirming], .inline-rename-input')?.closest('.saved-state') ?? null;
   const catchUp = () => { if (behind) void refresh(); };
   // A tab that was closed says nothing: whether it still uses one is asked again once the person is back on this one.
   ownerDocument.defaultView?.addEventListener('focus', () => {
@@ -109,6 +118,14 @@ export function createSavedStatesDialog({
     status.hidden = text.length === 0;
     status.textContent = text;
     status.dataset.tone = tone;
+  }
+
+  /** `words` stand where the list does, in place of it. */
+  function showNone(words) {
+    list.replaceChildren();
+    list.hidden = true;
+    empty.hidden = false;
+    writeText(empty, words);
   }
 
   function rowOf(entry) {
@@ -205,53 +222,66 @@ export function createSavedStatesDialog({
     return row;
   }
 
-  /** Read the list and draw it. `over`: the row in hand has had its answer, and goes. */
-  async function refresh({ over = false } = {}) {
+  /** Read the list and draw it. */
+  const refresh = () => holdBusy(list, readAndShow);
+
+  async function readAndShow() {
     const saved = store();
     const run = ++generation;
     replayFileButton.hidden = onReplayFile === null;
     replayFileButton.disabled = !hasHistory();
     if (saved === null) {
-      list.replaceChildren();
-      list.hidden = true;
-      empty.hidden = false;
-      empty.textContent = 'Nothing is kept in this browser.';
+      showNone('Nothing is kept in this browser.');
       return;
     }
-    empty.textContent = 'No states are saved in this browser yet.';
     let listed;
     try {
-      listed = await saved.list({ late: states => { void show(states, run, over); } });
+      listed = await saved.list({ late: states => { void show(states, run); } });
     } catch (error) {
       if (run !== generation) return;
-      // Not known to be none.
-      empty.hidden = true;
-      unread = /** @type {any} */ (error)?.code === STORAGE_SILENT ? `${NO_ANSWER_YET} ${UNTIL_IT_ANSWERS}`
-        : saysWhatToDo(error) ? /** @type {Error} */ (error).message : 'The saved states could not be read.';
-      say(unread, 'danger');
       if (!saysWhatToDo(error)) reportHistoryFailure('Reading the saved states', error);
+      const why = /** @type {any} */ (error)?.code === STORAGE_SILENT ? `${NO_ANSWER_YET} ${UNTIL_IT_ANSWERS}`
+        : saysWhatToDo(error) ? /** @type {Error} */ (error).message : 'The saved states could not be read.';
+      await pressEnded(dialog);
+      if (run !== generation) return;
+      if (list.hidden) {
+        showNone(why);
+        return;
+      }
+      // The list read before stays, with why it may be behind under it.
+      unread = why;
+      say(why, 'danger');
       return;
     }
-    await show(listed, run, over);
+    await show(listed, run);
   }
 
   /** Draw the list `listed`, read by the refresh `run`. */
-  async function show(listed, run, over) {
+  async function show(listed, run) {
     if (run !== generation) return;
-    if (unread !== null && status.textContent === unread) say('');
-    unread = null;
     // The list is drawn anew: never under a press in the dialog (`press-hold.js`).
     await pressEnded(dialog);
     if (run !== generation) return;
-    behind = !over && rowInHand();
-    if (behind) return;
+    if (unread !== null && status.textContent === unread) say('');
+    unread = null;
+    const inHand = rowInHand();
+    behind = inHand !== null;
+    if (behind) {
+      // What is gone goes from beside the row in hand; the rest waits.
+      for (const row of [...list.children]) if (row !== inHand && !listed.some(({ id }) => id === row.dataset.savedId)) row.remove();
+      return;
+    }
     const ordered = [...listed].sort((a, b) => b.updatedAt - a.updatedAt);
     entries = new Map(ordered.map(entry => [entry.id, entry]));
     const focused = list.contains(ownerDocument.activeElement) ? ownerDocument.activeElement : null;
     const focusKey = focused ? [focused.closest('.saved-state')?.dataset.savedId, focused.dataset.savedAction] : null;
+    if (ordered.length === 0) {
+      showNone('No states are saved in this browser yet.');
+      return;
+    }
     list.replaceChildren(...ordered.map(rowOf));
-    list.hidden = ordered.length === 0;
-    empty.hidden = ordered.length > 0;
+    list.hidden = false;
+    empty.hidden = true;
     if (focusKey) {
       const row = list.querySelector(`.saved-state[data-saved-id="${CSS.escape(focusKey[0] ?? '')}"]`);
       // Save to a file goes once a file holds it: the row's first action has the keyboard then.
@@ -260,7 +290,7 @@ export function createSavedStatesDialog({
   }
 
   /** Run `task`, said while it runs; `done` says it ended, with what it gave. */
-  async function act(what, task, done) {
+  const act = (what, task, done) => holdBusy(list, async () => {
     say(`${what}…`);
     try {
       say(done(await task()), 'success');
@@ -268,8 +298,8 @@ export function createSavedStatesDialog({
       say(`${what} failed.`, 'danger');
       reportHistoryFailure(what, error);
     }
-    await refresh({ over: true });
-  }
+    await refresh();
+  });
 
   list.addEventListener('click', async event => {
     const button = event.target instanceof Element ? event.target.closest('[data-saved-action]') : null;
@@ -279,6 +309,8 @@ export function createSavedStatesDialog({
     const saved = store();
     if (!entry || saved === null) return;
     const name = spokenName(entry);
+    // Closed while the action runs, the dialog may be open again for something else.
+    const here = app.opening();
     switch (button.dataset.savedAction) {
       case 'open': {
         say(`Opening ${name}…`);
@@ -295,13 +327,18 @@ export function createSavedStatesDialog({
           // Opened; or not, and why is on the page (the opening's progress, a
           // newer choice), which this modal dialog would cover.
           say(outcome.opened ? `Opened ${name}.` : '', outcome.opened ? 'success' : 'muted');
-          if (dialog.open) app.close();
+          here.close();
           break;
         }
-        say(`${upperFirst(name)} was not opened: ${outcome.problem}`, 'danger');
+        const why = `${upperFirst(name)} was not opened: ${outcome.problem}`;
+        say(why, 'danger');
         // The offer to reopen a file of this computer is on the page, under this dialog.
-        if (outcome.code === 'needs-person' && dialog.open) app.close();
-        else await refresh();
+        if (outcome.code === 'needs-person') {
+          here.close();
+          break;
+        }
+        if (!dialog.open) tell(why, 'warning');
+        await refresh();
         break;
       }
       case 'replay':
@@ -319,8 +356,12 @@ export function createSavedStatesDialog({
         }
         if (writing.has(id)) break;
         writing.add(id);
-        await act(`Saving ${name} to a file`, () => toFile(entry), ({ file, paused }) => (paused
-          ? `Saved to ${file}, without the changes made while recording was paused.` : `Saved to ${file}.`));
+        // Opening another saved state closes the dialog too, so closing it ends no file: the page then says that it came.
+        await act(`Saving ${name} to a file`, () => toFile(entry), ({ file, paused }) => {
+          const words = paused ? `Saved to ${file}, without the changes made while recording was paused.` : `Saved to ${file}.`;
+          if (!dialog.open) tell(words, 'success');
+          return words;
+        });
         writing.delete(id);
         break;
       case 'rename': {
@@ -358,6 +399,8 @@ export function createSavedStatesDialog({
         break;
       }
       case 'delete-confirmed':
+        // Answered: whatever draws the list next draws it over this row.
+        delete button.closest('.saved-state').dataset.confirming;
         await act(`Deleting ${name}`, () => remove(id), () => `Deleted ${name}.`);
         break;
       default:
@@ -368,6 +411,7 @@ export function createSavedStatesDialog({
     /** @param {HTMLElement|null} [opener] */
     open(opener = null) {
       say('');
+      if (list.hidden) showNone(READING);
       app.open(opener);
       stopFollowing();
       stopFollowing = store()?.subscribe?.(() => void refresh()) ?? (() => {});

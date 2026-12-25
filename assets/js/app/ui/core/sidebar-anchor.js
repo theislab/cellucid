@@ -91,7 +91,16 @@
  * which differ between engines, so one implementation keeps the place in
  * every browser. What cannot be kept is a place the sidebar cannot scroll
  * to: content that shrinks while the sidebar is scrolled to its end moves
- * what is under it down.
+ * what is above it down.
+ *
+ * Not under a press: from a press to its end (`press-hold.js`) the sidebar
+ * scrolls at least as far as it did when the press began, so the release
+ * lands on the element pressed. WebKit needs it with nothing gone: it lays a
+ * change of many elements out shorter for a moment, and an offset at the end
+ * is cut to that. An element of its own beside the panels, out of their flow
+ * and as tall as the content was, holds that room (`.sidebar-room`). A height
+ * written on the panels' box would have WebKit lay every panel out again, at
+ * each press and at each release.
  *
  * Paused while a panel is dragged or the sidebar's edge is resized
  * (`body.dock-dragging`, `body.dock-resizing`): the layout moves under the
@@ -99,6 +108,8 @@
  *
  * @module ui/core/sidebar-anchor
  */
+
+import { pressEnded, pressUnderWay } from './press-hold.js';
 
 /** The marks of a drag that moves the layout on purpose (`dockable-accordions.js`). */
 const DRAGGING = ['dock-dragging', 'dock-resizing'];
@@ -169,6 +180,17 @@ export function keepSidebarInPlace(scroller) {
     return box !== undefined && box.height > 0 && box.top <= top + 1 ? Math.max(top, box.bottom) : top;
   }
 
+  /** What holds the room at the sidebar's end while a press is under way (module doc). */
+  const room = doc.createElement('div');
+  room.className = 'sidebar-room';
+  scroller.append(room);
+
+  const keepRoom = () => {
+    if (!pressUnderWay(scroller)) return;
+    room.style.height = `${scroller.scrollHeight}px`;
+    void pressEnded(scroller).then(() => { room.style.height = ''; });
+  };
+
   const paused = () => DRAGGING.some(name => doc.body.classList.contains(name));
 
   /**
@@ -190,9 +212,8 @@ export function keepSidebarInPlace(scroller) {
   /**
    * The element in view nearest the sidebar's top edge, under its middle: the
    * deepest whose box first reaches into the view, from the element a point
-   * there finds. Under a dialog over the sidebar (the start's window, while a
-   * dataset fills Session in behind it) the points find the dialog, so it is
-   * looked for from the sidebar itself.
+   * there finds. Under a dialog over the sidebar the points find the dialog,
+   * so it is looked for from the sidebar itself.
    */
   function firstInView() {
     const box = scroller.getBoundingClientRect();
@@ -293,6 +314,7 @@ export function keepSidebarInPlace(scroller) {
   };
 
   const onPointer = event => {
+    if (event.type === 'pointerdown') keepRoom();
     if (event.pointerType !== 'mouse') return;
     const still = pointer !== null && pointer.x === event.clientX && pointer.y === event.clientY;
     pointer = { x: event.clientX, y: event.clientY };
@@ -337,6 +359,8 @@ export function keepSidebarInPlace(scroller) {
   scroller.addEventListener('scroll', onScroll, { passive: true });
   doc.addEventListener('keydown', onKey, { capture: true, passive: true });
   doc.addEventListener('focusin', choose);
+  // Presses are followed from the first ask on: the page's first one is too.
+  pressUnderWay(scroller);
   choose();
 
   return {
@@ -351,6 +375,7 @@ export function keepSidebarInPlace(scroller) {
       scroller.removeEventListener('scroll', onScroll);
       doc.removeEventListener('keydown', onKey, { capture: true });
       doc.removeEventListener('focusin', choose);
+      room.remove();
     },
   };
 }

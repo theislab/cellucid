@@ -108,10 +108,10 @@ export const datasetActions = Object.freeze([
               saved_states: { ...COUNT, description: 'Histories of it kept in this browser.' },
               size: { ...NULLABLE_COUNT, description: 'The size of its file or store in bytes, when known.' },
               saved_states_bytes: { ...COUNT, description: 'Bytes its saved states take in this browser.' },
-              kept_bytes: { ...COUNT, description: 'Bytes this browser keeps of it for faster openings (stored_list lists them).' },
+              kept_bytes: { ...NULLABLE_COUNT, description: 'Bytes this browser keeps of it for faster openings (stored_list lists them); null while its storage gives no answer.' },
               agent_can_open: {
-                type: 'boolean',
-                description: `False for a file or folder the browser lets only the person open again (they choose it in ${PLACES.myDatasets.name}).`,
+                type: ['boolean', 'null'],
+                description: `False for a file or folder the browser lets only the person open again (they choose it in ${PLACES.myDatasets.name}); null while its storage gives no answer: ask again in a moment.`,
               },
             },
           },
@@ -131,7 +131,7 @@ export const datasetActions = Object.freeze([
       properties: {
         name: {
           type: 'string', minLength: 1, 'x-dataset': true, examples: ['Pancreatic endocrinogenesis (scVelo)'],
-          description: 'A sample\'s name or id, a name from My datasets, a link to a dataset (a file, a Zarr store, a dataset folder, a CELLxGENE, Zenodo, Figshare or GitHub address), an accession (GSE123456, a DOI), a Cellucid server (localhost:8765), or, where cellucid mcp opened the viewer, a path.',
+          description: 'A sample\'s name or id, a name from My datasets, a link to a dataset (a file, a Zarr store, a dataset folder, a CELLxGENE, Zenodo, Figshare or GitHub address), an accession (GSE123456, a DOI), a Cellucid server (localhost:8765), or, where `cellucid mcp` opened the viewer, a path.',
         },
         kind: {
           type: 'string', enum: DATASET_NAME_KINDS, default: 'any',
@@ -155,7 +155,7 @@ export const datasetActions = Object.freeze([
         opening: STILL_OPENING,
         total_cells: COUNT,
         genes: NULLABLE_COUNT,
-        saved_states: { ...COUNT, description: 'Histories of this dataset kept in this browser from earlier visits; the person was offered to continue the latest.' },
+        saved_states: { ...NULLABLE_COUNT, description: 'Histories of this dataset kept in this browser from earlier visits; the person was offered to continue the latest. Null while the browser\'s storage gives no answer.' },
         already_open: { type: 'boolean', description: 'It was open already, so nothing was opened again and its history goes on.' },
       },
     },
@@ -232,7 +232,7 @@ export const datasetActions = Object.freeze([
   defineAction({
     type: 'dataset.share-link',
     title: 'Make a share link',
-    summary: `The public link that opens the dataset shown on www.cellucid.com for anyone, with its "Open in Cellucid" badge and an embed snippet, as Share in ${placePath(PLACES.session, PLACES.openData)} makes them; what a link carried to grant access is left out. With session, the address of a session file saved on this dataset, the link opens that session too; without it, it does where the page was opened from such a link and shows the session as it came. Refused for a dataset no link reopens (a file of this computer, a notebook's, a server on this computer).`,
+    summary: `The public link that opens the dataset shown on app.cellucid.com for anyone, with its "Open in Cellucid" badge and an embed snippet, as Share in ${placePath(PLACES.session, PLACES.openData)} makes them; what a link carried to grant access is left out. With session, the address of a session file saved on this dataset, the link opens that session too; without it, it does where the page was opened from such a link and shows the session as it came. Refused for a dataset no link reopens (a file of this computer, a notebook's, a server on this computer).`,
     group: 'Datasets',
     params: {
       type: 'object', additionalProperties: false,

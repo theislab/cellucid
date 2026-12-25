@@ -18,7 +18,7 @@ import { until } from './helpers/until.mjs';
 import { settle } from './helpers/virtual-time.mjs';
 
 const SOURCE = await readFile(new URL('../service-worker.js', import.meta.url), 'utf8');
-const SCOPE = 'https://www.cellucid.com/';
+const SCOPE = 'https://app.cellucid.com/';
 
 const version = text => createHash('sha256').update(text).digest('hex').slice(0, 12);
 

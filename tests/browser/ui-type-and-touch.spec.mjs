@@ -22,8 +22,9 @@
  * No pixel snapshots: every check reads computed styles and hit testing.
  */
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { expectTypeOrder, roleSizes } from './helpers/type-roles.mjs';
 
@@ -91,7 +92,7 @@ async function watchTouchScreen(page, browser, browserName) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // A phone opens on the plot with the panel closed, and a closed panel is
   // `inert` (`sidebar-controls.js`): it is opened from its bar, as a person
@@ -101,6 +102,7 @@ async function openDataset(page) {
   // notes), where earlier versions drove it through the closed panel.
   await openPhoneSheet(page);
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
   await page.evaluate(async () => {
     for (const details of document.querySelectorAll('#sidebar details')) details.open = true;
@@ -238,10 +240,12 @@ test.describe('phone 390×844', () => {
           expect.soft(short, selector).toEqual([]);
         }
         await page.locator('#history-menu-btn').tap();
+        await expect(page.locator('#history-menu')).toBeVisible();
         const menu = await rowsOf('#history-menu .open-menu-item');
         expect(menu.rows).toBeGreaterThan(3);
         expect.soft(menu.short, 'the menu of the history').toEqual([]);
         await page.keyboard.press('Escape');
+        await expect(page.locator('#history-menu')).toBeHidden();
         await page.locator('#gene-expression-search').tap();
         await expect(page.locator('#gene-expression-dropdown [role="option"]').first()).toBeVisible();
         const genes = await rowsOf('#gene-expression-dropdown [role="option"]');

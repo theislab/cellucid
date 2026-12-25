@@ -80,8 +80,10 @@ import { ActionRefused } from '../../actions/dispatcher.js';
 import { dispatchFromControl, reportActionFailure } from '../../actions/control-dispatch.js';
 import { BUILT_IN_GENE_SETS, QC_FAMILY_KEYS, countGeneFamilies, geneIdentities, notebookGeneSets } from '../../analysis/shared/gene-sets.js';
 import { fileBeside } from '../../analysis/shared/beside-file.js';
-import { OUT_OF_REACH_LINE, organismOfDataset } from '../../analysis/shared/library-options.js';
-import { isOutOfReach } from '../../../data/library/library-refused.js';
+import { OUT_OF_REACH_LINE, organismOfDataset, outOfReachLine } from '../../analysis/shared/library-options.js';
+import { onLibraryFilesChange } from '../../../data/kept/library-files.js';
+import { LIBRARY_REFUSALS, isOutOfReach } from '../../../data/library/library-refused.js';
+import { NO_ANSWER } from '../../../utils/storage-wait.js';
 import { followed, namesShown, renames } from '../../analysis/options/followed-names.js';
 import { CATEGORY_NOUN, goneSentence, goneWords, groupsGone, groupsNamed } from '../../analysis/options/named-groups.js';
 import { describeValue, namesSeveral, sameOptionValue } from '../../analysis/options/option-schema.js';
@@ -90,6 +92,7 @@ import { cellsCounted, cellsLines, cellsShown, cellsTaken } from '../../analysis
 import { namedCellsNow } from '../named-cells.js';
 import { createCellsLine } from '../../analysis/ui/components/cells-line.js';
 import { REFUSED_RUN_LINE, REFUSED_VALUE_LINE, renderOptionsForm } from '../../analysis/ui/components/render-options-form.js';
+import { READING_NAMES_LINE } from '../../ui/components/common-names-lookup.js';
 import { cellsToCount, createFieldGroups } from '../../analysis/ui/analysis-types/field-groups.js';
 import { holdCells } from '../../analysis/shared/held-cells.js';
 import { fieldsOffered } from '../../analysis/ui/analysis-types/fields-offered.js';
@@ -167,7 +170,7 @@ const CORRECTED_BEFORE_LINE = 'Corrected counts are here already';
  * @returns {string}
  */
 const refusedLine = (method, error) => refusalWords(method, error)
-  ?? (error.code === 'compute-no-cells' ? NO_CELLS_LINE : isOutOfReach(error) ? OUT_OF_REACH_LINE : REFUSED_RUN_LINE);
+  ?? (error.code === 'compute-no-cells' ? NO_CELLS_LINE : isOutOfReach(error) ? outOfReachLine(error) : REFUSED_RUN_LINE);
 
 /** The heading a select of the data's choices lists a computed column under, apart from the file's own. */
 const COMPUTED_GROUP = 'Computed';
@@ -914,6 +917,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
      * @type {{line: string, sentence: string|null}|null}
      */
     let lastWord = null;
+    /** Whether the storage gave the last price no answer about a file of the person's: it is priced again once it does. */
+    let unanswered = false;
     let inSight = true;
 
     const fieldGroups = createFieldGroups({
@@ -1120,8 +1125,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       get reference() {
         return heldReference.choices;
       },
-      createVariableControl: (entry, value, onChange) => createVariableControl({
-        dataLayer: getDataLayer(), entry, value, onChange, idPrefix: `compute-${entry.key}`, prefetchGene: null, startType: entry.types[0],
+      createVariableControl: (entry, value, onChange, onNaming) => createVariableControl({
+        dataLayer: getDataLayer(), entry, value, onChange, onNaming, idPrefix: `compute-${entry.key}`, prefetchGene: null, startType: entry.types[0],
       }),
       variableExists: (type, key) => (type === 'gene_expression' ? getDataLayer().holdsGene(key) || state.areGenesPending?.() === true
         : getDataLayer().getVariableInfo(type, key) !== null),
@@ -1563,7 +1568,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
 
     /**
      * Whether the form of `of` needs something before it can run, or names categories that are not there, said when it
-     * does: no price is worth asking without it, the line says what is needed, and Run is off with the same words. A
+     * does: no price is worth asking without it, the line says what is needed, and Run is off with the same words. So
+     * it is while genes a person gave wait for their names, for the draft holds the ones before. A
      * box that shows what its option refuses holds it too, with Run left on: pressed, it takes the person to that box
      * (`renderOptionsForm` `holdRun`).
      */
@@ -1571,7 +1577,9 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       const begun = form.unfinished();
       const unfinished = begun === null ? null : { ...begun, field: shownName(begun.field) };
       const gone = goneOption(of);
-      const needed = gone ?? neededOption(of, draftOf(of), context, unfinished);
+      const named = form.naming();
+      const needed = gone ?? (named === null ? neededOption(of, draftOf(of), context, unfinished)
+        : { option: named.key, line: READING_NAMES_LINE, sentence: `${of.options.entry(named.key).label}: the names given are looked up among those of the genes.` });
       const refused = needed === null ? form.refused() : null;
       if (needed === null && refused === null) return false;
       if (lastPrice !== null) {
@@ -1589,6 +1597,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     /** Ask what a run of the form as it stands would read and cost, and say it, once the form rests. */
     const priceSoon = debounce(async () => {
         pricing?.abort();
+        unanswered = false;
         if (!inSight || state.getMappingCandidates?.() === null) return;
         const asked = new AbortController();
         pricing = asked;
@@ -1673,6 +1682,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           // What Run would be refused for is said where the price would be, and Run says why it is off; it stays on
           // where only the way to the library is missing.
           setControlAvailability(run, isOutOfReach(error) ? null : error.message);
+          unanswered = error.code === LIBRARY_REFUSALS.silent;
           if (!showStatus()) say(refusedLine(of, error), 'warning', error.message, []);
         }
     }, PRICE_AFTER_MS);
@@ -1680,6 +1690,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
 
     /** Draw the form of `next`, the row's method from now on, its options the draft kept for it. */
     function showForm(next) {
+      // Its draft keeps what a person gave.
+      form?.handOn();
       form?.destroy();
       // The price of the form before answers nothing now.
       pricing?.abort();
@@ -1705,6 +1717,10 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           refreshPrice();
         },
         onRefused: () => {
+          lastWord = null;
+          refreshPrice();
+        },
+        onNaming: () => {
           lastWord = null;
           refreshPrice();
         },
@@ -1765,6 +1781,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         refreshContext();
         refreshPrice();
         drawMode?.refresh();
+      }),
+      // The storage answers about a file of the person's after all: what was said of it is no longer so.
+      onLibraryFilesChange(() => {
+        if (lastWord?.line !== NO_ANSWER && !unanswered) return;
+        lastWord = null;
+        refreshPrice();
       }),
     ];
     // A field renamed, replaced or removed has other categories, and other counts of them.

@@ -6,12 +6,7 @@
  * boot starts the code at DOMContentLoaded, so on a link where the stylesheet
  * comes after the document, WebKit starts the code in a page with no styles:
  * no design token has a value, and the analysis tools fail to load on one that
- * resolves to nothing. Markup hidden by a class (a welcome dialog that is a
- * `div` with `class="welcome-modal hidden"`) is displayed, so a spec that
- * navigates and waits for the welcome dialog to be visible sees the markup,
- * presses Escape before any listener exists, and the page shows the dialog
- * afterwards over a page the spec believes free of it. The welcome is a
- * `<dialog>`, which is not displayed until opened in any page, styled or not.
+ * resolves to nothing. Markup that the stylesheet hides is displayed.
  *
  * The style gate (index.html, CELLUCID_STYLE_GATE) is a script straight after
  * the stylesheet link: a script waits for the stylesheets before it in every
@@ -22,9 +17,9 @@
  * and the page preloads: on a slow line the code comes much later.
  */
 import { expect, test } from './helpers/test.mjs';
-import { dismissWelcome, expectWelcomeShown, shownWelcome } from './helpers/welcome.mjs';
+import { expectStarted, startWays } from './helpers/start.mjs';
 
-// An ordinary visit, which begins with the start's window.
+// An ordinary visit, which begins with the empty viewer's ways to open data.
 const START_URL = '/?acceptance=style-gate';
 
 // How long the stylesheet is kept from the page: the slow link is the
@@ -37,13 +32,13 @@ const HELD_MS = 2500;
  * Has the page note, at DOMContentLoaded and at the first statement of its
  * code (`data-code-started`, main.js), whether its styles are in: the design
  * tokens have values (`--font-sans`, the one the analysis tools failed on),
- * and the start's window is closed while the page is parsed (displayed, in a
- * page without its rules).
+ * and what search engines read (`.sr-only`) takes no room (a page without its
+ * rules shows it).
  */
 async function noteStylesAtStart(page) {
   await page.addInitScript(() => {
     const styles = () => ({
-      welcomeMarkup: getComputedStyle(document.getElementById('welcome-modal')).display,
+      hiddenText: document.querySelector('section.sr-only').getBoundingClientRect().height,
       tokens: getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim() !== '',
     });
     window.__stylesAtStart = { parsed: null, code: null };
@@ -58,7 +53,7 @@ async function noteStylesAtStart(page) {
 
 for (const [name, held] of [
   ['the stylesheet', '/assets/css/main.css'],
-  ['a stylesheet it imports', '/assets/css/components/_welcome.css'],
+  ['a stylesheet it imports', '/assets/css/components/_brand-card.css'],
 ]) {
   test(`a page whose styles arrive late is parsed and started only with them: ${name}`, async ({ page }) => {
     await noteStylesAtStart(page);
@@ -67,21 +62,14 @@ for (const [name, held] of [
       await route.continue();
     });
     await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('html')).toHaveAttribute('data-code-started', 'true');
+    await expectStarted(page);
     expect(await page.evaluate(() => window.__stylesAtStart)).toEqual({
-      parsed: { welcomeMarkup: 'none', tokens: true },
-      code: { welcomeMarkup: 'none', tokens: true },
+      parsed: { hiddenText: 1, tokens: true },
+      code: { hiddenText: 1, tokens: true },
     });
 
-    // Laid out as its stylesheet says (`.dialog-layer[open]`,
-    // components/_modals.css; `block` in a page without that rule).
-    await expectWelcomeShown(page);
-    expect(await shownWelcome(page).evaluate(dialog => getComputedStyle(dialog).display)).toBe('flex');
-    // What the unstyled start breaks: the window is closed once and stays so.
-    await dismissWelcome(page);
+    await expect(startWays(page)).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
-    await expect(page.locator('#welcome-modal')).not.toHaveAttribute('open');
-    await expect(page.locator('#welcome-modal')).toBeHidden();
   });
 }
 
@@ -107,9 +95,9 @@ test('a stylesheet that does not load is reported, and the code is not started w
   const failure = page.locator('#cellucid-startup-failure');
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('data-code-failure', 'download');
-  await expect(failure.locator('.welcome-title')).toHaveText('Cellucid could not load');
-  await expect(failure.locator('.welcome-details-text')).toContainText('stylesheet');
-  await expect(failure.locator('.welcome-details-text')).toContainText('/assets/css/main.css');
+  await expect(failure.locator('.brand-title')).toHaveText('Cellucid could not load');
+  await expect(failure.locator('.brand-details-text')).toContainText('stylesheet');
+  await expect(failure.locator('.brand-details-text')).toContainText('/assets/css/main.css');
   await expect(failure.getByRole('link', { name: 'Try again' })).toBeVisible();
   await expect(page.locator('#data-source-status')).toHaveText(
     'Cellucid could not load its code: a request for one of its files failed. ' +

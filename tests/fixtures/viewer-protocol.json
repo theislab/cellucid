@@ -39,15 +39,15 @@
       "language": "python"
     },
     "cellucid-serve": {
-      "label": "cellucid serve",
+      "label": "Cellucid server",
       "language": "python"
     },
     "cellucid-replay": {
-      "label": "cellucid replay",
+      "label": "Cellucid replay",
       "language": "python"
     },
     "cellucid-mcp": {
-      "label": "cellucid mcp",
+      "label": "Cellucid MCP",
       "language": "python"
     },
     "r": {

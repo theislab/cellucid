@@ -72,8 +72,8 @@ import { buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, gatheredOf, is
 import { COPIED_DOWN_BYTES, HANDOFF_WINDOW, PASSED_PIECE_BYTES, PASSED_WINDOW, STREAM_WINDOW, pieceLength } from './handoff.js';
 import { heldBytesOf, heldOfChain } from './held.js';
 import { STREAM_SLOTS } from './inline.js';
-import { ARENA_PAGE_BYTES, FoldTiles, MEMORY32_BYTES, RangeList, chainLayout } from './layout.js';
-import { scratchHeldBytes, scratchSlotsOf } from './scratch.js';
+import { ARENA_PAGE_BYTES, FoldTiles, MEMORY32_BYTES, RangeList, chainLayout, warmsKernels } from './layout.js';
+import { kernelScratchBytes, scratchHeldBytes, scratchSlotsOf } from './scratch.js';
 import { SharesMade, UnitRuns, shareHeldBytes } from './share.js';
 
 /**
@@ -129,6 +129,9 @@ import { SharesMade, UnitRuns, shareHeldBytes } from './share.js';
  * @property {number} feedBytes - The pieces of its inputs its members hold as they are fed (`feedBytesOf`)
  * @property {ReadonlyArray<string>} gathered - Its owned state its plan gathers on the first member (`../program.js`
  *   `gatheredOf`)
+ * @property {boolean} warms - Whether its last member warms the kernels (`layout.js` `warmsKernels`)
+ * @property {number} kernelBytes - What a member's kernels' scratch takes of a memory outside the arena (`scratch.js`
+ *   `kernelScratchBytes`)
  * @property {Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>} held - Its buffers held by rows
  *   (`held.js` `heldOfChain`; none on shared memory or one worker)
  * @property {number} heldBytes - What the gang holds of buffers held by rows while it runs, its own and those an
@@ -388,7 +391,7 @@ export function stepsPlanned(steps, { transport, workers }) {
     expectedSpecs.push(fuller ? buffersOf(program, expectedS) : specs);
     plans.push({
       program, params, S, sharesS: sharesShape(program, params, lengths, streams, streamSlots, S), expectedS, specs, links: Object.freeze({ ...links }), wanted: Object.freeze([...wanted]), members, scratchSlots: scratchSlotsOf(program, S, specs, shared ? members : 1), streams, streamSlots,
-      streamsInArena: shared, outputStreams, streamLinks, streamsFrom, gathered,
+      streamsInArena: shared, outputStreams, streamLinks, streamsFrom, gathered, warms: warmsKernels(program, members), kernelBytes: kernelScratchBytes(specs),
     });
   });
   return plans;

@@ -10,7 +10,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
@@ -45,7 +45,7 @@ function countColors({ pixels, channels }) {
 
 async function open(page) {
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=small-groups`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForDatasetReady(page, CELLS);
   await openPhoneSheet(page);
   await waitForHistory(page);

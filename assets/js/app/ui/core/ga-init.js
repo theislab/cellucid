@@ -1,6 +1,6 @@
 /**
  * Google Analytics bootstrap of the two public sites: the app
- * (www.cellucid.com) and its documentation (docs.cellucid.com), which loads a
+ * (app.cellucid.com) and its documentation (docs.cellucid.com), which loads a
  * copy of this file (`scripts/shared-files.mjs`).
  *
  * Analytics runs only where a person opened the site itself, in a tab of its
@@ -33,7 +33,7 @@
  */
 (() => {
   const MEASUREMENT_ID = 'G-K4774ZWGEQ';
-  const SITE_HOSTS = new Set(['www.cellucid.com', 'docs.cellucid.com']);
+  const SITE_HOSTS = new Set(['app.cellucid.com', 'docs.cellucid.com']);
   const VIEWER_PAGE_PARAMETER = 'viewer';
   const viewerPage = new URLSearchParams(window.location.search).has(VIEWER_PAGE_PARAMETER);
   const framed = window.top !== window;

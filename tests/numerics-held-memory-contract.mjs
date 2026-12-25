@@ -48,11 +48,10 @@ const APP_KERNELS = new WebAssembly.Module(readFileSync(fileURLToPath(new URL('.
 const GANGS = [1, 3, 8];
 
 /**
- * The most a gang may allocate for each unit it runs, from what it measured (developer doc 40, the engine and the worker gang): a promise and its
- * continuation for each unit, and its writes gathered in arrays of their own, came to 276 to 1,674 bytes; now nothing
- * is made for a unit, and what is left is V8 boxing the numbers of code it has not optimized yet, 3 to 43 bytes.
+ * What a gang allocates for each unit it runs stays under what an empty array takes, or an object of one field
+ * (developer doc 40, the engine and the worker gang).
  */
-const BYTES_A_UNIT = 128;
+const BYTES_A_UNIT = 32;
 
 let gang;
 before(() => {
@@ -102,8 +101,27 @@ async function measured(program, params, inputs, slots, transport, workers) {
 /** The units of a run of `toy-units`, and its calls: what a member makes for each unit dwarfs what it makes a run. */
 const UNITS = 32000;
 const CALLS = 10;
-/** Runs before the measured one: an engine allocates for the numbers of code it has not optimized yet. */
-const WARM_RUNS = 3;
+/** The most runs measured before the least of them is a failure. */
+const RUNS = 50;
+
+/**
+ * The least `measure` answers of up to `RUNS` runs, the first one under `bound` being enough.
+ *
+ * What a member makes for each unit it makes in every run. V8 allocates in some: it boxes the numbers of code it has
+ * not optimized yet, and it optimizes beside the thread, so how many runs that takes is the machine's to say.
+ *
+ * @param {number} bound
+ * @param {() => Promise<{most: number, by: number[]}>} measure - One run: what is held to the bound, and what it is made
+ *   of, by member
+ */
+async function leastOfRuns(bound, measure) {
+  let least = await measure();
+  for (let run = 1; run < RUNS && least.most >= bound; run++) {
+    const next = await measure();
+    if (next.most < least.most) least = next;
+  }
+  return least;
+}
 
 /** Each member's heap allocations over one run of `toy-units` (`node-gang-watched-worker.mjs` `allocated`), by member. */
 async function allocatedByMember(gang, transport, workers) {
@@ -117,8 +135,9 @@ async function allocatedByMember(gang, transport, workers) {
 /**
  * The most a member may allocate for each tile of fold calls that flow on one after another: less than Node's own cost
  * of one message a thread receives and passes on (about 1.1 KB), so a member that passed a message a tile fails it. It
- * measured 2.5 to 2.8 KB a tile so, and 16 to 409 bytes with a call's tiles passed in a few groups a hop: the tile
- * each call's `tile` answers, and a group's message spread over its tiles (developer doc 40, the engine and the worker gang).
+ * measured 2.5 to 2.8 KB a tile so, and 70 to 550 bytes with a call's tiles passed in a few groups a hop: the tile each
+ * call's `tile` answers, a group's message and what the run makes once, spread over its tiles (developer doc 40, the
+ * engine and the worker gang).
  */
 const BYTES_A_TILE = 1024;
 
@@ -164,11 +183,12 @@ export function heldMemoryTests(part, parts) {
     try {
       for (const transport of ['shared', 'handed']) {
         for (const workers of [1, 3]) {
-          for (let warm = 0; warm < WARM_RUNS; warm++) await allocatedByMember(counted, transport, workers);
-          const allocated = await allocatedByMember(counted, transport, workers);
-          // On shared memory members take the units as they come: the gang's units, over what its members allocated.
-          const perUnit = allocated.reduce((total, bytes) => total + bytes, 0) / (UNITS * CALLS);
-          assert.ok(perUnit < BYTES_A_UNIT, `${workers} workers ${transport}: ${perUnit.toFixed(1)} bytes allocated for each of the ${UNITS * CALLS} units the gang ran (by member ${JSON.stringify(allocated)})`);
+          const { most: perUnit, by } = await leastOfRuns(BYTES_A_UNIT, async () => {
+            const allocated = await allocatedByMember(counted, transport, workers);
+            // On shared memory members take the units as they come: the gang's units, over what its members allocated.
+            return { most: allocated.reduce((total, bytes) => total + bytes, 0) / (UNITS * CALLS), by: allocated };
+          });
+          assert.ok(perUnit < BYTES_A_UNIT, `${workers} workers ${transport}: ${perUnit.toFixed(1)} bytes allocated for each of the ${UNITS * CALLS} units the gang ran, the least of ${RUNS} runs (by member ${JSON.stringify(by)})`);
         }
       }
     } finally {
@@ -186,20 +206,14 @@ export function heldMemoryTests(part, parts) {
     try {
       for (const members of [3, 8]) {
         const values = Float64Array.from({ length: members * 8 * columns }, (_, i) => (i % 7) - 3);
-        /** Each member's heap allocations over a run whose slices are each in `tiles` tiles, after warm runs. */
-        const allocated = async tiles => {
-          const params = { columns, rowUnit: 8, tiles, slices, sums: 0 };
-          for (let run = 0; run <= WARM_RUNS; run++) {
-            counted.takeArrays();
-            await runOnGang(counted, TOY_FOLD, { params, inputs: { values }, members, transport: 'handed' });
-          }
-          return counted.takeArrays().sort((left, right) => left.member - right.member).map(member => member.allocated);
-        };
-        const one = await allocated(1);
-        const many = await allocated(1024);
-        // Against the same run with one tile a slice: what a member makes for the tiles alone.
-        const perTile = many.map((bytes, member) => (bytes - one[member]) / (slices * 1023));
-        assert.ok(perTile.every(bytes => bytes < BYTES_A_TILE), `${members} members: bytes allocated for each tile, by member ${JSON.stringify(perTile.map(Math.round))}`);
+        const params = { columns, rowUnit: 8, tiles: 1024, slices, sums: 0 };
+        const { most, by } = await leastOfRuns(BYTES_A_TILE, async () => {
+          counted.takeArrays();
+          await runOnGang(counted, TOY_FOLD, { params, inputs: { values }, members, transport: 'handed' });
+          const perTile = counted.takeArrays().sort((left, right) => left.member - right.member).map(member => member.allocated / (slices * params.tiles));
+          return { most: Math.max(...perTile), by: perTile };
+        });
+        assert.ok(most < BYTES_A_TILE, `${members} members: bytes allocated for each tile, the least of ${RUNS} runs, by member ${JSON.stringify(by.map(Math.round))}`);
       }
     } finally {
       await counted.close();

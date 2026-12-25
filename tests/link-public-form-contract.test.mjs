@@ -212,16 +212,16 @@ test('an opened link gives its public form to the connection, sessions and Share
 
   // Share, the badge, the embed and the subsample link take the address's
   // data parameters in public form, and the dialog says something was left out.
-  const page = `https://www.cellucid.com/?data=${encodeURIComponent(signed)}&cells=100&seed=1`;
+  const page = `https://app.cellucid.com/?data=${encodeURIComponent(signed)}&cells=100&seed=1`;
   const shared = readDataSourceUrlParameters(page);
   assert.equal(shared.get('data'), shown);
   assert.equal(shared.get('cells'), '100');
   const shareUrl = buildShareUrl('link', page);
   assertNoSecret(decodeURIComponent(shareUrl), 'share link');
   assert.equal(dataLinkLeavesOutAccess(page), true);
-  assert.equal(dataLinkLeavesOutAccess(`https://www.cellucid.com/?data=${encodeURIComponent(shown)}`), false);
-  assert.equal(dataLinkLeavesOutAccess('https://www.cellucid.com/?data=hf%3Auser%2Frepo'), false);
-  const dropbox = 'https://www.cellucid.com/?data=' + encodeURIComponent('dropbox:https://www.dropbox.com/scl/fi/abc/a.h5ad?rlkey=SECRET');
+  assert.equal(dataLinkLeavesOutAccess(`https://app.cellucid.com/?data=${encodeURIComponent(shown)}`), false);
+  assert.equal(dataLinkLeavesOutAccess('https://app.cellucid.com/?data=hf%3Auser%2Frepo'), false);
+  const dropbox = 'https://app.cellucid.com/?data=' + encodeURIComponent('dropbox:https://www.dropbox.com/scl/fi/abc/a.h5ad?rlkey=SECRET');
   assertNoSecret(decodeURIComponent(buildShareUrl('link', dropbox)), 'Dropbox share link');
   assert.equal(dataLinkLeavesOutAccess(dropbox), true);
 
@@ -233,7 +233,7 @@ test('an opened link gives its public form to the connection, sessions and Share
   );
 
   // The debug snapshot reports where the page is with the public form.
-  assert.equal(publicPageAddress(page), `https://www.cellucid.com/?data=${encodeURIComponent(shown)}&cells=100&seed=1`.replace(/%2F/g, '%2F'));
+  assert.equal(publicPageAddress(page), `https://app.cellucid.com/?data=${encodeURIComponent(shown)}&cells=100&seed=1`.replace(/%2F/g, '%2F'));
   assertNoSecret(decodeURIComponent(publicPageAddress(page)), 'debug snapshot address');
 });
 

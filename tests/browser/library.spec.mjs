@@ -36,6 +36,7 @@ import { openRows } from './helpers/compute-rows.mjs';
 import { goOffline } from './helpers/offline.mjs';
 import { databasesAnswer, silenceDatabases } from './helpers/origin-storage.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 import { sessionManifest, withOwnGeneSets } from './helpers/session-files.mjs';
 import { shared } from './helpers/history-share.mjs';
 import { takeSteps } from './helpers/state-history.mjs';
@@ -154,8 +155,8 @@ test.describe('in a window whose storage lasts', () => {
       await expect(list.getByRole('option')).toHaveText(['B_CELL (2)']);
       await lookForm('gene-set-found');
       await find.press('Enter');
-      const { list: taken, sets: file } = await chosen(page);
-      expect(taken).toEqual({ name: 'B_CELL', genes: ['MS4A1', 'CD79A'], library: file });
+      const { sets: file } = await chosen(page);
+      await expect.poll(async () => (await chosen(page)).list).toEqual({ name: 'B_CELL', genes: ['MS4A1', 'CD79A'], library: file });
       await expect(list).toContainText('signals-human 2026.2');
       await lookForm('gene-set-taken');
       await list.getByRole('button', { name: 'Remove CD79A' }).click();
@@ -271,6 +272,7 @@ test.describe('in a window whose storage lasts', () => {
       await expect(dialog).not.toContainText('my T cell programs');
       await expect(dialog).toContainText('Signals, human');
       await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
       await expect(sets.locator('.status-line')).toContainText('Not in this browser: open it again');
       await lookForm('own-removed');
       expect(await readChosen(page, 'sets', 'gene-sets')).toBe('library-file-missing');
@@ -383,7 +385,14 @@ test.describe('in a window whose storage lasts', () => {
       await page.locator('#history-share-btn').click();
       await expect(dialog).toBeVisible();
       await expect(row).toBeHidden();
-      await databasesAnswer(page);
+      // The row comes once a press under way is over: the button pressed stays under the pointer, and acts.
+      const written = page.waitForEvent('download');
+      await pressAcross(page, page.locator('#history-share-save'), async () => {
+        await databasesAnswer(page);
+        await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', /1 library file/);
+      });
+      expect((await sessionManifest(await readFile(await (await written).path()))).library.map(({ file }) => file)).toEqual(['my programs.gmt']);
+      await page.locator('#history-share-btn').click();
       await expect(row).toBeVisible();
     });
   });

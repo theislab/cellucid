@@ -31,7 +31,7 @@ exported <- if ("--export" %in% args) args[match("--export", args) + 1:2] else N
 unknown <- setdiff(args, c("--check", "--export", exported))
 if (length(unknown) > 0L || anyNA(exported)) stop("It takes --check, or --export and the raw and the filtered 10x file.", call. = FALSE)
 here <- normalizePath(".")
-if (!file.exists(file.path(here, "scripts", "generate-dsb-reference.R"))) stop("Run from the cellucid repository's root.")
+if (!file.exists(file.path(here, "scripts", "generate-dsb-reference.R"))) stop("Run from the root of Cellucid's web repository.")
 source(file.path(here, "scripts", "lib", "reference-platform.R"))
 reference_platform_hold("generate-dsb-reference.R")
 folder <- file.path(here, "tests", "fixtures", "compute", "dsb-reference")

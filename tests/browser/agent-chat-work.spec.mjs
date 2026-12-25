@@ -215,11 +215,13 @@ test.describe('agent chat: a long turn', () => {
     await page.locator('#agent-chat-input').fill('And in more detail?');
     await page.locator('#agent-chat-input').press('Enter');
     await waitForHold(page, 'long');
-    /** The log's scrollTop once it no longer moves (a draw or a wheel's scroll landed). */
+    /** The log's scrollTop once it no longer moves over the frames drawn (a draw or a wheel's scroll landed). */
     const settled = async () => {
       let last = -1;
       await expect.poll(async () => {
-        const now = await log.evaluate(element => element.scrollTop);
+        const now = await log.evaluate(element => new Promise(resolve => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(element.scrollTop)));
+        }));
         const still = now === last;
         last = now;
         return still;

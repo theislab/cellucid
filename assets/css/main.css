@@ -7,11 +7,11 @@
 /* Design system foundation. */
 @import 'tokens/_index.css?v=4a114a3776a8' layer(tokens);
 @import 'themes/_index.css?v=3723d8c625b0' layer(themes);
-@import 'base/_index.css?v=4992bc6de94c' layer(base);
+@import 'base/_index.css?v=8253e0e66d4d' layer(base);
 
 /* Utility classes (composition). */
 @import 'utilities/_index.css?v=26498d1b8ec9' layer(utilities);
 
 /* Component modules. */
-@import 'components/_index.css?v=d3de196fda8a' layer(components);
-@import 'layouts/_index.css?v=2585b64fa4ac' layer(layouts);
+@import 'components/_index.css?v=7eaafc267ac1' layer(components);
+@import 'layouts/_index.css?v=b3ac31647d4b' layer(layouts);

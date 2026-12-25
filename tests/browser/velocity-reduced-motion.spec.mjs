@@ -9,7 +9,7 @@
  */
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { act } from './helpers/compute-rows.mjs';
 import { EDGE_RGB, layNeighborEdges } from './helpers/neighbor-edges.mjs';
@@ -23,6 +23,7 @@ import {
   listVectorDataset,
   watchVelocityBuild,
 } from './helpers/vector-catalog.mjs';
+import { WITHOUT_NOTICES } from './helpers/what-pages-said.mjs';
 
 const VIEWPORT = { width: 1440, height: 1000 };
 // The middle of the plot, clear of the sidebar and the notification stack.
@@ -30,7 +31,7 @@ const CANVAS_CLIP = { x: 480, y: 240, width: 520, height: 420 };
 
 /** The middle of the plot as it is on screen: RGBA, top row first, and its width. */
 async function canvasPixels(page) {
-  const image = decodePng(await page.screenshot({ clip: CANVAS_CLIP }));
+  const image = decodePng(await page.screenshot({ clip: CANVAS_CLIP, ...WITHOUT_NOTICES }));
   if (image.channels === 4) return { width: image.width, rgba: image.pixels };
   const rgba = Buffer.alloc(image.width * image.height * 4, 255);
   for (let pixel = 0; pixel < image.width * image.height; pixel++) {
@@ -113,7 +114,7 @@ test('under reduced motion the velocity overlay is a still, repeatable picture t
       `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=${VECTOR_DATASET.id}&acceptance=velocity-reduced-motion`,
       { waitUntil: 'domcontentloaded' },
     );
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await expect(page.locator('#dataset-name')).toHaveText(VECTOR_DATASET.name);
     await page.mouse.move(2, VIEWPORT.height - 2);

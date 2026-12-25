@@ -5,7 +5,8 @@
  * failed test names them all (`nameWhatPagesSaid`, from `test.mjs`), beside
  * the startup phase, and a spec about what was said reads the same record
  * (`notificationsShown`, `notificationsMark`, `whenNotified`): it is the one
- * record of the notifications a page published.
+ * record of the notifications a page published. A spec that counts what stands
+ * on screen begins with none there (`clearNotices`).
  *
  * A notice dismisses itself after seconds, and a test fails at its timeout:
  * what the page said when things went wrong is often gone from the screen,
@@ -22,6 +23,8 @@
  *
  * @module tests/browser/helpers/what-pages-said
  */
+
+import { expect } from '@playwright/test';
 
 import { addInitScriptOnce } from './init-scripts.mjs';
 
@@ -236,6 +239,34 @@ export async function whenNotified(page, pattern) {
     return null;
   }, { name: RECORD, source: pattern.source, flags: pattern.flags }, { timeout: 0 });
   return found.jsonValue();
+}
+
+/**
+ * For a screenshot whose pixels a test reads (`locator.screenshot(WITHOUT_NOTICES)`):
+ * notices stand over the plot, and one can come at any time (a storage slow
+ * to answer says so), so what is under them is pictured without them.
+ */
+export const WITHOUT_NOTICES = Object.freeze({ style: '#notification-center { visibility: hidden !important; }' });
+
+/**
+ * Dismiss every notice of `page` and clear its earlier messages, so that a test
+ * which counts what comes next counts nothing of before. An opening's own cards
+ * stand for some seconds after it, and one that made room for another stays
+ * listed until it is cleared. A page that is still opening may publish one more:
+ * `waitForPageAtRest` first.
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function clearNotices(page) {
+  await page.evaluate(async () => {
+    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+    getNotificationCenter().dismissAll();
+    /** @type {HTMLButtonElement|null} */ (document.querySelector('#notification-center .notification-overflow-clear'))?.click();
+  });
+  // A dismissed card fades out before it leaves, and its button is not a control anyone can use meanwhile.
+  await expect(page.locator('#notification-center .notification')).toHaveCount(0);
+  // Beside an open dialog the line of earlier messages stays in the page, hidden while it stands for none.
+  await expect(page.locator('#notification-center .notification-overflow')).toBeHidden();
 }
 
 /** Forget the warm-ups that failed (at a test's start). */

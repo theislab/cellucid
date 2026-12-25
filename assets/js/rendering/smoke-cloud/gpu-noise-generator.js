@@ -35,6 +35,7 @@ import {
 } from '../shaders/noise-shaders.js';
 import { requireKeys } from '../../utils/exact-record.js';
 import { cancelled } from '../../utils/abort.js';
+import { inNextFrame } from '../../utils/next-frame.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { ContractError } from '../../utils/errors.js';
 
@@ -359,88 +360,6 @@ class NoiseGenerationRetirementError extends Error {
     this.name = exactError.name;
     this.skippedCleanupOwner = skippedCleanupOwner;
   }
-}
-
-function defaultNoiseBatchScheduler(callback) {
-  const requestFrame = globalThis.requestAnimationFrame;
-  const cancelFrame = globalThis.cancelAnimationFrame;
-  const documentRef = typeof document === 'object' ? document : null;
-  let frameId = null;
-  let timeoutId = null;
-  let settled = false;
-
-  const removeVisibilityListener = () => {
-    documentRef?.removeEventListener?.(
-      'visibilitychange',
-      handleVisibilityChange
-    );
-  };
-  const run = () => {
-    if (settled) return;
-    settled = true;
-    frameId = null;
-    timeoutId = null;
-    removeVisibilityListener();
-    callback();
-  };
-  const scheduleTimeout = () => {
-    if (timeoutId === null && !settled) {
-      timeoutId = setTimeout(run, 0);
-    }
-  };
-  const handleVisibilityChange = () => {
-    if (!documentRef?.hidden || settled) return;
-    if (frameId !== null) {
-      try {
-        cancelFrame(frameId);
-      } catch {
-        // A still-live frame is inert after the timeout wins because run()
-        // shares the exact settled guard with both scheduling routes.
-      }
-      frameId = null;
-    }
-    scheduleTimeout();
-  };
-
-  if (
-    typeof requestFrame === 'function'
-    && typeof cancelFrame === 'function'
-    && !documentRef?.hidden
-  ) {
-    try {
-      frameId = requestFrame(run);
-      documentRef?.addEventListener?.(
-        'visibilitychange',
-        handleVisibilityChange
-      );
-    } catch {
-      if (frameId !== null) {
-        try {
-          cancelFrame(frameId);
-        } catch {
-          // The scheduled timeout remains cancellable even if the host frame
-          // implementation rejects its own identifier.
-        }
-        frameId = null;
-      }
-      scheduleTimeout();
-    }
-  } else {
-    scheduleTimeout();
-  }
-  return () => {
-    if (settled) return;
-    settled = true;
-    removeVisibilityListener();
-    if (frameId !== null) {
-      cancelFrame(frameId);
-      frameId = null;
-    }
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-      timeoutId = null;
-    }
-  };
 }
 
 function requireGenerationOptions(options) {
@@ -854,7 +773,7 @@ class GPUCloudNoiseGenerationTransaction {
       'GPU cloud-noise maxSlicesPerBatch'
     );
     this._now = exactOptions.now ?? (() => performance.now());
-    this._schedule = exactOptions.schedule ?? defaultNoiseBatchScheduler;
+    this._schedule = exactOptions.schedule ?? inNextFrame;
     if (typeof this._now !== 'function') {
       throw new ContractError('noise-clock', 'GPU cloud-noise now must be an exact function.');
     }

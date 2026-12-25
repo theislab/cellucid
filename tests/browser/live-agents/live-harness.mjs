@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect } from '../helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from '../helpers/origins.mjs';
-import { dismissWelcome } from '../helpers/welcome.mjs';
+import { expectStarted } from '../helpers/start.mjs';
 import { waitForHistory } from '../helpers/state-history.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -137,7 +137,7 @@ export async function openLiveChat(page, { provider, line, url = LIVE_DATASET_UR
     await routeLiveKey(page, provider);
   }
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await waitForHistory(page);
   // The chat opens as this browser left it (open after a reload): opened here only when closed.
   if (await page.locator('#agent-chat-toggle').getAttribute('aria-expanded') !== 'true') await page.locator('#agent-chat-toggle').click();

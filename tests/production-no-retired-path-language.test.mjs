@@ -4,6 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = path.resolve(HERE, '..');
 const PRODUCTION_ROOTS = [
@@ -51,7 +53,7 @@ test('production source and documentation contain no retired-path implementation
         RETIRED_CONTRACT_SYMBOLS.test(lines[index])
       ) {
         violations.push(
-          `${path.relative(REPOSITORY_ROOT, filename)}:${index + 1}: ${lines[index].trim()}`
+          `${relativePath(REPOSITORY_ROOT, filename)}:${index + 1}: ${lines[index].trim()}`
         );
       }
     }

@@ -18,6 +18,7 @@
 
 import { createFittedWords } from '../../../ui/components/fitted-words.js';
 import { createDomId } from '../../../utils/dom-id.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 /**
  * @returns {{root: HTMLParagraphElement, set: (lines: readonly string[]) => void}} `set` takes the line in its words,
@@ -29,7 +30,7 @@ export function createCellsLine() {
   root.dataset.tone = 'muted';
   root.id = createDomId('cells-line');
   root.hidden = true;
-  const words = createFittedWords(root, text => { if (root.textContent !== text) root.textContent = text; });
+  const words = createFittedWords(root, text => writeText(root, text));
   return {
     root,
     set(lines) {

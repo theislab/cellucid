@@ -32,6 +32,7 @@ import { createInputLatencyTracker } from './input-latency.js';
 import { createLongTaskProbe } from './long-task-probe.js';
 import { createPassProfiler } from './pass-profiler.js';
 import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
+import { inNextFrame } from '../../../../utils/next-frame.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -324,7 +325,7 @@ export function installRenderProbes(options = {}) {
     for (let index = 0; index < frames; index++) {
       path.sampleInto(cameraState, pathFrameForRegime('orbit', index));
       viewer.setCameraState(cameraState);
-      await new Promise(resolve => requestAnimationFrame(resolve));
+      await new Promise(resolve => { inNextFrame(() => resolve(undefined)); });
     }
   }
 

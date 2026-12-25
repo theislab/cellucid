@@ -272,7 +272,7 @@ function compareCategoryLabelsByName(left, right) {
   if (leftType !== rightType) {
     return CATEGORY_NAME_TYPE_ORDER[leftType] - CATEGORY_NAME_TYPE_ORDER[rightType];
   }
-  if (leftType === 'string') return left.localeCompare(right);
+  if (leftType === 'string') return left.localeCompare(right, 'en');
   return Number(left) - Number(right);
 }
 
@@ -328,7 +328,7 @@ export const PlotHelpers = {
   },
 
   /**
-   * Create base Plotly layout - minimal design matching cellucid
+   * Create base Plotly layout - minimal design matching Cellucid
    * Clean, professional appearance with minimal chrome
    * @param {Object} options
    * @returns {Object}

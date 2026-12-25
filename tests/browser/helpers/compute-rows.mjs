@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect } from './test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './origins.mjs';
-import { dismissWelcome } from './welcome.mjs';
+import { expectStarted } from './start.mjs';
 import { chooseFiles } from './file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
@@ -103,19 +103,20 @@ export async function undoTo(page, step) {
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} acceptance - Names the opening in the start address
- * @param {{file?: string, cells?: number}} [picked] - The file picked and its cells (the rows' file by default)
+ * @param {{file?: string, cells?: number, engineHeld?: boolean}} [picked] - The file picked and its cells (the rows' file
+ *   by default); `engineHeld`: the test holds Compute's engine back (`waitForPageAtRest`)
  */
-export async function openRows(page, acceptance, { file = ROWS_FIXTURE, cells = ROWS_CELLS } = {}) {
+export async function openRows(page, acceptance, { file = ROWS_FIXTURE, cells = ROWS_CELLS, engineHeld = false } = {}) {
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=${acceptance}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), file);
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(cells);
   await waitForHistory(page);
   await whenActionsDone(page);
-  await waitForPageAtRest(page);
+  await waitForPageAtRest(page, { engineHeld });
   const panel = page.locator('#page-analysis-section');
   await panel.scrollIntoViewIfNeeded();
   return {

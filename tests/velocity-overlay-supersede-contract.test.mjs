@@ -12,8 +12,9 @@
  * field are settings: showing an embedding the field is not bound to draws
  * nothing and says why, and changes neither.
  *
- * A figure waits for the draw under way (`whenDrawn`): the one whose outcome
- * the block shows, never the load a newer one left behind.
+ * A draw is a change of the views while it lasts (`views-change.js`): a figure
+ * or a picture waits for the one whose outcome the block shows, never for the
+ * load a newer one left behind.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -25,6 +26,7 @@ import {
   SWITCH_UNAVAILABLE,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
 import { representationName } from '../assets/js/data/representation-names.js';
+import { takeViewsWhole, viewsSteady } from '../assets/js/app/state/managers/views-change.js';
 import { staysPending } from './helpers/settles.mjs';
 
 const NUMERIC_VALUES = Object.freeze({
@@ -171,8 +173,8 @@ function setup(t, { fields, layout = 'X_umap' } = {}) {
   return { dom, controls, viewer, pending, shown, finishLoads, emit };
 }
 
-// A stranded load never settles: a time limit turns that into a failure.
-test('a field chosen while the overlay turns on is shown; nothing is left loading', { timeout: 5000 }, async t => {
+// A stranded load never settles: the runner stops the file then, as one that finishes no test.
+test('a field chosen while the overlay turns on is shown; nothing is left loading', async t => {
   const { dom, viewer, pending, finishLoads } = setup(t);
   dom.velocityFieldSelect.value = 'velocity';
   dom.velocityEnabledCheckbox.checked = true;
@@ -198,13 +200,13 @@ test('a field chosen while the overlay turns on is shown; nothing is left loadin
   for (const name of ['UMAP · 2D', 't-SNE · 2D']) assert.ok(dom.velocityInfo.textContent.includes(name), dom.velocityInfo.textContent);
 });
 
-test('a figure waits for the field as it is set now, not for a load given up', { timeout: 5000 }, async t => {
-  const { dom, controls, viewer, pending, finishLoads } = setup(t);
-  await controls.whenDrawn();
+test('a figure or a picture waits for the field as it is set now, not for a load given up', async t => {
+  const { dom, viewer, pending, finishLoads } = setup(t);
+  assert.equal(viewsSteady(), null, 'nothing is drawn yet: nothing to wait for');
   dom.velocityFieldSelect.value = 'velocity';
   dom.velocityEnabledCheckbox.checked = true;
   dom.velocityEnabledCheckbox.fire('change');
-  const drawn = controls.whenDrawn();
+  const drawn = takeViewsWhole(() => [viewer.enabled, viewer.field]);
   assert.equal(await staysPending(drawn), true);
   // Another field is chosen; the first one's load goes on for nothing.
   const givenUp = pending.shift();
@@ -212,21 +214,19 @@ test('a figure waits for the field as it is set now, not for a load given up', {
   dom.velocityFieldSelect.fire('change');
   assert.equal(await staysPending(drawn), true, 'the field chosen is waited for');
   await finishLoads();
-  await drawn;
-  assert.deepEqual([viewer.enabled, viewer.field], [true, 'drift']);
+  assert.deepEqual(await drawn, [true, 'drift']);
   // Turned off during a load, nothing is drawn: there is nothing to wait for.
   dom.velocityFieldSelect.value = 'velocity';
   dom.velocityFieldSelect.fire('change');
-  const last = controls.whenDrawn();
+  const last = takeViewsWhole(() => viewer.enabled);
   dom.velocityEnabledCheckbox.checked = false;
   dom.velocityEnabledCheckbox.fire('change');
-  await last;
-  assert.equal(viewer.enabled, false);
+  assert.equal(await last, false);
   givenUp.gate.resolve();
   await finishLoads();
 });
 
-test('the switch turned off during a load ends off and not loading', { timeout: 5000 }, async t => {
+test('the switch turned off during a load ends off and not loading', async t => {
   const { dom, viewer, finishLoads } = setup(t);
   dom.velocityFieldSelect.value = 'drift';
   dom.velocityEnabledCheckbox.checked = true;
@@ -242,7 +242,7 @@ test('the switch turned off during a load ends off and not loading', { timeout: 
   assert.equal(dom.velocitySettings.hidden, true);
 });
 
-test('another embedding shown during a load takes the load over', { timeout: 5000 }, async t => {
+test('another embedding shown during a load takes the load over', async t => {
   const { dom, controls, viewer, shown, finishLoads } = setup(t);
   dom.velocityFieldSelect.value = 'velocity';
   dom.velocityEnabledCheckbox.checked = true;
@@ -276,7 +276,7 @@ test('among several fields none is guessed, whatever the view shows; the choice 
   assert.equal(dom.velocityFieldSelect.value, 'drift');
 });
 
-test('on, a field the embedding shown is not bound to draws nothing and says why; the switch and the field stay, and its embedding shown draws it again', { timeout: 5000 }, async t => {
+test('on, a field the embedding shown is not bound to draws nothing and says why; the switch and the field stay, and its embedding shown draws it again', async t => {
   const { dom, viewer, shown, emit, finishLoads } = setup(t);
   dom.velocityFieldSelect.value = 'drift';
   dom.velocityEnabledCheckbox.checked = true;

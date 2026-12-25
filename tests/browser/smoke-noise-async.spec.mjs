@@ -33,6 +33,10 @@ test('first smoke render allocates no noise and multiview renders share one sche
     const prototype = WebGL2RenderingContext.prototype;
     const originalCreateTexture = prototype.createTexture;
     const originalCreateProgram = prototype.createProgram;
+    // A turn runs the phases that fit its budget of time: on a clock that
+    // stands still every phase does, and only what a turn waits for ends it.
+    const still = performance.now();
+    performance.now = () => still;
     // The GPU links every noise program until the proof says it has, as a
     // GPU that links slower than the turns run does
     // (28_decisions_rendering_layers.md): every engine walks that one path.
@@ -150,6 +154,7 @@ test('first smoke render allocates no noise and multiview renders share one sche
       prototype.createTexture = originalCreateTexture;
       prototype.createProgram = originalCreateProgram;
       links.restore();
+      delete performance.now;
       globalThis.requestAnimationFrame = originalRequestAnimationFrame;
       globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
     }
@@ -165,8 +170,7 @@ test('first smoke render allocates no noise and multiview renders share one sche
   });
   // Each turn advances the one transaction and leaves exactly one batch
   // scheduled, however many views rendered in between. A turn runs every
-  // cheap phase that fits its budget and stops at a program the GPU still
-  // links.
+  // cheap phase and stops at a program the GPU still links.
   expect(proof.phaseProgression).toEqual([
     {
       phase: 'shape-program-await',

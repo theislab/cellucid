@@ -16,6 +16,8 @@ import {
   startLink,
 } from '../assets/js/rendering/gl-utils.js';
 import { createPulseSampleMask } from '../assets/js/rendering/pulse-sample-mask.js';
+import { yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
 
 /**
@@ -153,7 +155,7 @@ test('a program is deleted at once where its link cannot still be asked for, and
   assert.deepEqual(deleted(), [program]);
 });
 
-test('the pulse mask, the backdrop looks and a failed batch let go of a program that links only once it has', t => {
+test('the pulse mask, the backdrop looks and a failed batch let go of a program that links only once it has', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const owners = {
     'the pulse mask': gl => {
@@ -161,12 +163,13 @@ test('the pulse mask, the backdrop looks and a failed batch let go of a program 
       mask.prepare();
       mask.dispose();
     },
-    'the backdrop looks': gl => {
+    'the backdrop looks': async gl => {
       const looks = createBackdropLookRenderer(gl, {
         invalidate() {}, requestFrame() {}, prefersReducedMotion: () => true, readViewSource: () => null,
       });
       looks.setLook('atelier');
-      t.mock.timers.tick(100);
+      // Its first slice asks for the programs.
+      await yieldToMacrotask();
       looks.dispose();
     },
     'a batch whose second program cannot be made': gl => {
@@ -180,7 +183,7 @@ test('the pulse mask, the backdrop looks and a failed batch let go of a program 
   };
   for (const [name, letGo] of Object.entries(owners)) {
     const { gl, deleted, statuses, link } = linkingContext();
-    letGo(gl);
+    await letGo(gl);
     t.mock.timers.tick(16);
     assert.deepEqual(deleted(), [], `${name}: none is deleted while it links`);
     assert.equal(statuses.includes(gl.LINK_STATUS), false, `${name}: none is waited for`);
@@ -245,7 +248,7 @@ test('renderers delete programs and textures only through the helpers', () => {
   walk(fileURLToPath(new URL('../assets/js/app/ui/modules/figure-export/', import.meta.url)));
   const direct = [];
   for (const file of files) {
-    const relative = path.relative(root, file);
+    const relative = relativePath(root, file);
     // gl-utils owns both deletions.
     if (relative === 'gl-utils.js') continue;
     const source = readFileSync(file, 'utf8');

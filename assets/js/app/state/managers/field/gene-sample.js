@@ -281,6 +281,7 @@ export class FieldGeneSampleMethods {
     // A person's growth takes over from one filling the gene time
     // (`topUpGeneSample`): it stops, keeping what it read.
     const running = this._geneSampleGrowth ?? null;
+    if (!topUp) this._endTopUp();
     if (running !== null && running.topUp && !topUp) {
       cancel(running.controller, 'superseded', 'Genes are read for the cells you asked for instead.');
       await running.settled;
@@ -537,9 +538,7 @@ export class FieldGeneSampleMethods {
    * @returns {Promise<void>|null}
    */
   holdGeneSample() {
-    const topUp = this._toppedUp();
-    // Its loop sees it is no longer current and makes no further step.
-    if (topUp !== null && topUp.held !== true) this._geneSampleTopUp = { ...topUp, held: true };
+    this._endTopUp();
     const again = this._genesReadAgain ?? null;
     const running = this._geneSampleGrowth ?? null;
     if (running === null || !running.topUp) return again;
@@ -603,18 +602,25 @@ export class FieldGeneSampleMethods {
 
   /**
    * Genes being read for more cells now (`readGenesForMoreCells`): how many
-   * are read so far and for how many; null when none is.
+   * are read so far and for how many, and whether the gene time is being
+   * filled (`topUpGeneSample`), from which a person's own read takes over;
+   * null when none is.
    *
    * @this {import('../../core/data-state.js').DataState}
-   * @returns {{cells: number, target: number}|null}
+   * @returns {{cells: number, target: number, topUp: boolean}|null}
    */
   getGeneSampleGrowth() {
     const growth = this._geneSampleGrowth ?? null;
-    return growth === null ? null : { cells: growth.cells, target: growth.target };
+    return growth === null ? null : { cells: growth.cells, target: growth.target, topUp: growth.topUp };
   }
 
-  /** Stop reading genes for more cells: what is read stays. @this {import('../../core/data-state.js').DataState} */
+  /**
+   * Stop reading genes for more cells: what is read stays. One filling the gene time (`topUpGeneSample`) makes no
+   * further step, also when it is stopped between two of them.
+   * @this {import('../../core/data-state.js').DataState}
+   */
   stopReadingGenesForMoreCells() {
+    this._endTopUp();
     cancel(this._geneSampleGrowth?.controller, 'user', 'Reading genes for more cells was stopped.');
   }
 
@@ -626,6 +632,17 @@ export class FieldGeneSampleMethods {
   _toppedUp() {
     const topUp = this._geneSampleTopUp ?? null;
     return topUp !== null && topUp.generation === (this._datasetGeneration ?? 0) ? topUp : null;
+  }
+
+  /**
+   * No further step fills the gene time (`topUpGeneSample`): its loop sees it is no longer current. A step under way
+   * is not stopped by this.
+   * @this {import('../../core/data-state.js').DataState}
+   * @private
+   */
+  _endTopUp() {
+    const topUp = this._toppedUp();
+    if (topUp !== null && topUp.held !== true) this._geneSampleTopUp = { ...topUp, held: true };
   }
 
   /**

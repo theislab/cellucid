@@ -25,11 +25,19 @@ const DTYPE = /^([<>|=]?)([biufcOSU])(\d*)$/;
 const METADATA_FILES = new Set(['.zgroup', '.zattrs', '.zarray', '.zmetadata']);
 const encoder = new TextEncoder();
 
+/** Each dtype read, by its text: a store asks for its array's at every value it writes. */
+const parsedDtypes = new Map();
+
 function parseDtype(dtype) {
-  const match = DTYPE.exec(dtype);
-  if (match === null) throw new TypeError(`Unknown test dtype '${dtype}'`);
-  const [, order, code, digits] = match;
-  return { code, size: digits === '' ? null : Number(digits), littleEndian: order !== '>' };
+  let parsed = parsedDtypes.get(dtype);
+  if (parsed === undefined) {
+    const match = DTYPE.exec(dtype);
+    if (match === null) throw new TypeError(`Unknown test dtype '${dtype}'`);
+    const [, order, code, digits] = match;
+    parsed = Object.freeze({ code, size: digits === '' ? null : Number(digits), littleEndian: order !== '>' });
+    parsedDtypes.set(dtype, parsed);
+  }
+  return parsed;
 }
 
 function isStringDtype(dtype) {

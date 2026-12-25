@@ -171,14 +171,15 @@ async function save(t, at, { mounted = at.value, analysis = null } = {}) {
     adapter: () => adapter,
     datasetFacts: () => ({ name: dataset.name }),
     createSpool: async () => ({ write: async part => { parts.push(part); }, finish: async () => new Blob(parts), discard: async () => {} }),
-    download: blob => { downloaded = blob; },
     notifications: { warning: () => {}, success: () => {}, error: () => {}, progress: () => 'n', updateProgress: () => {}, complete: () => {}, fail: () => {}, dismiss: () => {}, reveal: () => {} },
     version: () => '0.9.7',
     // Whether a mounted result's values are in this browser, as the reader found it.
     computed: { statusOf: id => ({ made: here.has(id), code: here.get(id) ?? null }) },
   });
   t.after(stop);
-  const { outcome } = await dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' });
+  const { outcome } = await dispatcher.dispatch('history.anndata.save', {}, {
+    origin: 'host', host: 'python', saveFile: blob => { downloaded = blob; },
+  });
   return { outcome, calls, bytes: new Uint8Array(await downloaded.arrayBuffer()) };
 }
 

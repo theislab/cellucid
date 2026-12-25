@@ -14,6 +14,7 @@ import {
   openStarted,
 } from './helpers/dataset-loading.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const FIELDS = ['batch', 'cell_type', 'stage'];
 
@@ -40,6 +41,9 @@ async function expectEveryCellField(page) {
       options.map(option => option.textContent.trim()).sort()))
     .toEqual(expect.arrayContaining(FIELDS));
   await categorical.selectOption({ label: 'stage' });
+  // The select says the choice before the column is read: what was read is the field shown.
+  await whenActionsDone(page);
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.key ?? null)).toBe('stage');
   await expect(categorical.locator('option:checked')).toHaveText('stage');
   await expect(page.locator('#dataset-genes')).toHaveText('6');
 }

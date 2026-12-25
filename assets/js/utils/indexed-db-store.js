@@ -27,8 +27,8 @@ import { committed, indexedDbConnection } from './indexed-db-open.js';
  *   delete: (key: string) => Promise<void>, entries: () => Promise<Array<{key: string, value: unknown}>>}} KeyValueStore
  */
 
-/** The stores asked for, of each IndexedDB, by database and object store. @type {WeakMap<IDBFactory, Map<string, KeyValueStore>>} */
-const storesOf = new WeakMap();
+/** The stores asked for, of each IndexedDB, by database and object store; a Map: `storage-wait.js` `budgets`. @type {Map<IDBFactory, Map<string, KeyValueStore>>} */
+const storesOf = new Map();
 
 /**
  * The object store `storeName` of the database `databaseName`, made on its

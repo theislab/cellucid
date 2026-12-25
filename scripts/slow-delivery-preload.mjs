@@ -31,12 +31,20 @@
  *   where every callback that came due since runs in the order it came due:
  *   Windows' default timer resolution is 15.6 ms, so a `setTimeout(…, 1)`
  *   there takes up to 16 ms.
+ * - What another thread does (a hash or a key of `crypto.subtle`, a file read
+ *   or written, a blob read) is heard `SLOW_THREAD_MS` (default 3) ms late:
+ *   how many turns of the event loop pass meanwhile depends on the machine.
+ *   Two of them may be heard in another order than they ended, as on a thread
+ *   pool.
  *
- * A test that fails under it waits a fixed time for something it should
- * wait for the event of (`tests/helpers/until.mjs`); the rule and its
+ * A test that fails under it waits a fixed time or a number of turns for
+ * something it should wait for the event of (`tests/helpers/until.mjs`), or
+ * takes for granted which of two things ends first; the rule and its
  * classes are in the web developer docs ("Contract tests that hold on every
  * Node version and operating system").
  */
+import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import module from 'node:module';
 import timers from 'node:timers';
 import timersPromises from 'node:timers/promises';
@@ -44,6 +52,7 @@ import workerThreads from 'node:worker_threads';
 
 const DELAY_MS = Number(process.env.SLOW_DELIVERY_MS ?? 25);
 const TICK_MS = Number(process.env.SLOW_TIMER_TICK_MS ?? 16);
+const THREAD_MS = Number(process.env.SLOW_THREAD_MS ?? 3);
 const realSetTimeout = globalThis.setTimeout;
 const realSetInterval = globalThis.setInterval;
 const realClearTimeout = globalThis.clearTimeout;
@@ -274,4 +283,43 @@ class WorkerEndingAsThePlatform extends workerThreads.Worker {
   }
 }
 workerThreads.Worker = WorkerEndingAsThePlatform;
+
+// ---- work of other threads ---------------------------------------------------
+
+const heardLate = () => new Promise(resolve => { realSetTimeout(resolve, THREAD_MS); });
+
+/** `holder[name]`, whose promise settles as it did, late. */
+function settleLate(holder, name) {
+  const settles = holder[name];
+  Object.defineProperty(holder, name, {
+    ...Object.getOwnPropertyDescriptor(holder, name),
+    value: function (...args) {
+      return settles.apply(this, args).finally(heardLate);
+    },
+  });
+}
+
+/** `holder[name]`, whose last argument is called back late; the rest of it (no callback given) unchanged. */
+function callBackLate(holder, name) {
+  const calls = holder[name];
+  holder[name] = Object.assign(function (...args) {
+    const callback = args.at(-1);
+    if (typeof callback !== 'function') return calls.apply(this, args);
+    return calls.call(this, ...args.slice(0, -1), (...said) => { realSetTimeout(() => callback(...said), THREAD_MS); });
+  }, calls);
+}
+
+if (THREAD_MS > 0) {
+  for (const name of ['digest', 'sign', 'verify', 'encrypt', 'decrypt', 'importKey', 'generateKey', 'deriveBits']) {
+    settleLate(Object.getPrototypeOf(globalThis.crypto.subtle), name);
+  }
+  for (const name of ['arrayBuffer', 'text']) settleLate(Blob.prototype, name);
+  const file = await fsPromises.open(new URL(import.meta.url));
+  for (const name of ['read', 'readFile', 'write', 'writeFile', 'stat', 'truncate']) settleLate(Object.getPrototypeOf(file), name);
+  await file.close();
+  for (const name of ['readFile', 'writeFile', 'open', 'stat', 'lstat', 'readdir', 'mkdir', 'rename', 'rm', 'unlink', 'access', 'copyFile']) {
+    settleLate(fsPromises, name);
+  }
+  for (const name of ['read', 'readFile', 'write', 'writeFile', 'open', 'stat', 'readdir']) callBackLate(fs, name);
+}
 module.syncBuiltinESMExports();

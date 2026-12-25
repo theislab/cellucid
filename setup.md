@@ -8,9 +8,9 @@ may keep a start that failed.
 1. **uv, from Astral.** It fetches Cellucid. Where the command `uv` is missing, ask, then:
    - macOS and Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
    - Windows, in PowerShell: `irm https://astral.sh/uv/install.ps1 | iex`
-2. **Cellucid itself, from pypi.org, and a Python for it, from Astral.** Ask, and say what it is: about 400 MB, fetched
-   once, into uv's own folders in their home folder; nothing else on the computer changes, and no administrator is
-   needed. Where `uvx` is new and not found yet, it is in `~/.local/bin`.
+2. **Cellucid itself, from pypi.org, and a Python for it, from Astral.** Ask, and say what it is: about 130 MB to
+   download, once, and 400 MB on the disk, in uv's own folders in their home folder; nothing else on the computer
+   changes, and no administrator is needed. Where `uvx` is new and not found yet, it is in `~/.local/bin`.
 
 ```text
 uvx --python ">=3.11,<3.15" cellucid --version
@@ -25,6 +25,8 @@ uvx --python ">=3.11,<3.15" cellucid --version
    - Claude Code: `claude plugin marketplace add theislab/cellucid-plugin`, then `claude plugin install cellucid@cellucid`
    - Any other app, or where that command is missing: add the second lines to the app's own list of MCP servers, in the
      form the app writes them, with the whole path of `uvx` too, and leave what is there as it is.
+   - Where the computer has no `git`, which both commands need: do not install it. Leave the plugin out and add the
+     lines alone, the first for Codex and ChatGPT, the second for every other app. Cellucid works the same.
 
 ```toml
 [mcp_servers.cellucid]

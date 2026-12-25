@@ -36,7 +36,7 @@ import test from 'node:test';
 import { defineAction } from '../assets/js/app/actions/catalog.js';
 import { mappingActions } from '../assets/js/app/actions/definitions/mapping.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
-import { DIAGNOSTIC_BUILDERS } from '../assets/js/app/compute/diagnostics.js';
+import { DIAGNOSTIC_MARKS } from '../assets/js/app/compute/diagnostic-marks.js';
 import { EMPTY_COMPUTED, indexOf } from '../assets/js/app/compute/computed-value.js';
 import { dispatchShowAction } from '../assets/js/app/compute/landing.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
@@ -142,7 +142,25 @@ test('undo, redo and a branch across computed steps present each state\'s result
   await history.undo();
   await history.undo();
   assert.deepEqual(await removeComputedResults([`result:${record.path}`], page.disk.environment), { removed: 1, held: 0 });
-  await history.redo();
+  // Asked for while the move still looks for its results' values, an agent is told once they were looked for: it acts
+  // on the word.
+  const { adapter } = page;
+  const { mount } = adapter;
+  let look;
+  const held = new Promise(resolve => { look = resolve; });
+  adapter.mount = async (...asked) => {
+    await held;
+    return mount.apply(adapter, asked);
+  };
+  const moved = history.redo();
+  await until(() => page.computed.value().results.length === 2, 'the move has arrived');
+  const told = page.act('compute.list', {});
+  const refused = assert.rejects(page.act('compute.make', { result: 'obsp/connectivities' }), { code: 'already-made' });
+  look();
+  await moved;
+  adapter.mount = mount;
+  assert.deepEqual((await told).results.map(row => [row.result, row.state]), [['obsp/connectivities', 'ready'], ['obs/leiden', 'not-made']]);
+  await refused;
   assert.deepEqual(events, [], 'a move computes nothing');
   assert.deepEqual(compute.results().map(row => [row.result, row.state]), [['obsp/connectivities', 'ready'], ['obs/leiden', 'not-made']]);
   // A picture of its diagnostic says to make it first; an agent's compute.make makes it as the Make button does, asked
@@ -150,7 +168,16 @@ test('undo, redo and a branch across computed steps present each state\'s result
   await assert.rejects(compute.diagnosticTarget({ result: 'obs/leiden' }), { code: 'not-made' });
   const steps = stepsOf(history).length;
   const asked = [];
+  // Its run stands in the queue until the page has the values, which this browser's storage gives after what else it was
+  // asked for: a result whose run is over is never said to be not made, which a person and an agent would make again.
+  const saidAtEnd = [];
+  const stopHearing = compute.queue.subscribe(event => { if (event.kind === 'ended') saidAtEnd.push(compute.results().map(row => row.state)); });
+  adapter.mount = async (...given) => {
+    await keptCatalog(page.disk.environment).list();
+    return mount.apply(adapter, given);
+  };
   const made = await page.dispatcher.dispatch('compute.make', { result: 'obs/leiden' }, { internal: true, heavy: async estimate => { asked.push(estimate); } });
+  adapter.mount = mount;
   assert.equal(made.step, null);
   assert.deepEqual([made.outcome.result, made.outcome.made, typeof made.outcome.seconds], ['obs/leiden', true, 'number']);
   assert.ok(made.outcome.seconds >= 0);
@@ -159,11 +186,12 @@ test('undo, redo and a branch across computed steps present each state\'s result
   assert.ok(asked[0].ms > 0);
   await compute.queue.whenIdle();
   assert.deepEqual(events.filter(words => !words.startsWith('progress')), ['queued leiden make', 'started leiden make', 'ended leiden make done']);
-  assert.deepEqual(compute.results().map(row => row.state), ['ready', 'ready']);
+  stopHearing();
+  assert.deepEqual(saidAtEnd, [['ready', 'ready']]);
   await assert.rejects(page.act('compute.make', { result: 'obs/leiden' }), error => error instanceof ActionRefused && error.code === 'already-made');
   // Made, its diagnostic is a plot of groups.
   const plot = await compute.diagnosticTarget({ result: 'obs/leiden' });
-  assert.deepEqual([plot.of.kind, plot.of.result, plot.marks, plot.stale], ['diagnostic', 'obs/leiden', DIAGNOSTIC_BUILDERS[plot.of.diagnostic].marks, false]);
+  assert.deepEqual([plot.of.kind, plot.of.result, plot.marks, plot.stale], ['diagnostic', 'obs/leiden', DIAGNOSTIC_MARKS[plot.of.diagnostic].marks, false]);
   // Drawn as its Computed details draw it, with what it was drawn with; a pick it does not offer, or a diagnostic it
   // does not draw, is refused saying what it offers.
   const drawn = await plot.drawing(null);

@@ -38,6 +38,7 @@ import {
 import { holdLock } from '../assets/js/data/kept/locks.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { fileFields, identityDigest } from '../assets/js/data/anndata/transcode/kept-format.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -147,7 +148,7 @@ function sources(directory) {
 }
 
 /** A file of the repository by its name in it, written with `/` on every system. */
-const nameOf = file => path.relative(ROOT, file).split(path.sep).join('/');
+const nameOf = file => relativePath(ROOT, file);
 
 /** `source` with its comments blanked (line numbers kept). */
 function withoutComments(source) {

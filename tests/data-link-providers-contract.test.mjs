@@ -956,12 +956,12 @@ test('a whole download rides out a busy host, and a body cut short by a host tha
   const received = [];
   const { file } = await downloadRemoteFile(
     { url: 'https://ftp.example.org/geo/a.rds', name: 'a.rds', size: bytes.length, identity: { kind: 'remote', key: 'geo:a', version: 'size:4096' } },
-    { onBytes: total => received.push(total), onRetry: error => retried.push(error.code) }
+    { onBytes: total => received.push(total), onRetry: (error, attempts) => retried.push([error.code, attempts]) }
   );
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
   assert.equal(asked, 4, 'a busy answer, a body cut short, its rest asked for (answered whole: not resumable), then the whole file');
   assert.deepEqual(ranges, [null, null, 'bytes=2048-', null]);
-  assert.deepEqual(retried, ['unavailable', 'network'], 'each failure asked again is said: the busy answer, then the cut body');
+  assert.deepEqual(retried, [['unavailable', 1], ['network', 1]], 'each failure asked again is said, with how often it was asked: the busy answer, then the cut body');
   assert.equal(received.at(-1), 2048 + 4096, 'every byte that arrived is counted, the cut attempt included');
 });
 

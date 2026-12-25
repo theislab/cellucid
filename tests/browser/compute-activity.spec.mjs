@@ -29,6 +29,7 @@ import { CLUSTERING_CELLS } from './helpers/compute-first-class.mjs';
 import { act, expectPriced, look, openRows } from './helpers/compute-rows.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 import { expect, test } from './helpers/test.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 
 /** 60 genes named as human ones: three of the five the library's network names. */
 const MARKED = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compute-clustering-first-class.h5ad');
@@ -83,8 +84,7 @@ test('a network of the library scores every cell, and the cells are colored by a
   await idle(page);
   await expect.poll(() => coloredBy(page)).toBe('pathways_ulm[Alpha]');
   // Nobody chose which of its sources: the run's card says it.
-  const cards = page.locator('#notification-center .notification');
-  await expect(cards.filter({ hasText: 'Colored by Alpha' })).toBeVisible();
+  await whenNotified(page, /Colored by Alpha/);
 
   await header('computed').click();
   const computed = region('computed');
@@ -130,7 +130,7 @@ test('a network of the library scores every cell, and the cells are colored by a
   const again = computed.getByRole('button', { name: /^Run .* again$/ });
   await again.focus();
   await page.keyboard.press('Enter');
-  await expect(cards.filter({ hasText: 'Computed already' })).toBeVisible();
+  await whenNotified(page, /Computed already/);
   await expect(again).toBeFocused();
   await expect(details).toBeVisible();
 });

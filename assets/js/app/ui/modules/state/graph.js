@@ -683,7 +683,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     }
     if (where.hidden !== (words === null)) where.hidden = words === null;
     if (words === null) return;
-    if (where.textContent !== words.text) where.textContent = words.text;
+    writeText(where, words.text);
     if (where.title !== words.label) {
       where.title = words.label;
       where.setAttribute('aria-label', words.label);
@@ -811,7 +811,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     if (hit === null || detailsElement?.contains(event.target)) return;
     if (event.target instanceof Element && event.target.closest('[data-action], [data-toggle="true"]')) return;
     event.preventDefault();
-    if (performance.now() - tapShownAt < DOUBLE_TAP_MS) return;
+    if (event.timeStamp - tapShownAt < DOUBLE_TAP_MS) return;
     handlers.show(hit.row);
   }, { signal });
 
@@ -821,7 +821,8 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const hit = rowFromEvent(event);
     if (hit === null || detailsElement?.contains(event.target)) return;
     if (event.target instanceof Element && event.target.closest('[data-action], [data-toggle="true"]')) return;
-    const at = performance.now();
+    // By when the taps were made: on a busy page the second is heard of long after.
+    const at = event.timeStamp;
     if (lastTap.key === hit.row.key && at - lastTap.at < DOUBLE_TAP_MS) {
       lastTap = { key: null, at: 0 };
       tapShownAt = at;

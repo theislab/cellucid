@@ -19,6 +19,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BROWSER_CODE = path.join(ROOT, 'assets', 'js');
 const RELEASE_CALL = /\.releaseLock\s*(?:\?\.)?\s*\(/;
@@ -35,7 +37,7 @@ test('browser code never calls releaseLock() on a stream reader', async () => {
   const offenders = [];
   let scanned = 0;
   for await (const file of scripts(BROWSER_CODE)) {
-    const relative = path.relative(BROWSER_CODE, file);
+    const relative = relativePath(BROWSER_CODE, file);
     scanned += 1;
     const lines = (await readFile(file, 'utf8')).split('\n');
     lines.forEach((line, index) => {

@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openPhoneSheet, openCollapsedPanels } from './helpers/panels.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
@@ -56,7 +56,7 @@ function observeProductErrors(page) {
 
 async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openPhoneSheet(page);
   await waitForHistory(page);
   await page.locator('#state-section').evaluate(section => { section.open = true; });
@@ -260,7 +260,7 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
   const made = [];
   try {
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
+    await expectStarted(page);
     await openCollapsedPanels(page);
     await chooseFiles(page.locator('#user-data-file-input'), await unpackedCorpus('mudata', 'mudata-0.4.1', 'citeseq-subset.h5mu', made));
     await expect(page.locator('#dataset-name')).toHaveText(/citeseq/i);
@@ -321,7 +321,7 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
 test('what Compute made is in the copy under its keys, with the record of each result, and nothing is computed for the copy', async ({ page, browserName }) => {
   const errors = observeProductErrors(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   // A file a person picks (300 cells; it stores a neighbor graph, `connectivities`).
   await chooseFiles(page.locator('#user-data-file-input'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad'));
@@ -402,7 +402,7 @@ test('what Compute made is in the copy under its keys, with the record of each r
  */
 async function trajectoryCopy(page, browserName, file) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', file));
   await waitForHistory(page, { dataset: file.replace(/\.h5ad$/, '') });

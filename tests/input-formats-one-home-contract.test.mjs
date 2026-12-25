@@ -20,6 +20,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -29,7 +30,7 @@ async function appModules(directory = path.join(ROOT, 'assets/js')) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const full = path.join(directory, entry.name);
     if (entry.isDirectory()) found.push(...await appModules(full));
-    else if (entry.name.endsWith('.js')) found.push(path.relative(ROOT, full).split(path.sep).join('/'));
+    else if (entry.name.endsWith('.js')) found.push(relativePath(ROOT, full));
   }
   return found;
 }

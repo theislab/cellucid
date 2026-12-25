@@ -25,7 +25,8 @@
  *   (i).
  * - A result says its state in words (out of date, input changed, not made
  *   yet) and offers what applies to it; a pushed array has nothing to run
- *   again.
+ *   again. One held for the visit says so until the browser's storage
+ *   answers; what is open of it then, its expanded plot too, stays.
  * - The keyboard alone runs a method, cancels one and removes a result.
  * - An agent, through its tools, selects genes, computes PCA on them and QC
  *   flags, and reads a component's top genes and the tables of their
@@ -92,16 +93,17 @@ import { writeFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, ROWS_FIXTURE, TIMED, act, expectPriced, headStep, lineFacts, look, lookInWindow, openRows, undoTo } from './helpers/compute-rows.mjs';
 import { CORRECTION, withExampleCorrections } from './helpers/example-corrections.mjs';
-import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
+import { keptCollected, resultsFolderAnswers, silenceResultsFolder, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { idle, openRow } from './helpers/compute-workflow.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { lookAt } from './helpers/walk.mjs';
-import { pressAcross } from './helpers/press-across.mjs';
+import { nextFrames, pressAcross } from './helpers/press-across.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 import { shownPlot } from './helpers/shown-plot.mjs';
+import { stands } from './helpers/standing-presses.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { RSCRIPT, R_ENV, SKIP_R } from '../helpers/r-package.mjs';
@@ -259,8 +261,8 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   await name.fill('cell_type');
   await name.press('Tab');
   await expect(run).toBeDisabled();
+  await expect(run).toHaveAttribute('title', /cell_type/);
   const reason = await run.getAttribute('title');
-  expect(reason).toContain('cell_type');
   await about.click();
   await expect(tip.locator('.compute-status-why')).toHaveText(reason);
   await expect(tip.locator('.compute-status-steps dt')).toHaveCount(0);
@@ -396,12 +398,12 @@ test('a ladder from the Clustering row: Ladder fills the resolutions and hides t
   expect(made).toEqual(['Leiden: 8 resolutions']);
   const rungs = ['obs/leiden_r0.1', 'obs/leiden_r0.2', 'obs/leiden_r0.4', 'obs/leiden_r0.6', 'obs/leiden_r0.8', 'obs/leiden', 'obs/leiden_r1.5', 'obs/leiden_r2'];
   await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
-  expect(await obsFields()).toBe(fieldsBefore + rungs.length);
+  await expect.poll(obsFields).toBe(fieldsBefore + rungs.length);
 
   // One Undo takes every rung back; Redo brings them.
   await act(page, 'history.undo');
   await expect(header('computed')).toHaveText('Computed (1)');
-  expect(await obsFields()).toBe(fieldsBefore);
+  await expect.poll(obsFields).toBe(fieldsBefore);
   await act(page, 'history.redo');
   await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
 
@@ -414,7 +416,16 @@ test('a ladder from the Clustering row: Ladder fills the resolutions and hides t
   await usual.locator('.compute-result-header').click();
   await expect(usual.locator('.compute-diagnostic-title > span').first()).toHaveText('Clusters by resolution');
   await expect(usual.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
-  await usual.locator('.compute-diagnostic').getByRole('combobox', { name: 'Number' }).selectOption('modularity');
+  // Another pick reads the diagnostic again, then draws it: the part says that it changes until it is drawn.
+  const diagnostic = usual.locator('.compute-diagnostic');
+  await expect(diagnostic).not.toHaveAttribute('aria-busy', /./);
+  const said = await diagnostic.evaluateHandle(part => {
+    const states = [];
+    new MutationObserver(() => states.push(part.getAttribute('aria-busy'))).observe(part, { attributeFilter: ['aria-busy'] });
+    return states;
+  });
+  await diagnostic.getByRole('combobox', { name: 'Number' }).selectOption('modularity');
+  await expect.poll(() => said.jsonValue()).toEqual(['true', null]);
   await look(page, testInfo, 'ladder-diagnostic', 'computed', { at: '.compute-result[data-result="obs/leiden"]' });
 });
 
@@ -1091,6 +1102,7 @@ test('the keyboard alone runs a method, cancels one and removes a result', async
   expect(await stateOf(page)).toEqual([]);
 
   // Run again: the result lands.
+  await expect(region('neighbors').locator('.compute-run')).toBeEnabled();
   await page.keyboard.press('Enter');
   await expect(header('computed')).toHaveText('Computed (1)');
   await idle(page);
@@ -1278,9 +1290,18 @@ test.describe('in a window whose storage lasts', () => {
     // and a layout of the visible ones, both from that graph.
     await ran('mapping.set', { latent: 'X_scVI' });
     await ran('compute.neighbors', { cells: 'visible', key_added: 'own' });
-    await ran('compute.leiden', { graph: 'own_connectivities', key_added: 'own_clusters' });
+    // The clusters land, and are counted, while the header's words are pressed, at the sidebar's very end, where an
+    // engine that lays the change out shorter for a moment scrolls it: the row opens.
+    await header('computed').evaluate((element) => {
+      const sidebar = element.closest('.sidebar-scroll');
+      sidebar.scrollTop = sidebar.scrollHeight;
+    });
+    await pressAcross(page, header('computed').locator('.disclosure-title'), async () => {
+      await ran('compute.leiden', { graph: 'own_connectivities', key_added: 'own_clusters' });
+      await expect(header('computed')).toHaveText('Computed (2)');
+    });
+    await expect(header('computed')).toHaveAttribute('aria-expanded', 'true');
     await ran('compute.umap', { cells: 'visible', graph: 'own_connectivities', maxiter: 20, key_added: 'X_own' });
-    await header('computed').click();
     await expect(header('computed')).toHaveText('Computed (3)');
     await expect(computed.locator('.compute-result-state')).toHaveText(['ready', 'ready', 'ready']);
 
@@ -1298,8 +1319,8 @@ test.describe('in a window whose storage lasts', () => {
     await ran('mapping.set', { latent: null });
     const changed = Object.fromEntries(await stateOf(page));
     expect([changed['obsp/own_connectivities'], changed['obs/own_clusters']]).toEqual(['out-of-date', 'input-changed']);
+    for (const name of ['obsp/own_connectivities', 'obs/own_clusters', 'obsm/X_own']) await expect(stateText(name)).not.toHaveText('ready');
     const words = await computed.locator('.compute-result-state').allTextContents();
-    expect(words).not.toContain('ready');
     expect(new Set(words).size).toBe(2);
     await row('obsp/own_connectivities').locator('.compute-result-header').click();
     await expect(row('obsp/own_connectivities').locator('.compute-detail-lines').first().locator('li')).not.toHaveCount(0);
@@ -1322,20 +1343,30 @@ test.describe('in a window whose storage lasts', () => {
     await row('obs/own_clusters').locator('.compute-result-header').click();
 
     // Clusters whose values left this browser while no state showed them: listed as not made yet, with Make in
-    // place of Run again; Make computes them and records no step.
+    // place of Run again; Make computes them and records no step. Its row is open and a press holds the list as it is
+    // meanwhile: another pick of its plot, which finds no values, leaves the row whole.
     const later = await ran('compute.leiden', { graph: 'own_connectivities', resolution: 0.4, key_added: 'made_later' });
-    await act(page, 'history.undo');
-    expect((await stateOf(page)).map(([name]) => name)).not.toContain('obs/made_later');
-    const removed = await page.evaluate(async id => {
-      const [{ keptCatalog }, { removeComputedResults }] = await Promise.all([import('/assets/js/data/kept/catalog.js'), import('/assets/js/data/kept/computed-results.js')]);
-      const record = (await keptCatalog().list()).find(each => each.id === id);
-      return removeComputedResults([`result:${record.path}`]);
-    }, later.result);
-    expect(removed).toEqual({ removed: 1, held: 0 });
-    await act(page, 'history.redo');
-    expect(Object.fromEntries(await stateOf(page))['obs/made_later']).toBe('not-made');
-    await expect(stateText('obs/made_later')).not.toHaveText('ready');
     await row('obs/made_later').locator('.compute-result-header').click();
+    const plot = row('obs/made_later').locator('.compute-diagnostic');
+    await expect(plot.locator('.js-plotly-plot')).toBeVisible();
+    await pressAcross(page, row('obsp/own_connectivities').locator('.compute-result-header'), async () => {
+      await act(page, 'history.undo');
+      expect((await stateOf(page)).map(([name]) => name)).not.toContain('obs/made_later');
+      const removed = await page.evaluate(async id => {
+        const [{ keptCatalog }, { removeComputedResults }] = await Promise.all([import('/assets/js/data/kept/catalog.js'), import('/assets/js/data/kept/computed-results.js')]);
+        const record = (await keptCatalog().list()).find(each => each.id === id);
+        return removeComputedResults([`result:${record.path}`]);
+      }, later.result);
+      expect(removed).toEqual({ removed: 1, held: 0 });
+      await act(page, 'history.redo');
+      expect(Object.fromEntries(await stateOf(page))['obs/made_later']).toBe('not-made');
+      await plot.locator('.compute-diagnostic-controls select').first().selectOption({ index: 1 });
+      await nextFrames(page);
+      expect(await row('obs/made_later').getByRole('button', { name: 'Remove obs/made_later', exact: true }).count()).toBe(1);
+    });
+    await expect(row('obsp/own_connectivities').locator('.compute-result-header')).toHaveAttribute('aria-expanded', 'true');
+    await row('obsp/own_connectivities').locator('.compute-result-header').click();
+    await expect(stateText('obs/made_later')).not.toHaveText('ready');
     await expect(row('obs/made_later').getByRole('button', { name: 'Make obs/made_later', exact: true })).toBeVisible();
     await expect(row('obs/made_later').getByRole('button', { name: 'Run obs/made_later again' })).toHaveCount(0);
     await look(page, testInfo, 'not-made', 'computed', { at: '.compute-result[data-result="obs/made_later"]' });
@@ -1374,6 +1405,37 @@ test.describe('in a window whose storage lasts', () => {
     await row('obsm/X_pushed').getByRole('button', { name: 'Show: obsm/X_pushed' }).click();
     const layoutKey = await page.evaluate(() => window._cellucidState.dimensionManager.resolveRepresentation({ key: 'X_pushed', columns: [0, 1] }));
     await expect.poll(() => page.evaluate(() => window._cellucidState.getViewLayoutKey('live'))).toBe(layoutKey);
+  });
+
+  test('a result held for the visit says so until the browser\'s storage answers, and what is open of it then stays open', async ({ page }, testInfo) => {
+    test.setTimeout(180_000);
+    await silenceResultsFolder(page);
+    const { header, region } = await openRows(page, 'compute-rows-held', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+    test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
+    expect(await act(page, 'compute.qc-metrics', {})).not.toHaveProperty('refused');
+    await header('computed').click();
+    const row = region('computed').locator('.compute-result[data-result="obs/total_counts"]');
+    await row.locator('.compute-result-header').click();
+    const unanswered = row.locator('.compute-detail-lines li', { hasText: 'storage has not answered yet' });
+    await expect(unanswered).toHaveCount(1);
+    await expect(row.locator('.compute-result-state')).toHaveText('this visit only');
+    await expect(row.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
+    await look(page, testInfo, 'held-for-the-visit', 'computed', { at: '.compute-result[data-result="obs/total_counts"]' });
+
+    const expand = row.getByRole('button', { name: /expand/i });
+    await expand.click();
+    const modal = page.locator('.analysis-modal');
+    await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
+    const parts = await row.locator('.compute-result-header, .compute-result-panel button, .compute-diagnostic .js-plotly-plot').elementHandles();
+    await resultsFolderAnswers(page);
+    await expect(row.locator('.compute-result-state')).toHaveText('ready');
+    await expect(unanswered).toHaveCount(0);
+    expect(await Promise.all(parts.map(part => part.evaluate(node => node.isConnected))), 'nothing of the row is made anew').toEqual(parts.map(() => true));
+    await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+    await expect(expand).toBeFocused();
+    await look(page, testInfo, 'held-until-it-answered', 'computed', { at: '.compute-result[data-result="obs/total_counts"]' });
   });
 });
 
@@ -1790,6 +1852,7 @@ test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'
   await expect(menu).toBeHidden();
   await expect(use).toBeFocused();
   await page.keyboard.press('Enter');
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField?.()?.key ?? null)).toBe('log1p_total_counts');
@@ -1942,7 +2005,7 @@ test('layout quality compares a second layout: None by default, Automatic its ot
   await second.selectOption({ label: 'Automatic: none' });
   await expect(status).toHaveAttribute('data-needs', 'basis2');
   await expect(run).toBeDisabled();
-  expect(await run.getAttribute('title')).toMatch(/compares X_umap with its layout in the other dimension .* name a layout in Second layout, or choose None\./);
+  await expect(run).toHaveAttribute('title', /compares X_umap with its layout in the other dimension .* name a layout in Second layout, or choose None\./);
   await look(page, testInfo, 'layout-quality-needs-second', 'quality');
 
   // A UMAP in 3 dimensions (a few epochs: its values are not what is walked) is X_umap's other dimension.
@@ -2076,6 +2139,7 @@ test('a correction\'s notification and the line above the results offer Carry ov
   await expect(page.getByRole('menuitem', { name: 'Carry over earlier results' })).toBeVisible();
   await look(page, testInfo, 'carry-over-use-menu', 'computed', { with: '[role="menu"]' });
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
 
   // Asked first, from the line as from the notification: what is made, from what, for how long; Cancel does nothing.
   await said.getByRole('button', { name: 'Carry over' }).click();
@@ -2290,9 +2354,9 @@ test('trajectory results draw their diagnostics, expand and download them with t
   expect(await groupsSince(from)).toEqual(['Show X_diffmap', 'Show X_diffmap']);
 });
 
-test('gene trends draw every gene, the strongest first: the heatmap scrolls and zooms by the keyboard, the wheel and a drag, draws a band a pixel row zoomed out, and its views, images and table say which genes they show', async ({ page }, testInfo) => {
-  test.setTimeout(300_000);
-  const { header, region } = await openRows(page, 'compute-rows-gene-trends', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+/** Every gene's trend along a pseudotime, computed and its row in Computed opened: what the plot shows, and its table. */
+async function openGeneTrends(page, acceptance) {
+  const { header, region } = await openRows(page, acceptance, { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
   // Clusters, a pseudotime from one of them, and every gene's trend along it.
   expect(await act(page, 'compute.leiden', { show: false })).not.toHaveProperty('refused');
   expect(await act(page, 'compute.dpt', { root: { field: 'leiden', category: '0' }, show: false })).not.toHaveProperty('refused');
@@ -2311,10 +2375,6 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   const item = region('computed').locator('.compute-result', { hasText: name });
   await item.locator('.compute-result-header').click();
   await expect(item.locator('.compute-diagnostic-title > span').first()).toHaveText('Gene trends');
-  // It stands for Palantir's gene trends: its line, and where it differs, are titled by Palantir's name.
-  expect(answered.reference).toBe('Palantir');
-  await expect(item.locator('.compute-detail-title').filter({ hasText: /^(In|Where it differs from) / })).toHaveText([`In ${answered.reference}`, `Where it differs from ${answered.reference}`]);
-  expect(await item.locator('.compute-reference-line').innerText()).toBe(answered.reference_line);
   // The plot read is the one shown: a redraw (another order) draws the new one hidden beside it until it is whole.
   const plot = shownPlot(item.locator('.compute-diagnostic'));
   await expect(plot).toHaveCount(1);
@@ -2327,6 +2387,16 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
     const number = text => (text === undefined ? 1 : Number(text.replaceAll(',', '')));
     return { first: number(found[1]), last: number(found[2]), of: number(found[3]), per: number(found[4]) };
   };
+  return { name, answered, table, genes, item, plot, shown, range };
+}
+
+test('gene trends draw every gene, the strongest first: the heatmap scrolls and zooms by the keyboard and the wheel, and draws a band a pixel row zoomed out', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const { name, answered, table, genes, item, plot, range } = await openGeneTrends(page, 'compute-rows-gene-trends');
+  // It stands for Palantir's gene trends: its line, and where it differs, are titled by Palantir's name.
+  expect(answered.reference).toBe('Palantir');
+  await expect(item.locator('.compute-detail-title').filter({ hasText: /^(In|Where it differs from) / })).toHaveText([`In ${answered.reference}`, `Where it differs from ${answered.reference}`]);
+  expect(await item.locator('.compute-reference-line').innerText()).toBe(answered.reference_line);
   const opened = await range(plot);
   expect(opened).toMatchObject({ first: 1, of: genes, per: 1 });
   expect(opened.last).toBeGreaterThan(5);
@@ -2371,7 +2441,11 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   await look(page, testInfo, 'gene-trends-every-gene', 'computed', { at: `.compute-result[data-result="${name}"]` });
   await page.keyboard.press('+');
   await expect.poll(async () => (await range(plot)).per).toBeLessThan(whole.per);
+});
 
+test('gene trends ordered by where each gene peaks: the expanded view zooms by a drag, and its images and table say which genes they show', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const { name, table, item, plot, shown, range } = await openGeneTrends(page, 'compute-rows-gene-trends-expanded');
   // Ordered by where each gene peaks: the row axis says so, the table stays by strength.
   await item.getByRole('combobox', { name: 'Order' }).selectOption('peak');
   await expect(plot.locator('.ytitle')).toHaveText('by peak');
@@ -2384,10 +2458,12 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   const big = modal.locator('.js-plotly-plot');
   await expect(big).toHaveCount(1);
   await expect(modal.locator('.data-table tbody tr')).not.toHaveCount(0);
+  // Drawn for the room it has: the line above it and the row axis are of one window.
+  await expect.poll(async () => (await big.locator('.yaxislayer-above .ytick text').count()) - (await range(big)).last, 'every gene in view named').toBe(0);
   const expanded = await range(big);
   expect(expanded).toMatchObject({ first: 1, per: 1 });
-  expect(await big.locator('.yaxislayer-above .ytick text').count(), 'every gene in view named').toBe(expanded.last);
   await expect(big.locator('.ytitle')).toHaveText('by peak');
+  await stands(big);
   const drag = await big.locator('.nsewdrag').boundingBox();
   await page.mouse.move(drag.x + drag.width / 2, drag.y + 10);
   await page.mouse.down();

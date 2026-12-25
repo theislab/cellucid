@@ -272,7 +272,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       group(left) - group(right) ||
       (right.dimension ?? 0) - (left.dimension ?? 0) ||
       Number(right.isDefault) - Number(left.isDefault) ||
-      left.name.localeCompare(right.name)
+      left.name.localeCompare(right.name, 'en')
     ));
     const unclaimed = [...previousRows];
     return {

@@ -30,6 +30,7 @@ import { heldBy } from '../assets/js/app/library/local-file-handles.js';
 import { identityDigest, canonicalJson, cacheKey } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { codeChallengeOf } from '../assets/js/data/sources/auth/pkce.js';
 import { shareIdOf } from '../assets/js/data/sources/providers/onedrive.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = path.join(ROOT, 'assets', 'js');
@@ -156,7 +157,7 @@ const NOT_BYTES = [/Basic \$\{btoa\(`\$\{clientId\}:\$\{clientSecret\}`\)\}/];
 test('no module writes bytes as text, or hashes, beside the one owner', () => {
   const offenders = [];
   for (const file of sources()) {
-    const relative = path.relative(SOURCES, file).split(path.sep).join('/');
+    const relative = relativePath(SOURCES, file);
     const lines = readFileSync(file, 'utf8').split('\n');
     lines.forEach((line, index) => {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;

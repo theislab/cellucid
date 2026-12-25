@@ -25,7 +25,8 @@
  *   and takes its category there (refused where it has none); Clear goes
  *   back to the earliest cell. Some categories of a field (terminal states):
  *   found automatically, or categories named one by one; while none is
- *   checked the form says the choice is unfinished. A pseudotime: the
+ *   checked the form says the choice is unfinished, and a box pressed while
+ *   the form is shown its data again takes the press. A pseudotime: the
  *   numeric fields, Automatic first.
  * - A gene list (one gene set): left to Automatic, the set it reads drawn;
  *   genes typed or pasted, matched to the genes the context names by case,
@@ -56,6 +57,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { look, openRows } from './helpers/compute-rows.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
+import { pressAcross, spaceAcross } from './helpers/press-across.mjs';
 import { lookAt } from './helpers/walk.mjs';
 
 /**
@@ -97,7 +99,8 @@ const drawForm = page => page.evaluate(async () => {
     cell_type: original => ['T cells', 'B cells', 'Monocytes'][original % 3],
     sample: original => (original === 5 ? null : `s${(original % 2) + 1}`),
   };
-  const groups = field => (field === 'cell_type' ? ['T cells', 'B cells', 'Monocytes'] : ['s1', 's2']).map((id, at) => ({ id, name: id, count: 100, color: ['#1f77b4', '#ff7f0e', '#2ca02c'][at] }));
+  let samples = ['s1', 's2'];
+  const groups = field => (field === 'cell_type' ? ['T cells', 'B cells', 'Monocytes'] : samples).map((id, at) => ({ id, name: id, count: 100, color: ['#1f77b4', '#ff7f0e', '#2ca02c'][at] }));
   const heard = { picks: 0, pick: null };
   const base = {
     holdsCounts: true,
@@ -153,6 +156,11 @@ const drawForm = page => page.evaluate(async () => {
     heard,
     setHoldsCounts(holds) {
       context = contextOf(holds);
+      form.setContext(context);
+    },
+    // The form shown its data again, as a price or the browser's storage has the row do; `names`: the samples there are now.
+    showAgain(names) {
+      samples = names;
       form.setContext(context);
     },
     // A click on cell `original` while a pick is armed: offered to the form, which takes it or says why not.
@@ -907,13 +915,20 @@ test('a root is a category\'s earliest cell, a cell picked on the plot or one fo
     await expect(page.getByRole('checkbox', { name: /^s1/ })).toHaveCount(0);
     await page.getByRole('searchbox', { name: 'Search categories' }).fill('');
     const s1 = page.getByRole('checkbox', { name: /^s1/ });
-    await s1.check();
+    const s2 = page.getByRole('checkbox', { name: /^s2/ });
+    const showAgain = (...names) => page.evaluate(given => window.__optionKinds.showAgain(given), names);
+    // A press holds its box while the form is shown its data again: the same, then with a sample more before it.
+    await pressAcross(page, s1, () => showAgain('s1', 's2'));
     expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1'] });
     expect(await unfinished()).toBeNull();
-    await page.getByRole('checkbox', { name: /^s2/ }).check();
+    await spaceAcross(page, s2, () => showAgain('s1', 's2'));
     expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1', 's2'] });
-    await s1.uncheck();
-    await page.getByRole('checkbox', { name: /^s2/ }).uncheck();
+    await expect(s2).toBeFocused();
+    await pressAcross(page, s1, () => showAgain('s0', 's1', 's2'));
+    expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s2'] });
+    await expect(page.getByRole('checkbox', { name: /^s0/ })).toBeVisible();
+    await showAgain('s1', 's2');
+    await s2.uncheck();
     expect(await value('terminal_states')).toBeNull();
     await page.keyboard.press('Escape');
     // None named: the field stays open, waiting for one.

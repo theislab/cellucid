@@ -7,7 +7,10 @@
  * step's units reversed and a matrix read in other blocks and by genes,
  * and through the page's own engine path on the worker pool
  * (`helpers/kernel-examples.mjs` `runOnChain`) on two and three workers,
- * on shared memory and on handed-over buffers. Every element's bytes,
+ * on shared memory and on handed-over buffers; on shared memory one worker
+ * makes every WebAssembly memory of a run, two at the most, so no worker
+ * makes one while others wait for it (`numerics/engine/member.js`
+ * `homeOf`). Every element's bytes,
  * type and length, its other parts and the summary are compared with the
  * first run's, every NaN of whose elements is the quiet NaN; nothing is
  * compared with a stored value. A method with a
@@ -119,7 +122,9 @@ export function kernelExampleTests(part, parts) {
 
   for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     share(`${transport}: every kernel example gives on the page's workers what it gives in one thread, on two workers and on three`, async t => {
-      installPoolWorkers(t);
+      /** The worker that made each WebAssembly memory of the run under way. @type {Array<object>} */
+      const memories = [];
+      installPoolWorkers(t, { memory: worker => memories.push(worker) });
       const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
       Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
       t.after(() => {
@@ -130,6 +135,7 @@ export function kernelExampleTests(part, parts) {
         else Object.defineProperty(globalThis, 'crossOriginIsolated', before);
       });
       assert.equal(chainTransport(), transport);
+      let memoriesMade = 0;
       let several = false;
       for (const [method, example] of examplesOf(METHODS)) {
         const [inline] = computeInline([exampleEntry(method, example)]);
@@ -140,13 +146,17 @@ export function kernelExampleTests(part, parts) {
           forgetKernelRuns();
           forgetGangWorkers();
           resetMemoryModel();
+          memories.length = 0;
           const made = await runOnChain(exampleEntry(method, example), workers === 3 && readsMatrix(method) ? { slotEntries: FEW_ENTRIES } : {});
           assert.equal(made.transport, transport);
+          if (isolated) assert.ok(memories.length <= 2 && new Set(memories).size <= 1, `${method.id}, ${example.name}: ${memories.length} WebAssembly memories made by ${new Set(memories).size} of ${workers} workers`);
+          memoriesMade += memories.length;
           several ||= made.workers > 1;
           assert.deepEqual(await recordOf(made), expected, `${method.id}, ${example.name}: ${workers} workers, ${transport}`);
         }
       }
       assert.ok(several, 'some example ran on several workers');
+      assert.ok(memoriesMade > 0, 'some example runs the kernels on a WebAssembly memory');
     });
   }
 

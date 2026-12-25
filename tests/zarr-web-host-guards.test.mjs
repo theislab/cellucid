@@ -393,7 +393,7 @@ test('a served store whose file changed on disk (409 from cellucid serve) is ref
   // ("try again later"); the store says it as it is and reads nothing more of
   // either version.
   const entries = await corpusEntries('anndata/v2.zarr');
-  const why = 'atlas.h5ad changed on disk since the server opened it: serve it again (restart cellucid serve, or show the viewer again) to read it as it is now.';
+  const why = 'atlas.h5ad changed on disk since the server opened it: serve it again (restart the Cellucid server, or show the viewer again) to read it as it is now.';
   let changed = false;
   const base = hostFetch(entries);
   const fetchImpl = async (url, init = {}) => {

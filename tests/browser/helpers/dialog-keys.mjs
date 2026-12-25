@@ -1,12 +1,15 @@
 import { expect } from '@playwright/test';
 
+import { clearNotices } from './what-pages-said.mjs';
+
 /**
  * The key that moves focus to the next control of any kind (Shift: the one
  * before). WebKit moves to buttons, links, checkboxes and other controls
  * that take no text only with Option held (Alt+Tab here), as Safari does
  * unless full keyboard access is on; plain Tab there skips from text field
- * to text field (macOS's WebKit; Linux's moves to every control), so a test
- * that means "the next control" presses this, on every engine.
+ * to text field (macOS's WebKit, and Linux's as the specs run it:
+ * `focus-as-on-a-mac.mjs`), so a test that means "the next control" presses
+ * this, on every engine.
  */
 export function tabKey(browserName, { shift = false } = {}) {
   return `${browserName === 'webkit' ? 'Alt+' : ''}${shift ? 'Shift+' : ''}Tab`;
@@ -19,10 +22,12 @@ export function tabKey(browserName, { shift = false } = {}) {
  * and, past the last, out of the page to the browser's own controls (`BODY`
  * here) and back in: never to a control of the page. WebKit moves through
  * buttons and links only with Option held (Alt+Tab here), as Safari does
- * unless full keyboard access is on.
+ * unless full keyboard access is on. An open dialog holds the notices on
+ * screen, whose buttons are stops too: the walk begins with none.
  */
 export async function tabWalk(page, browserName, dialogSelector, count, { shift = false } = {}) {
   const key = tabKey(browserName, { shift });
+  await clearNotices(page);
   const walk = [];
   for (let step = 0; step < count; step++) {
     await page.keyboard.press(key);
@@ -59,4 +64,28 @@ export function outOfReach(locator) {
     if (reached && before instanceof HTMLElement) before.focus({ preventScroll: true });
     return !reached;
   });
+}
+
+/**
+ * Wait until a question is drawn where it stands: a press made before that
+ * answers nothing (`assets/js/app/ui/core/drawn-question.js`). Playwright's
+ * `click` waits so by itself, for the button to stand still over two frames;
+ * a key, and an event a test sends, go to the button at once.
+ *
+ * @param {import('@playwright/test').Locator} question - It, or a part of it
+ */
+export async function whenQuestionDrawn(question) {
+  await question.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+}
+
+/**
+ * Answer a question by the keyboard, as whoever has read it: Enter on
+ * `answer`, one of its buttons, once the question is drawn.
+ *
+ * @param {import('@playwright/test').Locator} answer
+ */
+export async function answerByKey(answer) {
+  await answer.focus();
+  await whenQuestionDrawn(answer);
+  await answer.press('Enter');
 }

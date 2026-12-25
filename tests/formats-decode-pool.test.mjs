@@ -642,9 +642,9 @@ test('a chunk\'s rate is its decoder\'s own time on its worker: never the wait b
   const timed = replies.flatMap(reply => (reply.results ?? [reply]).map(item => ({ bytes: item.output.length, ms: item.ms, ready: item.ready })));
   assert.equal(timed.length, decoded.length);
   for (const { ms } of timed) assert.ok(ms > 0, `a chunk decoded in ${ms} ms of its worker`);
-  // The worker's two first chunks began before its decoder had decoded one, so their time holds its start:
-  // they say no rate once a later chunk does.
-  assert.deepEqual(timed.map(({ ready }) => ready), timed.map((_, i) => i >= 2));
+  // The worker's first chunk began before its decoder had decoded one, so its time holds the decoder's start: it says
+  // no rate once a later chunk does. The second began after it, for a module read from disk is made in one task.
+  assert.deepEqual(timed.map(({ ready }) => ready), timed.map((_, i) => i >= 1));
   const last = { bytes: 0, ms: 0 };
   for (const { bytes, ms } of timed.filter(({ ready }) => ready)) {
     const kept = Math.exp(-bytes / 2 ** 21);

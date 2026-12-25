@@ -24,7 +24,7 @@ import { parseDecimalText } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 import { fitNames } from './name-list.js';
 import { shapedText } from './shape.js';
-import { webLink, writeText } from '../../utils/dom-utils.js';
+import { placeChildren, placeItems, webLink, writeText } from '../../utils/dom-utils.js';
 import { ContractError } from '../../../utils/errors.js';
 
 function requireText(value, label) {
@@ -425,7 +425,7 @@ export function createSwitch({ label, checked = false, onChange }) {
   /** The label again: a switch the data turns off says why beside its name. */
   const setLabel = next => {
     requireLabelText(next);
-    text.textContent = next;
+    writeText(text, next);
   };
   return { root, setChecked, setLabel };
 }
@@ -722,7 +722,8 @@ export function createStatusLine({ tone = 'muted', text = '' } = {}) {
     // Unchanged text is not rewritten: rewriting it replaces the text node,
     // which a browser's scroll anchoring can take as a change of content.
     if (root.dataset.tone !== nextTone) root.dataset.tone = nextTone;
-    if (root.childElementCount > 0 || root.textContent !== nextText) root.textContent = nextText;
+    if (root.childElementCount > 0) root.textContent = nextText;
+    else writeText(root, nextText);
   };
   const move = (nextText, announced, nextTone = tone) => {
     if (!STATUS_TONES.has(nextTone)) throw new ContractError('status-tone-unknown', `Unknown status tone "${nextTone}"`);
@@ -735,8 +736,8 @@ export function createStatusLine({ tone = 'muted', text = '' } = {}) {
       root.replaceChildren(heard, seen);
     }
     const [heard, seen] = root.children;
-    if (heard.textContent !== announced) heard.textContent = announced;
-    if (seen.textContent !== nextText) seen.textContent = nextText;
+    writeText(heard, announced);
+    writeText(seen, nextText);
   };
   set(text, tone);
   return { root, set, move };
@@ -781,7 +782,7 @@ export function createDetailedStatusLine({ tip, label, tone = 'muted' }) {
     set(text, detailText, nextTone = tone) {
       if (detailText !== null && typeof detailText !== 'string') throw new ContractError('status-detail', 'Status detail must be a string, or null where the line says it all');
       status.set(text, nextTone);
-      if (detail.textContent !== (detailText ?? '')) detail.textContent = detailText ?? '';
+      writeText(detail, detailText ?? '');
       // An empty line (a live region stays in the tree while it says nothing) has nothing to detail.
       info.button.hidden = text === '' || detailText === null;
     },
@@ -817,11 +818,40 @@ export function createEmptyState(text) {
  *   later update finds)
  */
 
+/** The label and the value of every row a Details table shows, by what the row says. @type {WeakMap<Element, Map<string, HTMLElement[]>>} */
+const factElements = new WeakMap();
+
+/** @param {FactRow} row @param {Document} doc @returns {HTMLElement[]} its label and its value */
+function drawFact(row, doc) {
+  const term = doc.createElement('dt');
+  term.textContent = requireText(row.label, 'Fact label');
+  const value = doc.createElement('dd');
+  if (row.id !== undefined) value.id = row.id;
+  if (row.lines !== undefined) {
+    term.className = 'fact-list-wide';
+    value.className = 'fact-list-wide';
+    for (const line of row.lines) {
+      const fact = doc.createElement('div');
+      fact.textContent = line;
+      value.appendChild(fact);
+    }
+  } else {
+    // A dataset's own text names these (its citation, its source).
+    const link = webLink(row.href, row.value, doc);
+    if (link === null) value.textContent = row.value;
+    else value.appendChild(link);
+  }
+  if (typeof row.title === 'string' && row.title !== '') value.title = row.title;
+  return [term, value];
+}
+
 /**
  * Fill a Details table (`dl.fact-list`, under a `.details-disclosure`): a
  * label and its value per row, side by side; a value with `href` is a link
  * opening in a new tab, one with `lines` takes the whole width under its
- * label, and `title` is the tooltip of the value. Every row is rewritten.
+ * label, and `title` is the tooltip of the value. A row that says what it
+ * said keeps its elements, so a press on its link, the focus and a value
+ * being selected hold while another row changes.
  *
  * @param {HTMLDListElement} list
  * @param {ReadonlyArray<FactRow>} rows
@@ -829,31 +859,17 @@ export function createEmptyState(text) {
 export function renderFactList(list, rows) {
   if (!list || typeof list.replaceChildren !== 'function') throw new ContractError('fact-list-element', 'A fact list needs its <dl>');
   if (!Array.isArray(rows)) throw new ContractError('fact-rows-list', 'Fact rows must be an array');
-  const doc = list.ownerDocument;
-  const nodes = [];
-  for (const row of rows) {
-    const term = doc.createElement('dt');
-    term.textContent = requireText(row.label, 'Fact label');
-    const value = doc.createElement('dd');
-    if (row.id !== undefined) value.id = row.id;
-    if (row.lines !== undefined) {
-      term.className = 'fact-list-wide';
-      value.className = 'fact-list-wide';
-      for (const line of row.lines) {
-        const fact = doc.createElement('div');
-        fact.textContent = line;
-        value.appendChild(fact);
-      }
-    } else {
-      // A dataset's own text names these (its citation, its source).
-      const link = webLink(row.href, row.value, doc);
-      if (link === null) value.textContent = row.value;
-      else value.appendChild(link);
-    }
-    if (typeof row.title === 'string' && row.title !== '') value.title = row.title;
-    nodes.push(term, value);
-  }
-  list.replaceChildren(...nodes);
+  const before = factElements.get(list);
+  /** @type {Map<string, HTMLElement[]>} */
+  const now = new Map();
+  rows.forEach((row, at) => {
+    const says = JSON.stringify([row.label, row.value, row.title, row.href, row.lines, row.id]);
+    // Two rows that say the same are two rows.
+    const key = now.has(says) ? `${at} ${says}` : says;
+    now.set(key, before?.get(key) ?? drawFact(row, list.ownerDocument));
+  });
+  factElements.set(list, now);
+  placeChildren(list, [...now.values()].flat());
 }
 
 /**
@@ -1184,36 +1200,16 @@ export function syncListItems(list, items, { idKey, empty }) {
       }
     }
   } else {
-    /** @type {Map<string, HTMLElement>} */
-    const rows = new Map();
-    for (const child of list.children) {
-      const row = /** @type {HTMLElement} */ (child);
-      if (listItemParts.has(row) && row.dataset[idKey] !== undefined) rows.set(row.dataset[idKey], row);
-    }
-    const wanted = items.map((item) => {
-      const { id, ...options } = item;
-      let row = rows.get(id);
-      if (row === undefined) {
-        row = createListItem(options).root;
-        row.dataset[idKey] = id;
-      } else {
-        writeListItem(row, options);
-        rows.delete(id);
-      }
-      return row;
+    placeItems(list, items, {
+      idOf: ({ id }) => id,
+      draw: (item) => {
+        const row = createListItem(item).root;
+        row.dataset[idKey] = item.id;
+        return row;
+      },
+      write: writeListItem,
     });
-    const kept = new Set(wanted);
-    for (const child of [...list.children]) {
-      if (!kept.has(/** @type {HTMLElement} */ (child))) child.remove();
-    }
-    // A row is moved only when it is out of place: a move ends a press on it.
-    wanted.forEach((row, at) => {
-      if (list.children[at] === row) return;
-      const next = list.children[at] ?? null;
-      if (next === null) list.appendChild(row);
-      else list.insertBefore(row, next);
-    });
-    listNames.set(list, fitNames(wanted.map(row => listItemParts.get(row).text), listNames.get(list)));
+    listNames.set(list, fitNames([...list.children].map(row => listItemParts.get(row).text), listNames.get(list)));
   }
   if (focused !== null && !list.contains(document.activeElement)) restoreListItemFocus(list, focused, idKey);
 }

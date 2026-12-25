@@ -24,7 +24,9 @@
  * A run's scratch has the same shape again: what its workers, their browsers
  * and the programs its specs start write in the temporary folder is a folder
  * of the run's own, gone when the run ends, and one a run killed outright
- * left goes when the next run starts, while a running run's stays.
+ * left goes when the next run starts, while a running run's stays. The
+ * profile of a browser that keeps what it stores lies there too, under a name
+ * short enough for the paths a browser makes on Windows.
  */
 
 // A case reads the run's folder in a child process, as Playwright's workers do.
@@ -33,6 +35,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -49,7 +52,10 @@ import {
   answersIsolated,
   describePortInUse,
   resolveBrowserTestPorts,
+  servedTheOtherWay,
 } from '../scripts/browser-test-ports.mjs';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
+import { listenForBrowsers } from './browser/helpers/free-port.mjs';
 import { runChild } from './helpers/sync-child.mjs';
 
 const CONFIG_URL = new URL('../playwright.config.mjs', import.meta.url);
@@ -157,6 +163,12 @@ test('a run is served one way, said in one variable; one browser may be served t
     assert.throws(() => served(value), { code: 'test-isolation-flag' }, `${JSON.stringify(value)} must be refused by name`);
   }
 
+  // A run served the other way is served neither as one that says nothing nor as its own environment says.
+  for (const environment of [{}, { [BROWSER_TEST_ISOLATED_VARIABLE]: '1' }, { [BROWSER_TEST_ISOLATED_VARIABLE]: '0' }]) {
+    assert.equal(resolveBrowserTestPorts(servedTheOtherWay(environment)).isolated, !resolveBrowserTestPorts(environment).isolated);
+  }
+  assert.equal(servedTheOtherWay({ PATH: '/bin' }).PATH, '/bin');
+
   // The inventory's pages served without the headers, as it lists them.
   const unisolatedPages = ['assets/auth/window.html'];
   for (const isolated of [false, true]) {
@@ -218,6 +230,22 @@ test('an unusable address is named rather than accepted', () => {
   }
 });
 
+test('a server that a page opens is not left on a port that browsers refuse', async () => {
+  const server = createServer();
+  const place = server.address.bind(server);
+  const refused = [1723, 6000];
+  server.address = () => ({ ...place(), ...(refused.length > 0 ? { port: refused.shift() } : {}) });
+  let listened = 0;
+  server.on('listening', () => { listened += 1; });
+  try {
+    const port = await listenForBrowsers(server);
+    assert.equal(listened, 3, 'asked again after each');
+    assert.deepEqual(place(), { address: '127.0.0.1', family: 'IPv4', port });
+  } finally {
+    server.close();
+  }
+});
+
 test('a taken address reports the port and the way to move it', () => {
   const message = describePortInUse('application', 4173, BROWSER_TEST_PORT_VARIABLE);
   assert.match(message, /127\.0\.0\.1:4173/);
@@ -267,7 +295,7 @@ test('no browser test spells a browser-test port out', async () => {
   const offenders = [];
   for await (const file of searchableFiles(BROWSER_TESTS_ROOT)) {
     const source = await readFile(file, 'utf8');
-    const relative = path.relative(BROWSER_TESTS_ROOT, file);
+    const relative = relativePath(BROWSER_TESTS_ROOT, file);
     for (const needle of forbidden) {
       if (source.includes(needle)) offenders.push(`${relative}: ${needle}`);
     }
@@ -360,15 +388,15 @@ test('a run clears what it and the earlier runs of its slot left but their failu
     await mkdir(path.dirname(path.join(slot, relative)), { recursive: true });
     await writeFile(path.join(slot, relative), text);
   };
-  // A run that passed: a test's own outputs, WebKit's profile, the run's record.
+  // A run that passed: a test's own outputs, a folder in a folder, the run's record.
   await put('2026-11-20T10-00-00-000Z-11/.last-run.json');
   await put('2026-11-20T10-00-00-000Z-11/spec-a-passing-chromium/picture.png');
-  await put('2026-11-20T10-00-00-000Z-11/webkit-storage/test-1-0-0/Cookies');
+  await put('2026-11-20T10-00-00-000Z-11/made-by-a-test/inside/picture.png');
   // A run that failed once: the failure's evidence and what the test wrote beside it, and a test that passed.
   const failed = '2026-11-20T11-00-00-000Z-12/spec-b-failing-chromium';
   for (const name of ['test-failed-1.png', 'error-context.md', 'trace.zip', 'session.cellucid-session']) await put(`${failed}/${name}`);
   await put('2026-11-20T11-00-00-000Z-12/spec-c-passing-chromium/picture.png');
-  await put('2026-11-20T11-00-00-000Z-12/webkit-storage/test-2-0-0/Cookies');
+  await put('2026-11-20T11-00-00-000Z-12/made-by-a-test/inside/picture.png');
   // Files of the config's own beside its output folder: not a run's, so left alone.
   await put('notes.md');
   await put('perf-config/perf.config.mjs');
@@ -401,6 +429,28 @@ test('a run clears what it and the earlier runs of its slot left but their failu
   assert.equal(existsSync(alone), false, 'a slot left empty is removed');
   // A run that wrote nothing.
   await clearRunOutput(path.join(alone, 'never-made'));
+});
+
+test('a browser\'s profile lies in the run\'s scratch, and one whose files Windows could not open is refused with the name it would have there', async t => {
+  const { expectPathsFitWindows, makeProfile } = await import('./browser/helpers/browser-profile.mjs');
+  // What Chromium makes of a cache: a file for each entry, 133 characters below the profile, and its index, 139 below.
+  const cache = path.join('Default', 'Service Worker', 'CacheStorage', 'c'.repeat(40), 'd'.repeat(36));
+  const plant = async profile => {
+    t.after(() => rm(profile, { recursive: true, force: true }));
+    await mkdir(path.join(profile, cache, 'index-dir'), { recursive: true });
+    for (const file of [`${'e'.repeat(16)}_0`, path.join('index-dir', 'the-real-index')]) await writeFile(path.join(profile, cache, file), 'x');
+    return profile;
+  };
+  const [profile, another] = [await makeProfile(), await makeProfile()];
+  t.after(() => rm(another, { recursive: true, force: true }));
+  assert.equal(path.dirname(profile), tmpdir());
+  assert.notEqual(profile, another, 'each test has a profile of its own');
+  await expectPathsFitWindows(await plant(profile));
+
+  // The longest name that leaves the index its 259 characters there, and one longer.
+  await expectPathsFitWindows(await plant(path.join(tmpdir(), 'n'.repeat(64))));
+  await assert.rejects(plant(path.join(tmpdir(), 'n'.repeat(65))).then(expectPathsFitWindows),
+    ({ message }) => /could not have made 1 of its files: .* and this one 260: C:\\.*\\index-dir\\the-real-index$/.test(message));
 });
 
 test('a browser run writes its scratch in a folder of its own, removed when it ends; an ended run\'s goes when the next starts, another computer\'s or container\'s stays', async t => {
@@ -442,7 +492,8 @@ test('a browser run writes its scratch in a folder of its own, removed when it e
     const webkitHome = results.webkitEnvironment().CFFIXED_USER_HOME;
     writeFileSync(path.join(os.tmpdir(), 'made-in-the-run'), 'x');
     const owner = readFileSync(path.join(scratch, 'owner'), 'utf8');
-    const during = { scratch, tmpdir: os.tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, webkitHome, made: readdirSync(scratch), owner };
+    const during = { scratch, tmpdir: os.tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, webkitHome, made: readdirSync(scratch), owner,
+      shaderFiles: results.webkitEnvironment().MESA_SHADER_CACHE_DISABLE !== 'true' };
     await teardown();
     process.stdout.write(JSON.stringify({ ...during, left: existsSync(scratch) }));
   `;
@@ -457,6 +508,7 @@ test('a browser run writes its scratch in a folder of its own, removed when it e
   assert.equal(seen.owner, `${machine}.${run.pid}`, 'the run\'s scratch names the runner as its owner');
   for (const name of ['tmpdir', 'TEMP', 'TMP']) assert.equal(seen[name], seen.scratch, `${name}: the run's scratch is its temporary folder`);
   assert.equal(path.dirname(seen.webkitHome), seen.scratch, 'WebKit keeps its website data in the run\'s scratch');
+  assert.equal(seen.shaderFiles, false, 'a browser of the run waits for no disk to compile a shader');
   assert.deepEqual(seen.made.sort(), ['made-in-the-run', 'owner']);
   assert.equal(seen.left, false, 'the run\'s scratch is gone when it ends');
   assert.deepEqual(readdirSync(root).sort(), [

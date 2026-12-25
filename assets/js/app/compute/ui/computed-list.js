@@ -86,6 +86,7 @@ import { showConfirmDialog } from '../../ui/components/confirm-dialog.js';
 import {
   ICONS, createButton, createDisclosure, createEmptyState, createField, createIconButton, createFactList, createInfoTip, createSelect,
 } from '../../ui/components/controls.js';
+import { holdBusy } from '../../ui/components/busy.js';
 import { createResultTable } from '../../ui/components/result-table.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { createDomId } from '../../utils/dom-id.js';
@@ -98,11 +99,14 @@ import { setWorkingSet, typedArrayBytes } from '../../../data/memory-budget.js';
 import { cancel, isCancellation } from '../../../utils/abort.js';
 import { countNoun, formatCount, formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
 import { upperFirst } from '../../../utils/text-case.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { markCell } from '../../ui/modules/cell-pick.js';
 import { resultsMadeBy } from '../computed-value.js';
 import { STATES } from '../results.js';
 import { CELLS_APART_SHORT, againWords } from '../../analysis/shared/cells-taken.js';
-import { diagnosticFileName, tableCsv } from '../diagnostics.js';
+import { untilDrawnOrWaiting } from '../../analysis/shared/plot-render-slot.js';
+import { diagnosticFileName } from '../diagnostic-marks.js';
+import { tableCsv } from '../diagnostics.js';
 import { sameColors, viewColorParts } from '../diagnostic-reads.js';
 import { STRUCTURES } from '../structures.js';
 import { dispatchShowAction } from '../landing.js';
@@ -135,6 +139,9 @@ const STATE_WORDS = Object.freeze({
   [STATES.valuesChanged]: 'values changed',
   [STATES.inputChanged]: 'input changed',
 });
+
+/** What a result that is ready and goes with the visit is called in its place; its details say why. */
+const VISIT_ONLY_WORDS = 'this visit only';
 
 /** What a pushed array is, by what landing does with it (`structures.js` `LANDINGS`). */
 const PUSHED_KINDS = Object.freeze({ embedding: 'Embedding', graph: 'Neighbor graph' });
@@ -288,17 +295,19 @@ export function diagnosticDraws(compute, name) {
  * keys, elements, stale reasons and what Run again asks), so nothing the row
  * shows can change without drawing it again, but what was computed from it:
  * a row reads that when asked (Remove), and only a diagnostic that reads it
- * (`reads.dependants`) is drawn again when it changes; and that it is of
- * other cells than are shown, which a filter being dragged changes at every
- * step: its words are written in place. Beside it, the correction Carry over
- * would compute it again on.
+ * (`reads.dependants`) is drawn again when it changes; that it is of other
+ * cells than are shown, which a filter being dragged changes at every step;
+ * and that it goes with the visit, which ends when the browser's storage
+ * answers, whatever a person has open of it: the words of these two are
+ * written in place. Beside it, the correction Carry over would compute it
+ * again on.
  *
- * @param {{dependants: unknown, otherCells?: unknown} & Record<string, unknown>} row
+ * @param {{dependants: unknown, otherCells?: unknown, visitOnly?: unknown} & Record<string, unknown>} row
  * @param {string|null} [carriedTo] - What the correction made (`X_pca_harmony`); null: it carries this result nowhere
  * @returns {string}
  */
 export function rowDrawnFrom(row, carriedTo = null) {
-  const { dependants: _dependants, otherCells: _otherCells, ...drawnFrom } = row;
+  const { dependants: _dependants, otherCells: _otherCells, visitOnly: _visitOnly, ...drawnFrom } = row;
   return JSON.stringify([drawnFrom, carriedTo]);
 }
 
@@ -308,7 +317,7 @@ export function rowDrawnFrom(row, carriedTo = null) {
  *   showActions: Function, cellActions: Function, carryOver: ReturnType<typeof import('../carry-over.js').createCarryOver>,
  *   followUps: ReturnType<typeof import('../follow-ups.js').createFollowUps>, make: Function}} options.compute
  * @param {{dispatch: Function}} options.actions
- * @param {{subscribe: Function, value: Function}} options.computed - The computed data: its value names each result's root
+ * @param {{subscribe: Function, onLastingChange: Function, value: Function}} options.computed - The computed data: its value names each result's root
  * @param {() => ({subscribe: Function, active?: {steps: Map<string, any>, groups: Map<string, {name: string}>}}|null)} options.getHistory - The open dataset's history, whose steps and moves change what is out of date and whose steps say who added an array
  * @param {{setCellMarker: (key: string, cell: number|null) => void}} options.viewer - The plot, where a result's root is marked
  * @param {{cellIdentity: any, getVarFields: () => Array<any>, getActiveField: () => any, getGeneSample: () => {cells: number}|null, on: (event: string, listener: () => void) => () => void}} options.state -
@@ -696,29 +705,38 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         return pages.reduce((sum, page) => sum + Object.values(page).reduce((part, value) => part + (ArrayBuffer.isView(value) ? typedArrayBytes(value) : 0), 0), 0);
       };
 
-      async function redraw() {
+      /** Read and draw it anew, in the details and in the expanded view; the part is busy until what was read is drawn. */
+      const redraw = () => holdBusy(part, readAndDraw);
+
+      async function readAndDraw() {
         const at = ++asked;
         try {
           const read = await draws.draw(chosen.id, choice);
           if (read.stopped === true || at !== asked || !alive) return;
           const next = read.diagnostic;
-          if (next === null) {
-            // Let go since the details opened: drawn again, it offers Make.
-            void release();
-            panelOf(row)?.replaceChildren(detailsOf(row));
-            return;
-          }
+          // Its values let go since the details opened: the list, which is told of it, draws the row anew with Make once no
+          // press is under way.
+          if (next === null) return;
           drawn = next;
           choice = Object.fromEntries(next.picks.map(pick => [pick.key, pick.value]));
           shownDiagnostics.set(row.id, { chosen: chosen.id, choice, picks: next.picks, notes: next.notes });
           showControls(next);
           setWorkingSet(memoryPart, bytesOf(next.plot));
-          await panel.render({ host, height: previewHeight(next.plot), isCurrent: () => at === asked && alive });
+          // Out of sight (its section or row closed meanwhile) the preview is drawn once it is shown, whenever that is: nothing
+          // is under way until then, and the expanded view does not wait for it.
+          const { waits, drawing } = await untilDrawnOrWaiting(onWaiting => panel.render({
+            host, height: previewHeight(next.plot), isCurrent: () => at === asked && alive, onWaiting,
+          }));
+          if (waits) void drawing.catch(notDrawn);
           if (panel.modal !== null) await panel.redrawExpanded();
         } catch (error) {
-          if (!alive || isCancellation(error)) return;
-          reportActionFailure(error, { category: 'analysis' });
+          notDrawn(error);
         }
+      }
+
+      function notDrawn(error) {
+        if (!alive || isCancellation(error)) return;
+        reportActionFailure(error, { category: 'analysis' });
       }
 
       const plotSelect = createSelect({ name: 'compute-diagnostic-plot', options: details.diagnostics.map(each => ({ value: each.id, label: each.title })) });
@@ -756,6 +774,31 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       }
     }
 
+    /** Lines under a heading of a result's details; nothing where there are none. */
+    function sentences(title, lines) {
+      if (lines.length === 0) return [];
+      const heading = document.createElement('p');
+      heading.className = 'compute-detail-title';
+      heading.textContent = title;
+      const items = document.createElement('ul');
+      items.className = 'compute-detail-lines';
+      for (const line of lines) {
+        const item = document.createElement('li');
+        item.textContent = line;
+        items.append(item);
+      }
+      return [heading, items];
+    }
+
+    /** What to know before relying on a result, written into its part of the details. */
+    function writeRelying(part, details, carriedTo) {
+      part.replaceChildren(...sentences('Before relying on it', [
+        ...details.staleReasons,
+        ...(carriedTo === null ? [] : [`Carry over computes it again on ${carriedTo} and keeps this one; Run again puts the new one in its place.`]),
+        ...details.notes,
+      ]));
+    }
+
     function detailsOf(row, carriedTo) {
       const details = compute.result(row.result);
       const body = document.createElement('div');
@@ -767,25 +810,10 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         heading.textContent = title;
         body.append(heading, createFactList(rows));
       };
-      const sentences = (title, lines) => {
-        if (lines.length === 0) return;
-        const heading = document.createElement('p');
-        heading.className = 'compute-detail-title';
-        heading.textContent = title;
-        const items = document.createElement('ul');
-        items.className = 'compute-detail-lines';
-        for (const line of lines) {
-          const item = document.createElement('li');
-          item.textContent = line;
-          items.append(item);
-        }
-        body.append(heading, items);
-      };
-      sentences('Before relying on it', [
-        ...details.staleReasons,
-        ...(carriedTo === null ? [] : [`Carry over computes it again on ${carriedTo} and keeps this one; Run again puts the new one in its place.`]),
-        ...details.notes,
-      ]);
+      const relying = document.createElement('div');
+      relying.className = 'compute-result-relying';
+      body.append(relying);
+      writeRelying(relying, details, carriedTo);
       rootPart(row);
       diagnosticsPart(row, details, body);
       numbersPart(row, details, body, table);
@@ -810,13 +838,10 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         code.className = 'compute-reference-line';
         code.textContent = details.referenceLine;
         body.append(heading, code);
-        sentences(`Where it differs from ${details.reference}`, details.differsFromReference);
+        body.append(...sentences(`Where it differs from ${details.reference}`, details.differsFromReference));
       }
       return body;
     }
-
-    /** The details panel of a row drawn now, or null. */
-    const panelOf = row => /** @type {HTMLElement|null} */ ([...list.children].find(item => /** @type {HTMLElement} */ (item).dataset.result === row.result)?.querySelector('.compute-result-panel') ?? null);
 
     /** Let go of what a row's open details hold (its plots, its tables, its memory). */
     const releaseRow = id => Promise.all([...(held.get(id) ?? [])].map(release => release()));
@@ -824,8 +849,9 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
     const releaseAll = () => Promise.all([...held.keys()].map(releaseRow));
 
     /**
-     * A row's item, and `sayOthers(apart)`: whether it is of other cells than are shown, said in place of its state
-     * where it is ready, and with how many each is above its open details.
+     * A row's item, and `say(now)`, which writes in place what changes while the row stays (`rowDrawnFrom`). `otherCells`:
+     * whether it is of other cells than are shown, said in place of its state where it is ready, and with how many each is
+     * above its open details. `visitOnly`: why it goes with the visit, said in place of its state too, and in its details.
      */
     function resultItem(row, carriedTo) {
       const item = document.createElement('li');
@@ -845,13 +871,19 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       state.className = 'compute-result-state';
       const others = document.createElement('p');
       others.className = 'compute-result-others';
-      const sayOthers = apart => {
+      const said = { otherCells: row.otherCells, visitOnly: row.visitOnly };
+      const say = (now = said) => {
+        const written = said.visitOnly;
+        const { otherCells: apart, visitOnly } = Object.assign(said, now);
         item.dataset.otherCells = String(apart !== null);
-        state.textContent = apart !== null && row.state === STATES.ready ? CELLS_APART_SHORT : STATE_WORDS[row.state];
+        writeText(state, row.state !== STATES.ready ? STATE_WORDS[row.state]
+          : apart !== null ? CELLS_APART_SHORT : visitOnly !== null ? VISIT_ONLY_WORDS : STATE_WORDS[row.state]);
         others.hidden = apart === null;
         others.textContent = apart === null ? '' : `${apart.sentence} ${againWords(apart, 'Run again takes those.')}`;
+        const relying = visitOnly === written ? null : item.querySelector('.compute-result-relying');
+        if (relying !== null) writeRelying(relying, compute.result(row.result), carriedTo);
       };
-      sayOthers(row.otherCells);
+      say();
       const about = document.createElement('span');
       about.className = 'compute-result-about';
       about.textContent = upperFirst(row.title);
@@ -925,7 +957,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         panel.hidden = !expanded;
       }, { signal: abort.signal });
       item.append(header, panel);
-      return { node: item, sayOthers };
+      return { node: item, say };
     }
 
     function queueItem(run) {
@@ -1006,7 +1038,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           /** @type {HTMLElement|null} */ (target)?.focus({ preventScroll: true });
         }
       }
-      for (const row of rows) items.get(row.id).sayOthers(row.otherCells);
+      for (const { id, otherCells, visitOnly } of rows) items.get(id).say({ otherCells, visitOnly });
       for (const show of colorFields.values()) show();
       list.hidden = rows.length === 0;
       empty.hidden = rows.length > 0 || runs.length > 0;
@@ -1039,10 +1071,10 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       for (const held of followers.values()) for (const follow of [...held]) follow('colors');
     };
     // The view shows other cells: beside its colors, nothing of a result changes but what is said of its cells.
-    const sayAllOthers = () => { for (const [id, item] of items) item.sayOthers(compute.otherCells(id)); };
+    const sayAllOthers = () => { for (const [id, item] of items) item.say({ otherCells: compute.otherCells(id) }); };
     const stops = [
       ...['field:changed', 'visibility:changed', 'colors:changed', 'gene-sample:changed'].map(event => state.on(event, recolored)), state.on('visibility:changed', sayAllOthers),
-      computed.subscribe(drawSoon), compute.queue.subscribe(drawSoon), compute.carryOver.subscribe(drawSoon), compute.followUps.subscribe(drawSoon),
+      computed.subscribe(drawSoon), computed.onLastingChange(drawSoon), compute.queue.subscribe(drawSoon), compute.carryOver.subscribe(drawSoon), compute.followUps.subscribe(drawSoon),
     ];
     const show = () => {
       follow();

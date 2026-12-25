@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectStarted } from './helpers/start.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
@@ -43,8 +43,10 @@ const publishedWarnings = async (page, since) => (await notificationsShown(page,
  * Toasts the user can actually see right now, excluding ones animating out.
  *
  * Every caller reads this immediately rather than through a retrying matcher:
- * a warning auto-dismisses after five seconds, so a retrying "exactly one"
- * assertion would eventually be satisfied by a stack of three draining away.
+ * a warning auto-dismisses after five seconds, so a retrying assertion would
+ * eventually be satisfied by a stack of three draining away. None can ask for
+ * exactly one either: on a slow machine the toast is gone by the time it is
+ * read, and `publishedWarnings` holds that it was shown.
  */
 const visibleMissingGraphToasts = page => page.locator(
   '#notification-center .notification-warning:not(.notification-exit)',
@@ -52,7 +54,7 @@ const visibleMissingGraphToasts = page => page.locator(
 
 async function openPreparedDataset(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
+  await expectStarted(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
@@ -117,7 +119,7 @@ test(
     await expect.poll(() => publishedWarnings(page, since)).toEqual([
       MISSING_GRAPH_MESSAGE,
     ]);
-    expect(await visibleMissingGraphToasts(page)).toBe(1);
+    expect(await visibleMissingGraphToasts(page)).toBeLessThanOrEqual(1);
 
     // Every Alt+click asks the renderer for the same absent capability again.
     const points = await findCellPoints(page, 3);
@@ -166,7 +168,7 @@ test(
         MISSING_GRAPH_MESSAGE,
         MISSING_GRAPH_MESSAGE,
       ]);
-      expect(await visibleMissingGraphToasts(page)).toBe(1);
+      expect(await visibleMissingGraphToasts(page)).toBeLessThanOrEqual(1);
 
       // ...and it is once per generation on the new dataset too.
       const nextPoints = await findCellPoints(page, 2);

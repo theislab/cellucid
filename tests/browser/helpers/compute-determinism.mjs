@@ -162,6 +162,19 @@ async function oneResult(context, page, configuration, inPage, id) {
   return single.map(resultOf);
 }
 
+/**
+ * What the page's pool has sent and not had an answer to, said of a test that failed: a run that never ends names no
+ * worker itself (`worker-pool.js` `unanswered`).
+ */
+async function sayUnanswered({ page }, testInfo) {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  const said = await page.evaluate(async () => (await import('/assets/js/app/worker-pool/worker-pool.js')).getWorkerPool().unanswered()).then(
+    left => (left.length === 0 ? 'every worker has answered' : `not answered: ${JSON.stringify(left)}`),
+    error => `not known, the page does not say: ${error.message}`,
+  );
+  console.log(`[pool] ${testInfo.title}: ${said}`);
+}
+
 /** By section of the record, what runs in the page and the title. */
 const SECTION_RUNS = Object.freeze({
   runs: { inPage: programRuns, title: 'each kernel program gives one result on one worker and on eight' },
@@ -181,6 +194,7 @@ export function determinismTests(test, specUrl) {
   const { inPage, title } = SECTION_RUNS[section];
   test.describe(`${title}, ${configuration.title}`, () => {
     test.use(DEVICE);
+    test.afterEach(sayUnanswered);
     for (const id of ids) {
       test(id, async ({ context, page }, testInfo) => {
         const record = await recordFile(testInfo, section, `${id}@${configuration.name}`);

@@ -3,9 +3,10 @@
  *
  * A page still loading something of its own when the connection goes reports
  * that load's failure, as it should, beside whatever the spec is about: the
- * analysis tools the page imports as it starts (hundreds of files that keep
- * arriving long after the first view on a loaded machine; WebKit reports
- * "Importing a module script failed") or a read of the opening still under
+ * code the page imports as it starts, the analysis tools and Compute's
+ * engine (hundreds of files that keep arriving long after the first view on
+ * a loaded machine; WebKit reports "Importing a module script failed") or a
+ * read of the opening still under
  * way (its gene list, a tree its frames asked for).
  *
  * `goOffline` waits, on every page of the context that runs the app, for what

@@ -99,7 +99,7 @@ import { promisify } from 'node:util';
 import { expect, test } from './helpers/test.mjs';
 import { runMeasured, timeHeldToPrice, watchFrames } from './helpers/compute-run-measure.mjs';
 import { HALVES_SKIP, labelAccuracy, writeHalves } from './helpers/dataset-halves.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { SAMPLES, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { openDrawing } from './helpers/drawing-gestures.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
@@ -110,7 +110,9 @@ import { nextSaveEnd } from './helpers/anndata-copy-file.mjs';
 import { answerFolderPicker, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
 import { SUO_CELLS as CELLS, SUO_STORE, openSuo, openSuoFolder, requestMsDriven, serveSuo } from './helpers/suo-sample.mjs';
 import { bytesOfKind, watchThreads } from './helpers/thread-memory.mjs';
+import { whenNotified } from './helpers/what-pages-said.mjs';
 import { LEIDEN } from '../../assets/js/app/compute/methods/leiden.js';
+import { SCORE_GENES } from '../../assets/js/app/compute/methods/score-genes.js';
 import { STATED_REQUEST_MOST_MS, STATED_REQUEST_MS } from '../../assets/js/app/compute/price.js';
 import { CUT_CLEAN_SHARE, CUT_LADDER, CUT_REFINE_RUNGS } from '../../assets/js/app/compute/ui/gestures/cut.js';
 import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
@@ -289,9 +291,6 @@ async function watchGang(threads) {
     return sampling;
   };
 }
-
-/** Every action asked of the page so far is done, with what it reads on the way. */
-const whenActionsDone = page => page.evaluate(() => window._cellucidActions.idle());
 
 /** Dispatch one action in the page and wait for it: its outcome. */
 const act = (page, type, params) => page.evaluate(async ([actionType, actionParams]) => (await window._cellucidActions.dispatch(actionType, actionParams)).outcome ?? {}, [type, params]);
@@ -814,9 +813,9 @@ const SUO_LATENT = 'scanvi';
 const SUO_REFERENCE = 'LVL2';
 /** Leiden's ladder, as its form offers it (its `resolutions` preset). */
 const LADDER = LEIDEN.options.entry('resolutions').preset.value;
-/** The genes a gene score reads, and its flavours. */
+/** The genes a gene score reads, and every flavour the method offers. */
 const SCORED_GENES = 100;
-const SCORE_FLAVORS = Object.freeze(['module', 'mean', 'median', 'mean_z', 'ucell']);
+const SCORE_FLAVORS = SCORE_GENES.options.entry('flavor').choices.map(({ value }) => value);
 /** An alpha at which label spreading's changes never fall under its stop: a run of its most steps, which its price is of. */
 const MOST_STEPS_ALPHA = 0.99;
 
@@ -1325,7 +1324,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         const written = await watchFrames(page, 'the save into the folder', async () => {
           await question.getByRole('button', { name: 'Save into the folder' }).click();
           await ended();
-          await expect(page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ added/ })).toHaveCount(1);
+          await whenNotified(page, /Saved into suo\.zarr: \d+ added/);
         });
         const save = { ...written, ms: planMs + written.ms, planMs, writeMs: written.ms };
         const record = {

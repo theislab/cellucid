@@ -37,6 +37,7 @@ import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes
 import { ContractError, InternalError } from '../assets/js/utils/errors.js';
 import { DataSourceError } from '../assets/js/data/data-source.js';
 import { DATA_LOAD_METHODS } from '../assets/js/app/data-load-methods.js';
+import { relativePath } from '../scripts/lib/relative-path.mjs';
 import { runHeadScript } from './helpers/head-script.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -254,12 +255,12 @@ test('only the bootstrap, the code-load watch and the tracker call gtag', async 
   // A rule over the whole tree: everything else reaches analytics through the tracker, which validates it.
   const gtagCallers = [];
   for (const file of await listModules(JS_ROOT)) {
-    if (/\bwindow\.gtag\(/.test(await readFile(file, 'utf8'))) gtagCallers.push(path.relative(JS_ROOT, file));
+    if (/\bwindow\.gtag\(/.test(await readFile(file, 'utf8'))) gtagCallers.push(relativePath(JS_ROOT, file));
   }
   assert.deepEqual(gtagCallers.sort(), [
-    path.join('analytics', 'tracker.js'),
-    path.join('app', 'ui', 'core', 'code-load-watch.js'),
-    path.join('app', 'ui', 'core', 'ga-init.js'),
+    'analytics/tracker.js',
+    'app/ui/core/code-load-watch.js',
+    'app/ui/core/ga-init.js',
   ].sort());
 });
 
@@ -274,7 +275,7 @@ async function productionTracker(instance) {
   const listeners = new Map();
   globalThis.window = {
     cellucidAnalyticsEnabled: true,
-    location: { href: 'https://www.cellucid.com/', search: '' },
+    location: { href: 'https://app.cellucid.com/', search: '' },
     innerWidth: 1440,
     matchMedia: () => ({ matches: false }),
     gtag: (...call) => calls.push(call),
@@ -377,19 +378,20 @@ test('the code-load watch reports one schema-valid failure, only on production',
   // `failure` is how the graph fails, as the boot script hands it over
   // (`cellucid-code-load-failed`): a file that did not download (a fetch
   // TypeError), or code that did not run (a link SyntaxError).
-  const run = (enabled, search, failure) => {
+  const run = async (enabled, search, failure) => {
     const calls = [];
     let listener = null;
     const root = { dataset: {} };
     const context = runHeadScript('app/ui/core/code-load-watch.js', {
       URL,
       URLSearchParams,
-      // The build check after a failure finds no connection here.
+      AbortSignal,
+      // The build check before a failure is said finds no connection here.
       fetch: () => Promise.reject(new TypeError('offline')),
-      location: { origin: 'https://www.cellucid.com', pathname: '/' },
+      location: { origin: 'https://app.cellucid.com', pathname: '/' },
       document: {
         readyState: 'loading',
-        baseURI: 'https://www.cellucid.com/',
+        baseURI: 'https://app.cellucid.com/',
         documentElement: root,
         getElementById: () => null,
         querySelector: () => null,
@@ -404,17 +406,17 @@ test('the code-load watch reports one schema-valid failure, only on production',
     });
     const error = vm.runInContext(
       failure === 'download'
-        ? "new TypeError('Failed to fetch dynamically imported module: https://www.cellucid.com/assets/page/main.ABCDEFGH.js')"
+        ? "new TypeError('Failed to fetch dynamically imported module: https://app.cellucid.com/assets/page/main.ABCDEFGH.js')"
         : "new SyntaxError(\"The requested module './x.js' does not provide an export named 'y'\")",
       context
     );
-    const event = { detail: { entry: 'https://www.cellucid.com/assets/page/main.ABCDEFGH.js', error } };
-    listener(event);
-    listener(event);
+    const event = { detail: { entry: 'https://app.cellucid.com/assets/page/main.ABCDEFGH.js', error } };
+    await listener(event);
+    await listener(event);
     return calls;
   };
   for (const failure of ['download', 'run']) {
-    const production = run(true, '?remote=http%3A%2F%2F10.1.2.3&dataset=x', failure);
+    const production = await run(true, '?remote=http%3A%2F%2F10.1.2.3&dataset=x', failure);
     assert.equal(production.length, 1, failure);
     const [[command, name, params]] = production;
     assert.equal(command, 'event');
@@ -425,6 +427,6 @@ test('the code-load watch reports one schema-valid failure, only on production',
       error_code: 'CODE_LOAD_FAILED',
       error_name: 'Error',
     });
-    assert.deepEqual(run(false, '', failure), []);
+    assert.deepEqual(await run(false, '', failure), []);
   }
 });

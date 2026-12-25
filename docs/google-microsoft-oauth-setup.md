@@ -53,7 +53,7 @@ consoles are the owner's to open.
 3. **APIs & Services → Credentials → Create credentials → API key**, named
    "Cellucid web", no service account:
    - Application restrictions: **Websites**:
-     `https://www.cellucid.com/*`, `http://127.0.0.1:8765/*`,
+     `https://app.cellucid.com/*`, `http://127.0.0.1:8765/*`,
      `http://localhost:8765/*`, `https://docs.google.com/*` (the Picker
      needs this one).
    - API restrictions: **Google Drive API** and **Google Picker API**.
@@ -61,9 +61,9 @@ consoles are the owner's to open.
 4. **Google Auth Platform → Get started**: app name **Cellucid**, a support
    email, audience **External**, a contact email.
 5. **Branding**: no logo (a logo forces a brand review), home page
-   `https://www.cellucid.com`, privacy policy
-   `https://www.cellucid.com/privacy.html`, terms of service
-   `https://www.cellucid.com/terms.html`, authorized domain `cellucid.com`, a
+   `https://app.cellucid.com`, privacy policy
+   `https://app.cellucid.com/privacy.html`, terms of service
+   `https://app.cellucid.com/terms.html`, authorized domain `cellucid.com`, a
    developer contact.
 6. **Data Access**: add the one scope
    `https://www.googleapis.com/auth/drive.file`, listed under non-sensitive
@@ -72,7 +72,7 @@ consoles are the owner's to open.
    there is no app verification and no user cap; *Testing* admits listed test
    users only, for 7 days.
 8. **Clients → Create client → Web application**, named "Cellucid web":
-   - Authorized JavaScript origins: `https://www.cellucid.com`,
+   - Authorized JavaScript origins: `https://app.cellucid.com`,
      `http://127.0.0.1:8765`, `http://localhost:8765`, no trailing `/`.
    - No redirect URIs (the popup token model needs none). The sign-in runs
      in a window of the site's own, `assets/auth/google.html`, at the same
@@ -128,7 +128,7 @@ Google Drive API → Quotas** after launch.
      accounts** (older label: "Accounts in any organizational directory … and
      personal Microsoft accounts").
    - Redirect URI: platform **Single-page application**, value
-     `https://www.cellucid.com/assets/auth/callback.html`.
+     `https://app.cellucid.com/assets/auth/callback.html`.
 3. **Authentication**:
    - Add the single-page application redirect URI
      `http://localhost/assets/auth/callback.html` (Microsoft ignores the port
@@ -145,9 +145,9 @@ Google Drive API → Quotas** after launch.
    `Files.ReadWrite…`, no application permissions, and no admin consent for
    your own tenant; `Files.Read.All` is asked for only when a work account
    opens a colleague's file.
-5. **Branding & properties**: home page `https://www.cellucid.com`, terms of
-   service `https://www.cellucid.com/terms.html`, privacy statement
-   `https://www.cellucid.com/privacy.html`; a logo is optional.
+5. **Branding & properties**: home page `https://app.cellucid.com`, terms of
+   service `https://app.cellucid.com/terms.html`, privacy statement
+   `https://app.cellucid.com/privacy.html`; a logo is optional.
 6. Copy the **Application (client) ID** into `microsoft.clientId` (not the
    directory or object ID).
 7. **Publisher verification** (optional, for work accounts): verify the custom
@@ -215,7 +215,7 @@ signs in in a hidden window and closes it before the callback is reached
    folder grants its files (folders are refused either way).
 4. Google: whether a ranged `files.get?alt=media` counts 5 or 200 quota units
    (Cloud console metrics), and the egress counter.
-5. Google: a public file opens with no sign-in on www.cellucid.com, and is
+5. Google: a public file opens with no sign-in on app.cellucid.com, and is
    refused with the referrer restriction from another origin.
 6. Microsoft: `/shares/{id}/driveItem` with `Files.Read` alone and `Prefer:
    redeemSharingLink`. Personal accounts: done 2026-10-25 (a file shared only

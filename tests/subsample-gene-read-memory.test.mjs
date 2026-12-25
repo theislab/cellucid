@@ -33,10 +33,9 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import v8 from 'node:v8';
-import vm from 'node:vm';
 import { deflateSync } from 'node:zlib';
 
+import { collectGarbage } from './helpers/collect-garbage.mjs';
 import { annData, array, dataFrame, group, strings, zarrEntries } from './helpers/anndata-store.mjs';
 import { memoryStore, openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
@@ -140,10 +139,6 @@ function slowLink() {
   return { readsAhead: false, mergeGapBytes: snapshot.mergeGapBytes, roundTripBytes: snapshot.roundTripBytes, snapshot: () => snapshot, watchProtocol() {} };
 }
 
-// A full collection on demand: the last-resort one sweeps ArrayBuffers before it returns.
-v8.setFlagsFromString('--expose-gc');
-const collectGarbage = vm.runInNewContext('gc');
-
 /** The thread's JavaScript heap and ArrayBuffer bytes now, garbage not yet collected included. */
 function heldBytes() {
   const usage = process.memoryUsage();
@@ -152,7 +147,7 @@ function heldBytes() {
 
 /** The thread's JavaScript heap and ArrayBuffer bytes still reachable now. */
 function liveBytes() {
-  collectGarbage({ type: 'major', execution: 'sync', flavor: 'last-resort' });
+  collectGarbage();
   return heldBytes();
 }
 

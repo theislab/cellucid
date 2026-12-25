@@ -26,8 +26,9 @@
  * a condition again after each turn of the event loop and gives up after a
  * set number of them. A turn takes microseconds where nothing else runs, and
  * a hash or a read on another thread takes as long as the machine makes it,
- * so the number says nothing (`helpers/until.mjs` is the wait to use). A
- * loop of turns that asks nothing ("let what is queued run") is not one.
+ * so the number says nothing (`helpers/until.mjs` is the wait to use). The
+ * turn may be a function of the same file. A loop of turns that asks nothing
+ * ("let what is queued run") is not one.
  *
  * @module tests/helpers/fixed-waits
  */
@@ -178,6 +179,9 @@ export function findFixedWaits(source) {
 const FOR_LOOP = /\bfor\s*\(/g;
 /** A turn of the event loop awaited: `setImmediate`, or a timer of no delay. */
 const TURN = /\bawait\s+new\s+Promise\s*\((?:[^;]*?\bsetImmediate\b|[^;]*?\bsetTimeout\s*\([^,;]*(?:,\s*0+\s*)?\))/;
+/** A function of the file that is a turn: `async function nextTask() { await new Promise(…); }`, `const tick = () => new Promise(…)`. */
+const TURN_NAMED =
+  /\b(?:function\s+([\w$]+)\s*\(\s*\)\s*\{\s*(?:return|await)\s+|const\s+([\w$]+)\s*=\s*(?:async\s*)?\(\s*\)\s*=>\s*(?:\{\s*(?:return|await)\s+)?)new\s+Promise\s*\(\s*\(?[\w$]+\)?\s*=>\s*(?:setImmediate\s*\(|setTimeout\s*\([^,;)]*(?:,\s*0+\s*)?\))/g;
 /** A counter held to a number written in the code: `turn < 200`, `left > 0`. */
 const COUNTED = /[\w$]\s*[<>]=?\s*[\d_]+(?![\w$.])/;
 
@@ -206,6 +210,8 @@ export function findCountedWaits(source) {
   const text = withoutCommentLines(source);
   const lines = source.split('\n');
   const found = [];
+  const named = [...text.matchAll(TURN_NAMED)].map(([, declared, held]) => (declared ?? held).replace(/\$/g, '\\$'));
+  const turned = named.length === 0 ? null : new RegExp(`\\bawait\\s+(?:${named.join('|')})\\s*\\(`);
   for (const match of text.matchAll(FOR_LOOP)) {
     const open = match.index + match[0].length - 1;
     const close = closingParenthesis(text, open);
@@ -213,7 +219,7 @@ export function findCountedWaits(source) {
     const parts = text.slice(open + 1, close - 1).split(';');
     if (parts.length !== 3) continue;
     const body = statementAt(text, close);
-    if (!TURN.test(body)) continue;
+    if (!TURN.test(body) && !turned?.test(body)) continue;
     const asked = parts[1].split(/&&|\|\|/);
     const counted = asked.some(part => COUNTED.test(part));
     const leaves = /\bif\s*\([^\n]*\)\s*\{?\s*(?:return|break)\b/.test(body);

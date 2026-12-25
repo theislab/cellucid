@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 
 import { indexOf } from '../../assets/js/app/compute/computed-value.js';
-import { diagnosticsOf } from '../../assets/js/app/compute/diagnostics.js';
+import { diagnosticsOf } from '../../assets/js/app/compute/diagnostic-marks.js';
 import { methodOf } from '../../assets/js/app/compute/methods/index.js';
 import { resultName } from '../../assets/js/app/compute/results.js';
 import { openGenesOf } from './cite-state.mjs';
