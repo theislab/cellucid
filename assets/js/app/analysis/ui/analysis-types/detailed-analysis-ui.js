@@ -1357,6 +1357,8 @@ export class DetailedAnalysisUI extends FollowingAnalysisUI {
     // Large pages' summary and tests are computed by the analysis workers.
     if (modal._statsContent || modal._annotationsContent) {
       await preparePageStatistics(pageData, config.dataSource.type);
+      // Made anew once a press that began on them has ended.
+      await this._afterPress();
       if (
         !this._isCurrentAnalysisRequest(requestId) ||
         this._modal !== modal

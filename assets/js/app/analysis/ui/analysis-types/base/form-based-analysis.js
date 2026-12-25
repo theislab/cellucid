@@ -2968,12 +2968,22 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     if (!isCurrent()) return false;
 
     await this._renderModalPlot(modal._plotContainer, { isCurrent, modal, result });
+    return this._drawBesidePlot(modal, isCurrent);
+  }
+
+  /**
+   * What stands beside the expanded view's plot: its facts and files, and its
+   * table. The plot before them took its time, so a press may have begun on
+   * them meanwhile: they are made anew once it has ended (`_afterPress`).
+   * @param {Object} modal
+   * @param {() => boolean} isCurrent - Whether they are still wanted
+   * @returns {Promise<boolean>} False when they are not
+   * @protected
+   */
+  async _drawBesidePlot(modal, isCurrent) {
+    await this._afterPress();
     if (!isCurrent()) return false;
-
-    // Render summary stats (bottom left)
     this._renderModalStats(modal._statsContent);
-
-    // Render statistical annotations (bottom right)
     this._renderModalAnnotations(modal._annotationsContent);
     return true;
   }
@@ -3423,18 +3433,14 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     // Update modal plot (if open)
     if (this._modal !== null) {
       const modal = this._modal;
+      const isCurrent = () => (
+        !this._isDestroyed &&
+        this._modal === modal &&
+        this._lastResult === result &&
+        revision === this._optionRenderRevision
+      );
       try {
-        const committed = await this._renderModalPlot(modal._plotContainer, {
-          modal,
-          result,
-          options: requestedOptions,
-          isCurrent: () => (
-            !this._isDestroyed &&
-            this._modal === modal &&
-            this._lastResult === result &&
-            revision === this._optionRenderRevision
-          )
-        });
+        const committed = await this._renderModalPlot(modal._plotContainer, { modal, result, options: requestedOptions, isCurrent });
         if (committed === null) return;
         if (!(modal._statsContent instanceof HTMLElement)) {
           throw new ContractError('analysis-modal-element', 'Analysis modal must provide the _statsContent element');
@@ -3442,8 +3448,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         if (!(modal._annotationsContent instanceof HTMLElement)) {
           throw new ContractError('analysis-modal-element', 'Analysis modal must provide the _annotationsContent element');
         }
-        this._renderModalStats(modal._statsContent);
-        this._renderModalAnnotations(modal._annotationsContent);
+        if (!await this._drawBesidePlot(modal, isCurrent)) return;
       } catch (error) {
         await throwAfterModalCleanup(
           this,

@@ -439,7 +439,7 @@ export function createAnalysisModal(options = {}) {
   modal._annotationsContent = annotationsContent;
   modal._title = title;
   modal._status = status;
-  // The region every expanded-view render replaces (plot, stats, annotations).
+  // The plot and its options, busy while an expanded view is drawn; the statistics are beside it.
   modal._body = body;
 
   // A pane not offered is offered again the moment something is drawn into

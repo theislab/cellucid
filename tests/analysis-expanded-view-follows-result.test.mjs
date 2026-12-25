@@ -10,7 +10,9 @@
  * refreshes the open overlay; were each mode to assign `_lastResult` inline,
  * the overlay would stay bound to the result current when it opened and there
  * would be nowhere for a refresh to live. Detailed analysis refreshes its open
- * modal itself (`detailed-analysis-ui.js` `_updateModal`).
+ * modal itself (`detailed-analysis-ui.js` `_updateModal`). What stands beside
+ * the plot is made anew only once a press on it has ended, or the press would
+ * do nothing (`ui/core/press-hold.js`).
  */
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -22,9 +24,11 @@ import {
 } from '../assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js';
 import { SIGNATURE_OPTIONS } from '../assets/js/app/analysis/options/signature-options.js';
 import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
+import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { closeModal } from '../assets/js/app/analysis/ui/components/modal.js';
+import { pressUnderWay } from '../assets/js/app/ui/core/press-hold.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
-import { settleMicrotasks, waitFor, withControlledTimers, withFakeDOM } from './helpers/fake-analysis-modal-dom.mjs';
+import { deferred, settleMicrotasks, waitFor, withControlledTimers, withFakeDOM } from './helpers/fake-analysis-modal-dom.mjs';
 import { noticeCards } from './helpers/recorded-notices.mjs';
 
 const ANALYSIS_TYPES_DIR = new URL(
@@ -217,6 +221,89 @@ test('an option of the plot chosen while the overlay is drawn draws it, and the 
       assert.deepEqual([current, beside], [[true, false], []]);
       assert.equal(ui._modal === null, false, 'the overlay stays open');
       const closing = closeModal(ui._modal);
+      await settleMicrotasks();
+      runAllTimers();
+      await closing;
+    });
+  });
+});
+
+test('a button beside the plot that is pressed while the plot is drawn stands until the press has ended: a new result, an option of the plot, Detailed analysis, the group Marker genes lists', { concurrency: false }, async t => {
+  observeNoMutations(t);
+  assert.equal(PlotRegistry.register({ id: RESULT_B.plotType, name: 'A plot', supportedTypes: ['continuous_obs'], render: () => {}, exportCSV: () => ({ rows: [], columns: [] }) }), true);
+  t.after(() => PlotRegistry.unregister(RESULT_B.plotType));
+  await withControlledTimers(async ({ runAllTimers }) => {
+    await withFakeDOM(async ({ document }) => {
+      document.head = document.createElement('head');
+      document.getElementById = () => null;
+      const view = Object.assign(new EventTarget(), document.defaultView, { setTimeout: callback => setImmediate(callback) });
+      document.defaultView = view;
+      const ui = publisher();
+      delete ui._renderExpandedViewContent;
+      ui._lastResult = RESULT_A;
+      ui._optionRenderRevision = 0;
+      ui._renderModalOptions = () => {};
+      ui._renderModalStats = () => {};
+      ui._renderModalAnnotations = container => container.replaceChildren(document.createElement('button'));
+      let plot = null;
+      const drawPlot = async () => { await plot?.promise; return {}; };
+      ui._renderModalPlot = drawPlot;
+      const opening = ui._openExpandedView();
+      await settleMicrotasks();
+      runAllTimers();
+      await opening;
+      const modal = ui._modal;
+      // Presses are followed from the first who asks: on the page, long before.
+      pressUnderWay(modal._body);
+
+      /** Whether the button pressed while `land` draws its plot (without one: just before it) stands as it was at the end of the press, and once all is drawn. */
+      const pressed = async (land, { drawsPlot = true } = {}) => {
+        const button = document.createElement('button');
+        modal._annotationsContent.replaceChildren(button);
+        const stands = () => modal._annotationsContent.children.length === 1 && modal._annotationsContent.children[0] === button;
+        const send = type => view.dispatchEvent(Object.defineProperties(new Event(type), {
+          target: { value: button }, button: { value: 0 }, isPrimary: { value: true }, pointerId: { value: 1 },
+        }));
+        plot = deferred();
+        if (!drawsPlot) send('pointerdown');
+        const landing = land();
+        await settleMicrotasks();
+        if (drawsPlot) send('pointerdown');
+        plot.resolve();
+        for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+        const during = stands();
+        send('click');
+        await landing;
+        return [during, stands()];
+      };
+      assert.deepEqual(await pressed(() => ui._publishAnalysisResult({ ...RESULT_B })), [true, false], 'a new result');
+      assert.deepEqual(await pressed(() => ui._rerenderAfterOptionChange(ui._optionRenderRevision, { showBox: false })), [true, false], 'an option of the plot');
+
+      const detailed = new DetailedAnalysisUI({ comparisonModule: {}, dataLayer: {} });
+      // Its statistics' table is not what is asked here.
+      const overlay = { _body: modal._body, _statsContent: null, _annotationsContent: modal._annotationsContent };
+      detailed._modal = overlay;
+      detailed._renderModalHeading = () => {};
+      detailed._isCurrentAnalysisRequest = () => true;
+      detailed._plotPanel.slotOf = () => ({ waitForCommittedLeases: async () => {} });
+      detailed._plotPanel.paint = drawPlot;
+      const committed = Object.freeze({
+        config: { dataSource: { type: 'categorical_obs', variable: 'cell_type' }, pages: ['page-a'], plotType: 'barplot', plotOptions: {} },
+        pageData: [{ pageId: 'page-a', pageName: 'A', cellCount: 2, values: ['T', 'B'], variableInfo: { name: 'cell_type' } }],
+        options: { groupBy: '', splitBy: '' },
+        layoutEngine: {},
+      });
+      assert.deepEqual(await pressed(() => detailed._redrawModal(overlay, committed, 1)), [true, false], 'Detailed analysis');
+      detailed._modal = null;
+
+      const { _renderModalStats, _renderModalAnnotations } = ui;
+      const markers = Object.assign(Object.create(GenesPanelUI.prototype), { _modal: modal, _selectedGroupId: 'T', _notifications: noticeCards(), _renderModalStats, _renderModalAnnotations });
+      assert.deepEqual(await pressed(() => {
+        assert.equal(markers._prepareViewParams({ group: null })(), true);
+        return Promise.all([...markers._interactiveTasks ?? []]);
+      }, { drawsPlot: false }), [true, false], 'the group Marker genes lists');
+
+      const closing = closeModal(modal);
       await settleMicrotasks();
       runAllTimers();
       await closing;

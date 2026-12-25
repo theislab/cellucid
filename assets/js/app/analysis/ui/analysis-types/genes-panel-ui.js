@@ -1079,7 +1079,8 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       if (rest.group !== undefined && groupId !== this._selectedGroupId) {
         this._selectedGroupId = groupId;
         changed = true;
-        if (this._modal?._annotationsContent) this._renderModalAnnotations(this._modal._annotationsContent);
+        const modal = this._modal;
+        if (modal?._annotationsContent) void this._trackInteractiveTask(this._drawBesidePlot(modal, () => this._modal === modal), 'Marker genes view');
       }
       if (rest.heatmap !== undefined) {
         const next = { ...this._heatmap, ...rest.heatmap };

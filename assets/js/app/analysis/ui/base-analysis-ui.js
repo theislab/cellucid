@@ -1390,7 +1390,8 @@ export class BaseAnalysisUI {
    * @protected
    */
   _afterPress() {
-    const scopes = [this._container, this._modal?._body].filter(scope => scope != null && pressUnderWay(scope));
+    const { _body, _statsContent, _annotationsContent } = this._modal ?? {};
+    const scopes = [this._container, _body, _statsContent, _annotationsContent].filter(scope => scope != null && pressUnderWay(scope));
     if (scopes.length === 0) return null;
     return (async () => {
       for (const scope of scopes) await pressEnded(scope);
