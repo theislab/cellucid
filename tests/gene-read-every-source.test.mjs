@@ -49,7 +49,7 @@ import './helpers/fake-host-socket.mjs';
 import { DEFAULT_PROVIDERS, ProviderRegistry } from '../assets/js/data/sources/registry.js';
 import { CENSUS_BUCKET_URL } from '../assets/js/data/sources/providers/cellxgene.js';
 import { createDriveProvider } from '../assets/js/data/sources/providers/gdrive.js';
-import { createOneDriveProvider, shareIdOf } from '../assets/js/data/sources/providers/onedrive.js';
+import { createOneDriveProvider } from '../assets/js/data/sources/providers/onedrive.js';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 import { undoLater } from './helpers/teardown.mjs';
 import { onClock, virtualTime } from './helpers/virtual-time.mjs';

@@ -115,7 +115,6 @@ test('a custom property a script sets, and one a stylesheet registers, is read b
 });
 
 test('the lengths published to several parts of the page are set on every element whose rule reads one', async () => {
-  const set = await propertiesScriptsSet();
   const registered = await propertiesRegistered();
   for (const name of PUBLISHED) {
     assert.equal(registered.get(name), false, `${name} is registered as one that does not inherit`);

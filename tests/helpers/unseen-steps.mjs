@@ -33,6 +33,10 @@
  *   is kept a moment later, and the next visit finds the page without it.
  * - `unawaited`: an assertion that asks until it holds, without `await`: the
  *   test goes on beside it, and its failure is nobody's.
+ * - `thrown`: an `expect.poll(…)` whose question reads a property of what
+ *   `find` or `findLast` looks for (`steps.findLast(…).label`). While it is not
+ *   there the question throws, and a poll ends at the first throw: it does not
+ *   ask again.
  *
  * What is found is meant to be a fault, so the scan misses rather than guesses:
  * - only steps of one block are compared, and a step the scan does not know (a
@@ -63,6 +67,8 @@ const WINDOW_CHANGES = new Set(['setViewportSize', 'emulateMedia']);
 const LEAVING = new Set(['reload', 'goto']);
 /** What comes once, and is missed by who begins to wait after it. */
 const COMING = new Set(['waitForEvent', 'waitForRequest', 'waitForResponse']);
+/** What gives undefined where nothing is found. */
+const LOOKING = new Set(['find', 'findLast']);
 
 /** A locator's one-time reads, each with the assertion that asks until it holds. */
 export const READ_ONCE = Object.freeze({
@@ -132,7 +138,7 @@ function holdsWhileClosed(call, expectation) {
  *
  * @param {string} file - The file's name, for the parser
  * @param {string} text
- * @returns {{kind: 'escape'|'read'|'place'|'decided'|'undone'|'late'|'left'|'unawaited', line: number, text: string, instead: string}[]}
+ * @returns {{kind: 'escape'|'read'|'place'|'decided'|'undone'|'late'|'left'|'unawaited'|'thrown', line: number, text: string, instead: string}[]}
  */
 export function findUnseenSteps(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -145,11 +151,16 @@ export function findUnseenSteps(file, text) {
   // The pages of the file and the names declared as a part of something else it names (`const save = dialog.getByRole(…)`).
   const isPage = name => /^(page|\w*Page)$/.test(name);
   const parts = new Set();
+  /** The functions declared by a name, which a poll may be given. */
+  const functions = new Map();
   const withinSomething = chain => {
     const { name, calls } = rootOf(chain);
     return name !== null && !isPage(name) && (calls > 0 || parts.has(name));
   };
   const collect = node => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined && ts.isFunctionLike(node.initializer)) {
+      functions.set(node.name.text, node.initializer);
+    }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined && withinSomething(node.initializer)) parts.add(node.name.text);
     ts.forEachChild(node, collect);
   };
@@ -209,6 +220,16 @@ export function findUnseenSteps(file, text) {
     return expectation !== null && holdsWhileClosed(call, expectation);
   };
 
+  /** Finds in a poll's question each property read of what is looked for, as if it were always found. */
+  const asked = new Set();
+  const inQuestion = node => {
+    if (ts.isPropertyAccessExpression(node) && node.questionDotToken === undefined && ts.isCallExpression(node.expression)
+      && LOOKING.has(methodOf(node.expression)) && node.expression.arguments[0] !== undefined && ts.isFunctionLike(node.expression.arguments[0])) {
+      add('thrown', node.name, `?.${node.name.text}, which is undefined until it is there: the poll asks again`);
+    }
+    ts.forEachChild(node, inQuestion);
+  };
+
   const inBlock = statements => statements.forEach((statement, index) => {
     const previous = index > 0 ? statements[index - 1] : null;
     const pressed = previous === null ? null : pressOf(previous);
@@ -250,6 +271,13 @@ export function findUnseenSteps(file, text) {
   });
   const visit = node => {
     if (ts.isBlock(node) || ts.isSourceFile(node)) inBlock(node.statements);
+    if (ts.isCallExpression(node) && methodOf(node) === 'poll' && node.expression.expression.getText(source) === 'expect' && node.arguments[0] !== undefined) {
+      const given = ts.isIdentifier(node.arguments[0]) ? functions.get(node.arguments[0].text) : node.arguments[0];
+      if (given !== undefined && !asked.has(given)) {
+        asked.add(given);
+        inQuestion(given);
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(source);

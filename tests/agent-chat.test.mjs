@@ -23,7 +23,7 @@ import { conversationMarkdown, turnNoteOf } from '../assets/js/app/agent/chat/ex
 import { readSuggestionFacts, suggestionsFor } from '../assets/js/app/agent/chat/suggestions.js';
 import {
   registerStepRevealer, registerTurnLink, revealStep, revealTurn, subscribeTurns, turnSteps, turnsChanged,
-  undoAgentTurn, turnUndoPlan as historyTurnUndoPlan,
+  undoAgentTurn,
 } from '../assets/js/app/agent/history-link.js';
 import { CHARS_PER_TOKEN, estimateTokens, overflows, summaryInputOf } from '../assets/js/app/agent/chat/context.js';
 import { RETRY_CEILING_MS, retryDelayOf, runAgentTurn } from '../assets/js/app/agent/chat/agent-loop.js';

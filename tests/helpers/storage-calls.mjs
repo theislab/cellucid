@@ -7,7 +7,6 @@
  * little and one that keeps much.
  */
 
-const DIRECTORY_CALLS = ['getDirectoryHandle', 'getFileHandle', 'removeEntry'];
 const FILE_CALLS = ['getFile', 'createSyncAccessHandle', 'createWritable'];
 
 /**

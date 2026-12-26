@@ -34,7 +34,6 @@ import { ascendingOrderScratch } from '../assets/js/numerics/numeric-order.js';
 import { studyOfAmounts, studyOfShares } from './helpers/composition-study.mjs';
 import { goldenCodeOf } from './helpers/golden-code.mjs';
 import { foldOfLog2 } from '../assets/js/app/analysis/shared/number-utils.js';
-import { fieldCategoryCss } from '../assets/js/app/utils/category-state.js';
 
 const reference = JSON.parse(readFileSync(new URL('./fixtures/analysis/propeller-reference.json', import.meta.url), 'utf8'));
 const numberOf = value => (value === null ? NaN : value === 'Infinity' ? Infinity : value);

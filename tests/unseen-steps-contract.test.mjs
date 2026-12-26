@@ -6,8 +6,8 @@
  * Escape pressed on something nobody saw open (or close), a locator or its
  * place read once right after a press, an `if` on such a read, Undo before the
  * step it is for is recorded, an event waited for after the press that brings
- * it, a page left before what was pressed is kept, and an assertion without
- * `await`. Each fails, or passes wrongly, on a machine slower than the one it
+ * it, a page left before what was pressed is kept, an assertion without
+ * `await`, and a poll whose question throws while its answer is not there. Each fails, or passes wrongly, on a machine slower than the one it
  * was written on. What else a slow machine finds has no such shape;
  * `tests/README.md` says what to wait for.
  */
@@ -145,6 +145,22 @@ test('an assertion that asks until it holds is found without await, a plain one 
     "const seen = expect(page.locator('#velocity')).toBeChecked();",
     "expect(names).toEqual(['a']);",
   ]), ['unawaited 1', 'unawaited 2']);
+});
+
+test('a poll whose question throws while what it looks for is not there is found, one that answers undefined is not', () => {
+  assert.deepEqual(kinds(["await expect.poll(async () => (await steps()).findLast(step => step.done).label).toBe('Color');"]), ['thrown 1']);
+  assert.deepEqual(kinds(["await expect.poll(() => page.evaluate(() => window.log.find(line => line.sent).at)).toBe(3);"]), ['thrown 1']);
+  // A question declared by a name, however often it is asked.
+  assert.deepEqual(kinds([
+    'const last = async () => (await steps())',
+    '  .findLast(step => step.done).label;',
+    "await expect.poll(last).toBe('Color');",
+    "await expect.poll(last).toBe('Filter');",
+  ]), ['thrown 2']);
+  assert.deepEqual(kinds(["await expect.poll(async () => (await steps()).findLast(step => step.done)?.label).toBe('Color');"]), []);
+  // Read once, it is there or the test is wrong; and a `find` of another kind always answers.
+  assert.deepEqual(kinds(['expect((await steps()).find(step => step.done).label).toBe(3);']), []);
+  assert.deepEqual(kinds(['await expect.poll(() => ink.find(red).count).toBe(3);']), []);
 });
 
 async function sources(directory) {

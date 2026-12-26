@@ -318,7 +318,7 @@ test('stored samples open as one dataset, whichever way each matrix lies, with t
   const twice = rows => rows.map(row => row.map(value => value * 2));
   const counts = sample => matrix => ({ layers: mapping({ counts: matrix(twice(sample.rows)) }) });
   const D3 = { name: 'D3', cells: ['GGGTTTGGGTTTGGGA-1'], genes: D1.genes, rows: [[0, 1, 1, 8]] };
-  const { root, conversion, look } = await joinedStores([
+  const { root, conversion } = await joinedStores([
     ['D1', stored(D1, { layout: 'csc', extra: counts(D1), obs: { cell_type: categorical([0, 1], ['T', 'B']), leiden: categorical([0, 1], ['0', '1']), age: array([31, 32], { dtype: '<i4' }), batch: strings(['x', 'y']) }, obsm: { X_umap: dense(new Float32Array(4), [2, 2]) } })],
     // Its genes' ids are in a column of another name: told by what it holds.
     ['D2', stored(D2, { extra: counts(D2), var: { Accession: strings(D2.genes) }, obs: { cell_type: categorical([1, 0, -1], ['Mono', 'T']), age: array([40, 41, 42], { dtype: '<i4' }), sample: strings(['p', 'q', 'q']) } })],

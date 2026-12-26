@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { initVisualizationReset } from '../assets/js/app/ui/modules/visualization-reset.js';
@@ -8,23 +7,6 @@ import { answerShortcutKey } from '../assets/js/app/ui/onboarding/keyboard-short
 /** A key pressed on the page, as its key listener hears it. */
 const pressKey = (key, target) => answerShortcutKey({ key, target, defaultPrevented: false, preventDefault() {} });
 import { getActions } from '../assets/js/app/actions/index.js';
-
-async function readJavaScriptTree(directoryUrl) {
-  const sources = [];
-  for (const entry of await readdir(directoryUrl, { withFileTypes: true })) {
-    const entryUrl = new URL(entry.name, directoryUrl);
-    if (entry.isDirectory()) {
-      entryUrl.pathname += '/';
-      sources.push(...await readJavaScriptTree(entryUrl));
-    } else if (entry.isFile() && entry.name.endsWith('.js')) {
-      sources.push({
-        path: entryUrl.pathname,
-        source: await readFile(entryUrl, 'utf8')
-      });
-    }
-  }
-  return sources;
-}
 
 function createElement({ value = '', checked = false, tagName = 'INPUT' } = {}) {
   const listeners = new Map();

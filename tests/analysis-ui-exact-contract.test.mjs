@@ -22,7 +22,6 @@ import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-ana
 import { createRequestIdTracker } from '../assets/js/app/jobs/cancellable-job.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { createAnalysisDomain } from '../assets/js/app/state/domains/analysis.js';
-import { ComparisonModule } from '../assets/js/app/analysis/comparison-module.js';
 import { toCSVCell } from '../assets/js/app/analysis/operations/csv-export.js';
 import { noticeCards } from './helpers/recorded-notices.mjs';
 import { heldCells, pagesCompared } from './helpers/held-cells.mjs';

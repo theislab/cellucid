@@ -150,7 +150,7 @@ test('the card speaks MCP Apps: initialize, then a picture drawn, Refresh and Op
   const { step } = meta['cellucid/view'];
   await expect(card.locator('#status')).toContainText(`, after ${step.name}: ${step.label}.`);
   // It says its size to the host: the height of what it shows, less than its frame's here, and no more than the frame's width.
-  await expect.poll(() => page.evaluate(() => window.hostLog.findLast(message => message.method === 'ui/notifications/size-changed').params))
+  await expect.poll(() => page.evaluate(() => window.hostLog.findLast(message => message.method === 'ui/notifications/size-changed')?.params))
     .toEqual({ width: 600, height: await card.locator('main').evaluate(main => Math.ceil(main.getBoundingClientRect().height)) });
 
   // Refresh asks the host for the same view, as it was asked, at the card's width.

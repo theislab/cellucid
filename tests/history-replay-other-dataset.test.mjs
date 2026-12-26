@@ -110,7 +110,6 @@ function datasetPage({ id, name, fields, cells = id === 'dataset-a' ? SAME_CELLS
     slowStarted();
     return new Promise((_resolve, reject) => onAbort(signal, () => reject(signal.reason)));
   });
-  let n = 0;
   let t = 1000;
   const history = createHistoryController({
     cellsHere: async () => cells,

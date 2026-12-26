@@ -215,7 +215,7 @@ export function arranged(page, rows) {
 }
 
 /** The page's rows as its panels' names. @param {FigurePage} page @returns {string[][]} */
-export const rowsOf = page => page.rows.map(row => row.panels.map(panel => panel.id));
+const rowsOf = page => page.rows.map(row => row.panels.map(panel => panel.id));
 
 /**
  * The rows with a panel put elsewhere: before the `at`-th panel of row `row`

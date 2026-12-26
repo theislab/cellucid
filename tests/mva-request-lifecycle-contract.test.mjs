@@ -16,24 +16,6 @@ function deferred() {
   return { promise, reject, resolve };
 }
 
-async function waitFor(predicate, label) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (predicate()) return;
-    await Promise.resolve();
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-function pageData(pageId, values = [1, 2, 3]) {
-  return {
-    pageId,
-    pageName: `Page ${pageId}`,
-    values: Float32Array.from(values),
-    cellIndices: Uint32Array.from(values, (_value, index) => index),
-    cellCount: values.length,
-  };
-}
-
 for (const ownershipCase of [
   {
     label: 'correlation',
@@ -320,7 +302,7 @@ test('successful DE clears no cache of the data source', async t => {
     manager.activeSource = previousSource;
   });
 
-  const { analysis, calls } = createDEExecutionHarness(validDEResult());
+  const { analysis } = createDEExecutionHarness(validDEResult());
   const result = await analysis.differentialExpression({
     groupA: { name: 'A', cells: Uint32Array.of(0, 1, 2) },
     groupB: { name: 'B', cells: Uint32Array.of(3, 4, 5) },

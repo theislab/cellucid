@@ -231,7 +231,6 @@ test('edges built over lines in another order are placed on the cells exactly as
   }
   // While they are placed, three of the four edge arrays (the lines' and the
   // cells') are held, and counted so in the build's working set.
-  const own = connectivityEdgeBytes({ nCells: 1e6, nnz: 2e7, float32: true });
   const placed = connectivityEdgeBytes({ nCells: 1e6, nnz: 2e7, float32: true, relabelCells: 2e6 });
   assert.equal(placed.held, 4 * (2e6 + 1) + 8 * 1e7);
   assert.ok(placed.build >= 4 * (1e6 + 1) + 12 * 1e7 + 8 * (2e6 + 1), 'three of the four edge arrays counted while the edges are placed');

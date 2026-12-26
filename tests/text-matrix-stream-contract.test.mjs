@@ -1,8 +1,6 @@
 /**
  * Text matrices read map first, their matrix after it, keeping only the
- * share genes are read for (`assets/js/data/anndata/transcode/matrix-market.js`),
- * and the seek decoder that measured why a single gzip member cannot be read
- * in the middle without an index (`assets/js/formats/io/deflate-seek.js`).
+ * share genes are read for (`assets/js/data/anndata/transcode/matrix-market.js`).
  */
 
 import './helpers/anndata-reader-in-process.mjs';

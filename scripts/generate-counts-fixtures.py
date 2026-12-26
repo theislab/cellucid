@@ -18,7 +18,7 @@ fixture of Compute's Prepare methods:
     networkx's Louvain, with the adjusted Rand index of its clusters against
     the planted types over five seeds. A test's ARI bar is taken from it,
     never a constant.
-``tests/browser/fixtures/compute-counts.h5ad`` and ``compute-counts.truth.json``
+``tests/browser/fixtures/compute-counts.h5ad``
     The same model at 600 x 300 for the browser specs: ``X`` int32 CSR counts,
     ``layers['counts']`` equal to it, ``obs['sample']`` of three samples whose
     depths differ, the gene symbols as the var index (as ``sc.read_10x_h5``
@@ -94,7 +94,6 @@ ROOT = Path(__file__).resolve().parent.parent
 TENX = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.h5"
 TENX_TRUTH = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.truth.json"
 BROWSER = ROOT / "tests" / "browser" / "fixtures"
-SMALL_TRUTH = BROWSER / "compute-counts.truth.json"
 SMALL_FILES = {
     "plain": "compute-counts.h5ad",
     "first-class": "compute-counts-first-class.h5ad",
@@ -323,7 +322,7 @@ def draw(size: Size, rng: np.random.Generator) -> dict[str, Any]:
 def planted_truth(data: dict[str, Any], size: Size, seed: int, file: str) -> dict[str, Any]:
     """The planted part of a truth file, barcode by barcode in the file's order."""
     barcodes = data["barcodes"]
-    truth = {
+    return {
         "about": (f"What scripts/generate-counts-fixtures.py planted in {file}: "
                   "the cell type of every barcode (-1 for a near-empty droplet), "
                   "the dying and near-empty barcodes, each type's marker genes and the model's parameters."),
@@ -336,9 +335,6 @@ def planted_truth(data: dict[str, Any], size: Size, seed: int, file: str) -> dic
         "nearEmpty": [barcodes[index] for index in np.flatnonzero(data["near_empty"])],
         **data["planted"],
     }
-    if size.samples:
-        truth["sampleCodes"] = [int(value) for value in data["samples"]]
-    return truth
 
 
 def environment(seed: int) -> dict[str, Any]:
@@ -608,8 +604,6 @@ def write_all(seed: int, out: dict[str, Path]) -> None:
     write_json(out["tenx-truth"], truth)
 
     small = draw(SIZES["small"], small_rng)
-    write_json(out["small-truth"], planted_truth(small, SIZES["small"], seed,
-                                                 "tests/browser/fixtures/compute-counts*.h5ad"))
     makers = {"plain": small_anndata, "first-class": first_class_anndata, "raw": raw_anndata, "log1p": log1p_anndata}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -619,7 +613,7 @@ def write_all(seed: int, out: dict[str, Path]) -> None:
 
 
 def committed() -> dict[str, Path]:
-    return {"tenx": TENX, "tenx-truth": TENX_TRUTH, "small-truth": SMALL_TRUTH,
+    return {"tenx": TENX, "tenx-truth": TENX_TRUTH,
             **{name: BROWSER / file for name, file in SMALL_FILES.items()}}
 
 

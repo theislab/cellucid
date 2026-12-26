@@ -90,7 +90,6 @@ test('no code turns a dimension back into "the" embedding of that dimension', ()
 });
 
 test('the renderer shares geometry by representation, never by dimension alone', () => {
-  const renderer = CODE.get('assets/js/rendering/high-perf-renderer.js');
   // The per-dimension maps belong to the one live publication (one geometry)
   // and are replaced with it; nothing else keys a cache by dimension.
   // (The registry's defaults are keyed by dimension by definition.)

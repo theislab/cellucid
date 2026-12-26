@@ -53,8 +53,7 @@
  *   - `null`: the digest of no bytes.
  *
  * `dumpStore(root)` reads every element's values (a whole store, the Suo
- * store included); `dumpRows(rows)` keys them by path; `dumpDifferences(a, b)`
- * names each path whose row differs or is in one only.
+ * store included); `dumpRows(rows)` keys them by path.
  */
 import { createHash } from 'node:crypto';
 
@@ -322,21 +321,4 @@ export async function dumpStore(root) {
 /** Rows by path. */
 export function dumpRows(rows) {
   return new Map(rows.map(each => [each.path, each]));
-}
-
-/**
- * Each path whose row differs between two dumps, or which one holds and the
- * other not: `[{path, a, b}]` (null where absent). `paths`: only these.
- */
-export function dumpDifferences(a, b, paths = null) {
-  const left = dumpRows(a);
-  const right = dumpRows(b);
-  const names = paths ?? [...new Set([...left.keys(), ...right.keys()])].sort(compareCodePoints);
-  const out = [];
-  for (const path of names) {
-    const x = left.get(path) ?? null;
-    const y = right.get(path) ?? null;
-    if (JSON.stringify(x) !== JSON.stringify(y)) out.push({ path, a: x, b: y });
-  }
-  return out;
 }

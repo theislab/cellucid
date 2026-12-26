@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { CancellableJob } from '../assets/js/app/jobs/cancellable-job.js';
 import { pagesCompared } from './helpers/held-cells.mjs';

@@ -598,7 +598,7 @@ test('opening another cell subset of the same file reads through the store alrea
 });
 
 test('another subsample of the same method and seed, opened in place, takes over the gene index of the cells both keep', async t => {
-  const { fetch, requests } = servingFixture();
+  const { fetch } = servingFixture();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetch;
   t.after(() => {

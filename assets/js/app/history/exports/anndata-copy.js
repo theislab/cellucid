@@ -637,7 +637,7 @@ function heldKey(target, ref) {
  * wrote them: by element key (`elementKey`), the id both marks name
  * (`uns['cellucid']['in_place']` and the element's own attribute, which
  * any other writer of the element drops). Only these may a save into the
- * folder replace or remove (30_writing_in_place.md).
+ * folder replace or remove (developer docs, 14_writing_in_place.md).
  *
  * @param {CopyTarget} target
  * @returns {Map<string, {id: string, element: {slot: string, key: string, modality: string|null}}>}

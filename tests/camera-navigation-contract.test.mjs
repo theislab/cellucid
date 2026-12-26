@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 const { createNavigationModeOwnership } = await import('../assets/js/rendering/viewer.js');
 const { assertNavigationMode } = await import('../assets/js/rendering/camera-state-contract.js');
 const { getDefaultNavigationMode } = await import('../assets/js/rendering/viewer/viewer-contracts.js');
 const { createFrameClock } = await import('../assets/js/rendering/frame-clock.js');
-
-const navigationSettingsSource = await readFile(
-  new URL('../assets/js/app/ui/modules/navigation-settings.js', import.meta.url),
-  'utf8'
-);
 
 test('fresh 1D/2D views use planar navigation and fresh 3D views use orbit', () => {
   assert.equal(getDefaultNavigationMode(1), 'planar');

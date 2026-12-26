@@ -3,15 +3,10 @@ import test from 'node:test';
 import { planLinearTexture } from '../assets/js/rendering/linear-texture.js';
 
 import {
-  trailChannelFades,
   VelocityOverlay,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
 import {
-  buildOverlayContext,
-} from '../assets/js/rendering/overlays/overlay-context.js';
-import {
   PARTICLE_UPDATE_VS,
-  TRAIL_FADE_FS,
 } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
 import { residentDerivedTextureBytes } from './helpers/velocity-overlay.mjs';
 import { drawUniforms } from './helpers/fake-webgl2.mjs';

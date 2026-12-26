@@ -21,10 +21,7 @@
 import { blocksRun } from './helpers/block-counts.mjs';
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { annData, array, countingStore, dataFrame, mapping, sparse, strings } from './helpers/anndata-store.mjs';
 import { openZarr } from '../assets/js/formats/zarr/index.js';
@@ -43,8 +40,6 @@ import { exportHighlighted } from './helpers/cell-export-page.mjs';
 
 import { until } from './helpers/until.mjs';
 import { matrixRows } from './helpers/matrix-rows.mjs';
-
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 /** A CSR matrix of `nObs` cells, `perRow` entries each, in chunks of `chunk` entries. */
 function csrTree({ nObs = 400, nVars = 50, perRow = 5, chunk = 64, compressed = false } = {}) {

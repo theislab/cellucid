@@ -35,7 +35,7 @@ import { logCpm, logCpmWorkLength, tmmNormFactors, tmmWorkLength } from '../asse
 import { ascendingOrderScratch } from '../assets/js/numerics/numeric-order.js';
 import { finishSteps } from '../assets/js/app/analysis/shared/concurrency-utils.js';
 import { enrichmentSourceOf } from '../assets/js/app/analysis/enrichment/enrichment-source.js';
-import { ANY_DIFFERENCE, comparisonOf, partsOf } from '../assets/js/app/analysis/stats/differential-parts.js';
+import { ANY_DIFFERENCE, comparisonOf } from '../assets/js/app/analysis/stats/differential-parts.js';
 import { comparisonTitle } from '../assets/js/app/analysis/stats/differential-words.js';
 import { differentialCSVSteps } from '../assets/js/app/analysis/stats/differential-table.js';
 import { aboutComparison, comparedWords, samplesCompared, samplesComparedLines, statisticsOf, statisticsOfRun } from '../assets/js/app/analysis/stats/differential-words.js';

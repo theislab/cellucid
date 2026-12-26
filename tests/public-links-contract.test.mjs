@@ -365,7 +365,6 @@ test('a file whose host stops answering readably is left unasked for a doubling 
 
 test('a host that stopped answering this site is said to refuse this network for now, a burst of reads waits it out asking it a few times, not each read twice, and ends when cancelled', async () => {
   const { fetchOnce, httpByteSource } = await import('../assets/js/formats/io/byte-source.js');
-  const { createByteReader } = await import('../assets/js/formats/io/byte-reader.js');
   const { createHostBook } = await import('../assets/js/formats/io/hosts.js');
   const refused = async () => {
     throw new TypeError('Failed to fetch');

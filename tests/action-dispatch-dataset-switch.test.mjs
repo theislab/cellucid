@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { deferred, makePage, NUMBER, fakePage, historyId } from './history-fake-page.mjs';
+import { deferred, makePage, NUMBER, historyId } from './history-fake-page.mjs';
 import { defineAction } from '../assets/js/app/actions/catalog.js';
 import { createHistoryController } from '../assets/js/app/history/history.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';

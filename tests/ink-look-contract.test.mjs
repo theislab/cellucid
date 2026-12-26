@@ -377,7 +377,6 @@ test('a GPU that cannot hold the targets is refused in words naming the bytes th
   harness.publishCells(1000, 3);
   viewer.start();
   harness.frame();
-  const { drawingBufferWidth: width, drawingBufferHeight: height } = context.gl;
   const targets = heldTargets(context);
   context.gl.getError = () => GL.OUT_OF_MEMORY;
   assert.throws(() => viewer.setShaderQuality('ink'), { code: 'ink-targets-refused' });

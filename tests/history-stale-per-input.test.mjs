@@ -198,7 +198,6 @@ test('a step reads the highlight pages it took and no other: a page beside them 
     reading('analysis.differential.set', object([], {}), ['analysis']),
   ];
   let n = 0;
-  const made = { 'field-overlays': null, computed: null, 'gene-sets': null };
   const { history, step, stale } = await page({
     defs, parts, highlights: { active: null, pages: [] },
     provide(dispatcher, state) {

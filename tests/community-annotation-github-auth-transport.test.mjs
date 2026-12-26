@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { GitHubAuthSession, getGitHubWorkerOrigin } from '../assets/js/app/community-annotations/github-auth.js';
+import { GitHubAuthSession } from '../assets/js/app/community-annotations/github-auth.js';
 import { WORKER_ENDPOINTS } from '../assets/js/app/community-annotations/worker-contract.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
@@ -35,8 +35,6 @@ function memoryStorage() {
 }
 globalThis.sessionStorage ??= memoryStorage();
 globalThis.localStorage ??= memoryStorage();
-
-const ORIGIN = getGitHubWorkerOrigin();
 
 function rootDocument(overrides = {}) {
   return { status: 'ok', service: 'Cellucid GitHub Auth', contractVersion: 3, endpoints: [...WORKER_ENDPOINTS], ...overrides };
@@ -92,7 +90,7 @@ test('a Worker that fails is failing on its side, with its status and its own wo
     [521, '<html>Web server is down</html>', /^The community-annotation service \([^)]+\) is not answering \(HTTP 521, a server error\) for GET \/: .*try again later\.$/],
     [500, '{"error":"Internal worker error"}', /HTTP 500, a server error.* It said: Internal worker error$/],
   ]) {
-    const { session, time } = signedInSession(() => new Response(body, { status }));
+    const { session } = signedInSession(() => new Response(body, { status }));
     await assert.rejects(session.listInstallations(), (error) => {
       assert.deepEqual([error.code, error.kind, error.status], ['github-http-error', undefined, status]);
       assert.match(error.message, words);

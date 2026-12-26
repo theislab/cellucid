@@ -15,7 +15,6 @@ import {
   createDimensionManager,
   createInMemoryDimensionManager,
 } from '../assets/js/data/dimension-manager.js';
-import { validateDataMapping } from '../assets/js/data/data-mapping.js';
 
 function layoutIdentity() {
   return {

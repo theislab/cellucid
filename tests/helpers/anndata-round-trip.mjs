@@ -514,7 +514,7 @@ function againstGolden(name, actual, wanted) {
  * is as expected, else what differs (or that it is absent).
  */
 async function elementAgainst(root, name, held, context) {
-  const { expected, names, n, sessionValue } = context;
+  const { expected, names, n } = context;
   const prefix = name.includes(':') ? `mod/${name.split(':')[0]}/` : '';
   const local = name.includes(':') ? name.slice(name.indexOf(':') + 1) : name;
   const [slot, ...rest] = local.split('/');

@@ -39,8 +39,6 @@ import {
   describeDataSourceFailure,
 } from '../assets/js/app/ui/modules/dataset-connections.js';
 
-const MEGABYTE = 1024 * 1024;
-
 function installFetch(t, handler) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = handler;

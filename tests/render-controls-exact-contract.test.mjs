@@ -307,7 +307,7 @@ function makeOptions(viewerOptions, rebuild = null) {
 test('render controls reject obsolete or open initialization options before mutation', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke, state } = makeOptions();
+  const { viewer, dom, smoke } = makeOptions();
 
   assert.throws(
     () => initRenderControls({

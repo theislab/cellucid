@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { QUALITY_CELLS, QUALITY_FIXTURE } from './helpers/compute-first-class.mjs';
 import { act, expectPriced, lineFacts, look, openRows } from './helpers/compute-rows.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
-import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { whenActionsDone, whenRecorded } from './helpers/dataset-ready.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { expect, test } from './helpers/test.mjs';
 
@@ -283,9 +283,9 @@ test('Quick and Detailed draw the cells of a page that are shown and stay as dra
   await detailed.locator('select[id$="detailed-type"]').selectOption('continuous');
   await detailed.locator('select[id$="-continuous"]').selectOption('n_genes');
   await expect(resultLine(detailed)).toHaveText(`${shown} of ${QUALITY_CELLS} cells`);
-  await whenActionsDone(page);
+  await whenRecorded(page);
   // The step of the choice says which cells it drew, for the methods text.
-  const saidOfLast = async () => (await act(page, 'history.get')).steps.findLast(step => /Detailed/.test(step.label)).sentence;
+  const saidOfLast = async () => (await act(page, 'history.get')).steps.findLast(step => /Detailed/.test(step.label))?.sentence;
   await expect.poll(saidOfLast).toContain(`(on the ${shown} of 100 cells of Monocytes the view showed, ${shown} of ${QUALITY_CELLS} cells)`);
   await look(page, testInfo, 'detailed-of-the-shown', 'detailed');
   await showCategory(page, 'true', true);

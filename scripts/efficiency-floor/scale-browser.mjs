@@ -102,7 +102,6 @@ try {
     await page.goto(`http://127.0.0.1:${appPort}/?data=${encodeURIComponent(link)}&cells=${encodeURIComponent(cells)}`);
     const expected = await page.waitForFunction(() => {
       const state = window._cellucidState;
-      const subset = state?.cellSubset ?? null;
       const count = state?.pointCount ?? 0;
       return count > 0 ? { count } : null;
     }, null, { timeout: 900000, polling: 100 }).then(handle => handle.jsonValue());

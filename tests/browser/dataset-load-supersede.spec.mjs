@@ -23,7 +23,7 @@ import {
   test,
 } from './helpers/test.mjs';
 import { serveAnnDataServer } from './helpers/anndata-server.mjs';
-import { APP_ORIGIN, SAMPLE_ORIGIN, SAMPLE_PORT, appUrl } from './helpers/origins.mjs';
+import { APP_ORIGIN, SAMPLE_ORIGIN, appUrl } from './helpers/origins.mjs';
 import { workerScriptPattern } from './helpers/worker-scripts.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import {
@@ -33,7 +33,6 @@ import {
   NONE,
   PENDING_OPTION,
   UNLISTED_OPTION,
-  SAMPLE_CATALOG,
   START,
   TRAJECTORY,
   chooseSessionFile,
@@ -53,10 +52,9 @@ import {
   savedSessionFor,
   serveDemoFile,
   serveOneDatasetRemote,
-  startUrl,
 } from './helpers/dataset-loading.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { expectStarted, publishSite, visitSite } from './helpers/start.mjs';
+import { publishSite, visitSite } from './helpers/start.mjs';
 import { TEST_COMMIT, answerLastCommit } from './helpers/github-api.mjs';
 
 /* ------------------------------------------------------------------ *

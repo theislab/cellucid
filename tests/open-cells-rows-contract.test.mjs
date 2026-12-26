@@ -329,7 +329,6 @@ test("an analysis's first pass on the first cells reads only their genes' first 
   const random = createMulberry32(0xbeef);
   const n = 900;
   const seed = 31;
-  const levels = prefixLevels(n);
   const byRank = Array.from({ length: n }, (_, i) => i).sort((a, b) => rankOf(seed, a) - rankOf(seed, b));
   const tree = buildTree(random, { n, nVars: 4, layout: 'csc', order: byRank, priority: true, seed });
   const X = tree.children.X.children;

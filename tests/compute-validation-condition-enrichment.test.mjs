@@ -45,7 +45,6 @@ import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { ABUNDANCE_TEST } from '../assets/js/numerics/programs/abundance-test.js';
 import { NEIGHBORHOODS } from '../assets/js/numerics/programs/neighborhoods.js';
 import { NHOOD_COUNTS } from '../assets/js/numerics/programs/nhood-counts.js';
-import { NHOOD_SPREAD } from '../assets/js/numerics/programs/nhood-spread.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { GROUPS, loadFieldsOf, openComputePage, readElement, stepsOf } from './helpers/compute-page.mjs';
@@ -451,7 +450,6 @@ test('condition enrichment: refused in its method\'s words, before anything is r
   assert.match(refusedWith(() => CONDITION_ENRICHMENT_KERNEL.resolve({ ...asked, sample_key: 'stage' }, shape), 'same-field'), /"stage" is named twice/);
   assert.match(refusedWith(() => CONDITION_ENRICHMENT_KERNEL.resolve({ ...asked, sample_key: false, covariates: ['batch'] }, shape), 'covariates-no-samples'), /leave Adjust for to None/);
   assert.match(refusedWith(() => CONDITION_ENRICHMENT_KERNEL.resolve({ ...asked, covariates: ['batch', 'stage'] }, shape), 'same-field'), /"stage" is named twice/);
-  const resolved = CONDITION_ENRICHMENT_KERNEL.resolve(asked, shape);
   assert.match(refusedWith(() => CONDITION_ENRICHMENT_KERNEL.chain(CONDITION_ENRICHMENT_KERNEL.resolve({ ...asked, condition: null }, shape), shape), 'needs-condition'), /choose the field, its reference and its test/);
   const placed = { ...shape, categories: { field: 'stage', categories: ['a', 'b'], codes: [0, 1], cells: [50, 50], all: ['a', 'b'] } };
   const sizedOf = read => ({ ...placed, sized: sizedBy(read) });

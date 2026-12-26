@@ -101,9 +101,8 @@ python scripts/generate-data-mapping-fixtures.py --check  # compare, write nothi
 `compute-counts.h5ad` is the counts file of the Compute Prepare specs: 600 cells ×
 300 genes, `X` and `layers['counts']` int32 CSR counts, `obs['sample']` three samples
 whose depths differ, the gene symbols as the var index (as `sc.read_10x_h5` names them)
-and the ids in `var['gene_ids']`, no `obsm` and no stored result. It and
-`compute-counts.truth.json` (the planted type, dying and near-empty droplets, markers and
-samples) are drawn by `scripts/generate-counts-fixtures.py` from the model of
+and the ids in `var['gene_ids']`, no `obsm` and no stored result. It is drawn by
+`scripts/generate-counts-fixtures.py` from the model of
 `tests/fixtures/compute/synthetic-counts.h5`, which also writes three variants:
 `compute-counts-first-class.h5ad` (a stored twin of each structure a Prepare method
 writes, as scanpy computes them on the counts: `obs['total_counts']`,

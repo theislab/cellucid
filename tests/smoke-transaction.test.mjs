@@ -529,7 +529,7 @@ test('smoke parameter patches preflight completely before committing', () => {
   renderer.setParams({ density: 2, directLightIntensity: 1.5 });
   assert.equal(renderer.density, 2);
   assert.equal(renderer.directLight, 1.5);
-  // Shadow rays were replaced by the pre-integrated lighting volume.
+  // The light is integrated once into a volume: there is no count of light samples to set.
   assert.throws(
     () => renderer.setParams({ lightSamples: 4 }),
     { code: 'smoke-parameter-unknown' },

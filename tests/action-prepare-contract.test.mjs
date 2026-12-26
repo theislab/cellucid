@@ -510,7 +510,7 @@ test('a replay prepares each step again in order, and a step that requires an ac
 });
 
 test('a delete applies a prepared step again only when an input its plan read changed; one that would need a step first is kept, flagged; the restore puts all back', async () => {
-  const { page, history, dispatcher, act, step, log, work } = await preparedPage({ hold: false });
+  const { page, history, dispatcher, act, step, log } = await preparedPage({ hold: false });
   const setA = await step('a.set', { v: 2 });
   const incB = await step('b.inc');
   const { step: sum } = await dispatcher.dispatch('sum.run', { of: 'a' });
@@ -788,7 +788,7 @@ test('a replay names the arrays its own steps made: a later step naming a record
   });
   // What the open file stores: a key it has is never replaced, so the action takes the next free one.
   const file = { obs: [], obsm: [] };
-  const { page, history, dispatcher, step } = await preparedPage({
+  const { page, history, step } = await preparedPage({
     hold: false, extra: [make, color],
     provide: (actions, fake) => {
       actions.provide('column.make', ({ name }) => {

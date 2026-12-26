@@ -234,7 +234,7 @@ test('gene-score\'s UCell read by genes holds a ranking context no larger than i
   const held = ['uSorted', 'uSlot', 'uGreater', 'uEqual', 'uStored'].reduce((sum, name) => sum + specs[name].bytes, 0);
   assert.ok(S.ucellParts > 1, `${S.ucellParts} part`);
   assert.ok(held <= entries * 8 + S.rowUnits * S.partRows * (16 * K + 12), `its context holds ${held} bytes, its stream ${entries * 8}`);
-  // The scale bar of a step's count (`compute.md` §5.1): 3 GiB, on eight workers, shared or handed over.
+  // The most a step may count at this size: 3 GiB, on eight workers, shared or handed over.
   for (const transport of ['shared', 'handed']) {
     const plan = planChain([{ program: GENE_SCORE, params, inputLengths, streams: { X: { ...X, slots: X.integers.blocks } } }], { transport, workers: 8 });
     assert.ok(plan.heldBytes <= 3 * 2 ** 30, `${transport}: ${(plan.heldBytes / 2 ** 30).toFixed(2)} GiB counted`);

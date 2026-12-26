@@ -95,29 +95,6 @@ function makeElement(value = '') {
   };
 }
 
-function makeSelectElement(initialOptions = []) {
-  const select = makeElement();
-  select.options = initialOptions.map(value => ({ value }));
-  let innerHTML = '';
-  Object.defineProperty(select, 'innerHTML', {
-    configurable: true,
-    get() {
-      return innerHTML;
-    },
-    set(value) {
-      innerHTML = value;
-      if (value === '') {
-        select.options.length = 0;
-        select.value = '';
-      }
-    },
-  });
-  select.appendChild = option => {
-    select.options.push(option);
-  };
-  return select;
-}
-
 function makeDom(overrides = {}) {
   const dom = {};
   for (const key of OTHER_DOM_KEYS) dom[key] = makeElement();

@@ -19,8 +19,8 @@
  * position 0 mean 0.05 — would leave every position meaning something new, and
  * positions are exactly what gets stored: the session serializer records the raw
  * slider string for every range control, validated only against the element's
- * live bounds, with no migration hook. A session carrying `17` would silently
- * stop meaning 0.75 and start meaning 0.2.
+ * live bounds. A session carrying `17` would silently stop meaning 0.75 and
+ * start meaning 0.2.
  *
  * Extending the domain below zero instead leaves the curve alone, and the reach
  * below 0.25 is added where there was none. The top anchor is the sprite cap

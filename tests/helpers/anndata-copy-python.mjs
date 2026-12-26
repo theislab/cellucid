@@ -6,8 +6,8 @@
  * checkout), `compareInPython(cases)` reads each copy with anndata (mudata
  * for a MuData), compares every element with what Python reads from its
  * source, and asks cellucid-python what it makes of the copy. Used by
- * `tests/anndata-copy-cross-language.test.mjs` and the browser spec that
- * hands Python the bytes a browser wrote (`tests/browser/anndata-copy.spec.mjs`).
+ * `tests/anndata-copy-contract.test.mjs`, the round-trip tests and the browser specs
+ * that hand Python the bytes a browser wrote (`tests/browser/anndata-copy.spec.mjs`).
  */
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';

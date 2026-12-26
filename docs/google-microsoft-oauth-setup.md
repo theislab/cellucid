@@ -24,7 +24,7 @@ The user-facing page is
 is the setup, step by step, for the site owner; the owner's accounts and
 consoles are the owner's to open.
 
-## Current registration (2026-10-25)
+## Current registration
 
 - Google: project `cellucid` (number 209459713812), owned by the site
   owner's Google account. Drive API and Picker API on, no billing account.
@@ -32,9 +32,8 @@ consoles are the owner's to open.
   published (In production), `drive.file` only, branding (name and logo)
   verified and shown. cellucid.com is verified in Search Console by the
   `google-site-verification` TXT record.
-- Microsoft: app "Cellucid" in the owner's own tenant
-  `kemalinecikhotmail.onmicrosoft.com`, registered by its work account
-  `admin@kemalinecikhotmail.onmicrosoft.com`. Any Entra ID tenant plus
+- Microsoft: app "Cellucid" in the site owner's own tenant, registered by
+  its work account. Any Entra ID tenant plus
   personal accounts, three SPA redirect URIs, the four delegated Graph
   permissions below plus `User.Read`, no secret. Branding URLs and logo set.
   cellucid.com is a verified tenant domain (`MS=` TXT record) and the
@@ -157,13 +156,11 @@ Google Drive API → Quotas** after launch.
    under **Branding & properties**, signed in with the work account and MFA.
    Without it, organizations with risk-based step-up consent block their users
    from consenting; `Files.Read.All` needs an administrator under Microsoft's
-   default consent policy either way. Seen 2026-10-25: Helmholtz Zentrum
-   München's tenant answered the very first sign-in (`Files.Read`, `openid`,
-   `offline_access`) with "Need admin approval" (AADSTS90094) and showed
-   Cellucid as unverified. Verification lets a tenant whose policy allows
-   user consent for verified publishers' apps with low-risk permissions let
-   its users consent; it guarantees nothing where a tenant allows no user
-   consent at all. Cellucid tells each answer apart
+   default consent policy either way. A tenant that blocks its users answers
+   the first sign-in with "Need admin approval" (AADSTS90094). Verification
+   lets a tenant whose policy allows user consent for verified publishers' apps
+   with low-risk permissions let its users consent; it guarantees nothing where
+   a tenant allows no user consent at all. Cellucid tells each answer apart
    (`describeMicrosoftError` in `auth/microsoft.js`) and links users to the
    administrator steps in the documentation.
 
@@ -180,8 +177,7 @@ page keeps listening until the step ends. The popup opens empty on the page's
 own origin and only then goes to
 `login.microsoftonline.com`: Safari hands a popup opened at that address to a
 Mac's single sign-on extension (Microsoft's, from Company Portal), which
-signs in in a hidden window and closes it before the callback is reached
-(seen 2026-10-25 in Safari's log as `PopUpSOAuthorizationSession`).
+signs in in a hidden window and closes it before the callback is reached.
 
 ## After both
 
@@ -218,17 +214,14 @@ signs in in a hidden window and closes it before the callback is reached
 5. Google: a public file opens with no sign-in on app.cellucid.com, and is
    refused with the referrer restriction from another origin.
 6. Microsoft: `/shares/{id}/driveItem` with `Files.Read` alone and `Prefer:
-   redeemSharingLink`. Personal accounts: done 2026-10-25 (a file shared only
-   with a second personal account, 2.8 MB in 30 requests, and another
-   account's "Anyone" link, 5.7 MB in 2; the token kept `openid Files.Read`).
-   Graph leaves `@microsoft.graph.downloadUrl` out of an answer with
-   `$select`, so the item is asked for whole. Work accounts: not checked (the
-   Helmholtz tenant requires admin consent, AADSTS90094). The Graph reference
-   names `Files.ReadWrite` as its least permission; if a work tenant refuses
-   `Files.Read`, the scopes change in code, docs and the registration
-   together. The file
-   appears in "Shared with me"; CORS and `Range` on the `@microsoft.graph.downloadUrl` host for
-   personal (`*.microsoftpersonalcontent.com`) and work
+   redeemSharingLink`, with a work account whose tenant lets its users consent
+   (personal accounts open a file shared with them, and an "Anyone" link, so).
+   Graph leaves `@microsoft.graph.downloadUrl` out of an answer with `$select`,
+   so the item is asked for whole. The Graph reference names `Files.ReadWrite`
+   as its least permission; if a work tenant refuses `Files.Read`, the scopes
+   change in code, docs and the registration together. The file appears in
+   "Shared with me"; CORS and `Range` on the `@microsoft.graph.downloadUrl`
+   host for personal (`*.microsoftpersonalcontent.com`) and work
    (`<tenant>-my.sharepoint.com`); how long a download URL works.
 7. Microsoft, work tenant with the default consent policy: a colleague's file
    asks for **Ask for access**, Microsoft shows "Need admin approval", and the
@@ -249,9 +242,8 @@ signs in in a hidden window and closes it before the callback is reached
     open for a collaborator the file is shared with, and are refused, with the
     reason, for an account it is not shared with.
 11. Where each works: `cellucid serve` at `http://127.0.0.1:8765` (the
-    `127.0.0.1` manifest entry saved: Microsoft's sign-in page accepts it,
-    checked 2026-10-25), another port, a notebook viewer on 8765 (its
-    default) and on the next free port when 8765 is held, from a notebook at
-    `localhost` and at `127.0.0.1`; each refusal is the message `google.js` /
-    `microsoft.js` give for that page. The site owner runs these checks with
-    real accounts; no test can.
+    `127.0.0.1` manifest entry saved: Microsoft's sign-in page accepts it),
+    another port, a notebook viewer on 8765 (its default) and on the next free
+    port when 8765 is held, from a notebook at `localhost` and at `127.0.0.1`;
+    each refusal is the message `google.js` / `microsoft.js` give for that
+    page. The site owner runs these checks with real accounts; no test can.

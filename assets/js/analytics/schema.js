@@ -43,8 +43,7 @@
  *     `http_status` (int, optional). `error_code` is the error's kind
  *     (`describeError`): a failure that names its rule but has no listed kind
  *     counts as `other`; `none` is one that names no rule, or whose kind is
- *     null. Up to 0.9.8 most rules had no name and counted as `none`, so
- *     neither count compares with the later one.
+ *     null.
  *   Example: `{startup_phase: 'catalog', source_type: 'remote',
  *     error_code: 'NETWORK_ERROR', error_name: 'DataSourceError'}`
  *

@@ -160,7 +160,7 @@ function pathShown(tree) {
  * @returns {{agent: string, own: object[], others: object[], elsewhere: number, othersWho: string}|null}
  *   `othersWho`: whose the others are, in a few words (the dialog's)
  */
-export function turnUndoPlan(tree, turn) {
+function turnUndoPlan(tree, turn) {
   // A step of no turn (the person's) is no turn's to undo.
   if (!tree || typeof turn !== 'string' || turn === '') return null;
   const path = pathShown(tree);

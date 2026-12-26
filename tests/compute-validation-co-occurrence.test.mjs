@@ -84,7 +84,7 @@ test('a distance left to the cells is twenty times that between neighbors, in mi
 });
 
 test('a price follows the pairs a sample of the cells says there are', async t => {
-  const { places, sections, types } = await plantedTissue(t);
+  const { places, sections } = await plantedTissue(t);
   const { shape } = tissueRead({ places, sections });
   const sized = { ...shape, labelings: { groupby: { key: 'cell_type', categories: TYPES }, ...shape.labelings }, sized: sizeOf(shape, { places, sections: sections.codes, within: null }) };
   const expected = radius => {

@@ -485,7 +485,6 @@ export function floorOf(spans, context) {
   // A sharded Zarr v3 array's inner chunks are found through their shard's
   // index: a dependent round trip the first time a step needs a shard.
   for (const span of unique.values()) {
-    const array = layout.arrays[span.array];
     if (span.shard === undefined) continue;
     const shard = `${span.shard}#index`;
     if (!indexKnown.has(shard)) {

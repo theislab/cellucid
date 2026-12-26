@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from './test.mjs';
+import { expect } from './test.mjs';
 import {
   APP_HOST,
   SAMPLE_ORIGIN,

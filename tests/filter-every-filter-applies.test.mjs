@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DataStateFilterMethods, collectViewFilters } from '../assets/js/app/state/managers/filter-manager.js';
-import { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
 import { FieldSummaryMethods } from '../assets/js/app/state/managers/field/summary.js';
 import { visibleOf } from './helpers/category-state.mjs';
 import { countedInSlices } from './helpers/filter-cell-counts.mjs';

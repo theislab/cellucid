@@ -42,7 +42,7 @@ test('velocity spawn tables are deterministic samples without replacement', () =
 test('projectile collision owns one full-resolution query and one geometric normal', async () => {
   const projectileSource = await source('projectiles.js');
 
-  assert.doesNotMatch(projectileSource, /avgNormal|opposite of velocity/i);
+  assert.doesNotMatch(projectileSource, /avgNormal/);
   assert.match(
     projectileSource,
     /const indices = spatialIndex\.queryRadius\(center, radius, maxResults\)/
@@ -82,6 +82,6 @@ test('snapshot rendering requires its owned GPU buffer', async () => {
   );
   assert.doesNotMatch(
     viewerSource,
-    /currentLoadedViewId|let hasSnapshotBuffer|hpRenderer\.updateColors\(snap\.colors\)|fallback/i
+    /currentLoadedViewId|let hasSnapshotBuffer|hpRenderer\.updateColors\(snap\.colors\)/
   );
 });

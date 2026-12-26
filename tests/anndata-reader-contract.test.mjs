@@ -30,7 +30,7 @@ import { H5AD_FORMAT, ZARR_FORMAT } from '../assets/js/data/anndata/elements.js'
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { SLAB_BYTES, readFloat32 } from '../assets/js/data/anndata/values.js';
-import { blobByteSource, httpByteSource } from '../assets/js/formats/io/byte-source.js';
+import { httpByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { openZarr } from '../assets/js/formats/zarr/index.js';
 import { numericDtype } from '../assets/js/formats/store.js';

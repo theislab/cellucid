@@ -40,7 +40,7 @@ test('a throwing progress callback cancels the body', async () => {
   const failure = new Error('progress sink failed');
   await assert.rejects(
     readBoundedBody(pulledResponse(chunksOf(8, 16), record), {
-      label: 'Payload points.bin',
+      label: 'Data file cells.bin',
       maxBytes: 1024,
       onProgress() {
         throw failure;
@@ -58,7 +58,7 @@ test('an abort between chunks cancels the body', async () => {
   const controller = new AbortController();
   await assert.rejects(
     readBoundedBody(pulledResponse(chunksOf(8, 16), record), {
-      label: 'Payload points.bin',
+      label: 'Data file cells.bin',
       maxBytes: 1024,
       signal: controller.signal,
       onProgress(loadedBytes) {
@@ -75,7 +75,7 @@ test('a ceiling overrun cancels the body', async () => {
   const record = { pulled: 0, cancelled: 0, reason: null };
   await assert.rejects(
     readBoundedBody(pulledResponse(chunksOf(8, 16), record), {
-      label: 'Payload points.bin',
+      label: 'Data file cells.bin',
       maxBytes: 40,
     }),
     { code: 'payload-too-large' },
@@ -89,7 +89,7 @@ test('a declared size lands the body in one exact buffer', async () => {
   const record = { pulled: 0, cancelled: 0, reason: null };
   const progress = [];
   const bytes = await readBoundedBody(pulledResponse(chunks, record), {
-    label: 'Payload points.bin',
+    label: 'Data file cells.bin',
     maxBytes: 1024,
     totalBytes: 80,
     onProgress: (loaded, total) => progress.push([loaded, total]),
@@ -115,7 +115,7 @@ test('a body that over- or under-runs its declared size is still read exactly', 
   for (const totalBytes of [24, 79, 81, 500, null]) {
     const record = { pulled: 0, cancelled: 0, reason: null };
     const bytes = await readBoundedBody(pulledResponse(chunks, record), {
-      label: 'Payload points.bin',
+      label: 'Data file cells.bin',
       maxBytes: 1024,
       totalBytes,
     });

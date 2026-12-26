@@ -622,9 +622,9 @@ export class LinkMeter {
    * halved, from what was running, and then grow back by one for every round
    * of requests the host answers (additive increase, multiplicative decrease,
    * as TCP does with a congested path), until they reach the concurrency
-   * again. Nothing calls this today: a busy host is asked less at once by
-   * the realm's host book instead (`hosts.js` `slowDown`, on a 429 or a 403
-   * that names a limit), so `admitted` equals `concurrency`.
+   * again. The byte source and the Zarr store call it each time they ask a
+   * busy host again. The realm's host book keeps a cap of its own, over every
+   * link to the host (`hosts.js` `slowDown`).
    */
   throttled() {
     const running = Math.min(this.admitted, Math.max(1, this._inFlight));

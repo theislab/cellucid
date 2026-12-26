@@ -1,4 +1,4 @@
-/* components/_index.css - Aggregates migrated component modules. */
+/* components/_index.css - Every component's stylesheet, in the order they apply. */
 
 @import '_sidebar.css?v=eeefcafceb5c';
 @import '_accordion.css?v=7665f9360137';
@@ -7,7 +7,7 @@
 @import '_shapes.css?v=786af053ccc9';
 @import '_tables.css?v=39c8b0839643';
 @import '_forms.css?v=2ad632157c19';
-@import '_legend.css?v=d3b1a6fa15e1';
+@import '_legend.css?v=793466dc266d';
 @import '_filters.css?v=f580c26bfb5b';
 @import '_select-bar.css?v=d2524dcac032';
 @import '_field-operations.css?v=2f3fb7de97ee';

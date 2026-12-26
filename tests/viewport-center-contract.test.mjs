@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  applyHorizontalProjectionCenter,
   computeLeftOcclusionRatio,
 } from '../assets/js/rendering/viewport-center.js';
 import {

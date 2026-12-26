@@ -96,11 +96,6 @@ function usage(folder) {
   return total;
 }
 
-/** A browser with `quota` bytes of storage, its usage what is on disk. */
-function withQuota(disk, quota) {
-  disk.environment.navigator.storage.estimate = async () => ({ quota, usage: usage(disk.root) });
-}
-
 /**
  * Another tab holds a directory open (a shared lock it never lets go in the
  * test); resolves once the lock is granted (Web Locks grant on a later task).

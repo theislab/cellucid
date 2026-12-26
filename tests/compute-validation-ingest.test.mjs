@@ -807,7 +807,7 @@ test('ingest planned and run as the page runs it, onto scanpy\'s usual reference
 test('ingest planned and run as the page runs it, onto a reference with latent spaces and no components (as every sample): PCA made on it first, the labels of the kernel run on the components it made; a latent named that has none refused', async t => {
   const split = await pancreasSplit(t);
   if (split === null) return;
-  const { of, ids, components, referenceCodes, referencePlaced, data } = split;
+  const { of, ids, referenceCodes, referencePlaced, data } = split;
   const genes = Array.from(ids);
   const r = of.shape.reference.cells;
   const referenceTree = minimalAnnData({

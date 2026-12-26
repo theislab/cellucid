@@ -321,13 +321,12 @@ compare it with) holds the validator and `wire-contract.js` to the same verdict.
 
 CI is a gate for pull requests and a report for everything else: a direct
 publish lands before CI runs. The browser therefore never trusts the
-repository to be valid (next section).
+repository to be valid.
 
-### About consensus compilation
+## What a Pull does
 
-This template does **not** commit a pre-merged consensus artifact (like `merged.json`) to the repo.
-
-Instead, on **Pull** Cellucid (`github-sync.js`, `openSnapshot` /
+The repository holds no merged consensus: each browser compiles it from the
+contributors' files. A **Pull** (`github-sync.js`, `openSnapshot` /
 `validateAndLoadConfig` / `pullFiles`):
 
 1. Asks the repository metadata with `If-None-Match` (an unchanged answer is a
@@ -425,160 +424,10 @@ These come from GitHub, Cloudflare or the browser, not from Cellucid:
   Cloudflare with an HTML `503` without CORS headers, which the browser can
   only report as an unreachable Worker.
 
----
+## Sign-in and the Worker
 
-## GitHub App Authentication Setup (How Cellucid Signs In)
-
-This section explains the GitHub authentication infrastructure used by the
-Cellucid UI when you click **Continue with GitHub** in the Community Annotation
-panel.
-
-### The Worker (Auth + API Proxy)
-
-By default, Cellucid uses a Cloudflare Worker named:
-
-- Worker name: `cellucid-github-auth`
-- Worker endpoint: `https://api.cellucid.com` (a Cloudflare custom domain, `routes`
-  in `wrangler.community-annotations.jsonc`)
-- GitHub App callback: `https://api.cellucid.com/auth/callback`
-
-The deployed endpoint must advertise `"contractVersion": 3` and the exact route
-inventory below (`worker-contract.js`, shared by the Worker and the page).
-Cellucid performs that capability check before OAuth or any token-bearing
-request. An older Worker is reported as "… runs an older version (contract N)
-than this Cellucid (contract 3); its owner must redeploy the Worker."
-(`github-worker-outdated`); a newer one asks for a reload of Cellucid
-(`github-worker-newer`); a service that is not this Worker, or lacks one of
-its routes, is `github-worker-foreign` or `github-worker-route-missing`; a web
-page in its place (a network that asks to sign in, a proxy that blocks the
-address) is `github-worker-foreign` in words of its own, whatever its status. A
-Worker that cannot be reached is reported as unreachable, and one that answers
-with a 5xx as failing, not as incompatible.
-Increment the Worker and client contract version together for a required
-semantic change that would otherwise leave an older same-route deployment
-looking compatible.
-
-This worker is an **auth and bounded data proxy**:
-
-- `/auth/login` starts the GitHub OAuth flow for the **Cellucid GitHub App**
-- `/auth/callback` completes OAuth state and PKCE validation and hands the
-  page an expiring user token (8 hours) and its lifetime; the refresh token
-  stays in the worker, unused
-- `/auth/revoke` revokes a token at GitHub with the app's credentials
-  (**Sign out**)
-- `/auth/user` answers “who am I”; `/auth/installations` and
-  `/auth/installation-repos` answer “which repos did I install the app on”,
-  one GitHub page per request (`?page=N` → `{items, nextPage}`)
-- `/cap/lookup-cells` runs only Cellucid's fixed persisted CAP cell-type
-  lookup and returns a bounded, minimal result projection
-- `/graphql/snapshot` and `/graphql/blobs` run the two GraphQL queries the
-  Worker writes itself (a branch's commit and annotation listings; blobs by id)
-- `/api/repos/*` proxies the repository requests used by Cellucid to
-  `api.github.com/repos/*`
-
-Every successful CAP response contains exactly the pinned contract version
-alongside its data: `{ "contractVersion": 3, "results": [...],
-"omittedInvalidCount": number }`. Lookup kinds map to fixed APQ search fields:
-`name` uses the default name search, `ontology` searches only
-`ontologyTermId`, and `marker` searches only `markerGenes` and
-`canonicalMarkerGenes`.
-
-### Why This Is Safer Than PATs
-
-Compared to Personal Access Tokens, the GitHub App model:
-
-- Lets users install the app on **only specific repos**
-- Avoids asking for broad OAuth scopes like full `repo` access
-- Keeps the GitHub App client secret in Cloudflare Worker secrets
-- Constrains each user token to the intersection of the app's permissions and
-  the signed-in user's permissions
-
-### Security Notes (Frontend + Worker)
-
-Cellucid is designed so your GitHub credentials and tokens are not casually exposed:
-
-- The Cellucid UI never asks you to paste a token (no PAT handling in the UI).
-- The OAuth access token expires after 8 hours (GitHub's user tokens with
-  expiration). It is stored with its expiry only in the tab's `sessionStorage`:
-  a reload keeps the sign-in until it expires, then it is forgotten. Browsers
-  write `sessionStorage` to the profile on disk for session restore, which is
-  why the token is short-lived. **Sign out** revokes it at GitHub through the
-  worker and forgets it.
-- All GitHub calls are sent through the worker using `Authorization: Bearer <token>`.
-- The worker uses `ALLOWED_ORIGINS` as an exact browser CORS allowlist.
-- Before OAuth or any token-bearing request, the UI verifies the Worker's exact
-  current health contract version and route inventory with a tokenless
-  request and fails visibly if the deployment is stale.
-- CAP searches never carry the GitHub token or cookies. They require an exact
-  allowed browser origin, accept only the documented bounded search objects,
-  and cannot forward arbitrary GraphQL.
-- Name and ORCID profile autosuggestions send the field text to the public
-  `pub.orcid.org` expanded-search endpoint after three typed characters.
-  The browser omits credentials and the referrer, but the query leaves
-  Cellucid; no GitHub token, annotation content, or CAP state is attached.
-- Every route caches a successful CORS preflight for 7200 seconds
-  (`Access-Control-Max-Age`); each actual request still rechecks Origin.
-
-An `Origin` header is not authentication and can be forged by a non-browser
-client. Fixed CAP operations prevent arbitrary GraphQL forwarding, but the CORS
-allowlist does not stop anonymous requests. On the Workers Free plan, abuse
-cannot create a bill: it can only use up the account's daily request allowance
-(100,000 requests, reset at midnight UTC), after which Cloudflare answers with
-an error (1027) until the next day. Cloudflare's rate-limiting rules belong to
-a zone, a domain you have on Cloudflare, so they cover a custom domain
-(`api.cellucid.com`, in the `cellucid.com` zone) and never a `*.workers.dev`
-hostname; a limit is a WAF rate-limiting rule for `/cap/*` on that zone (a
-self-hosted deployment serves its Worker on its own Cloudflare domain to have
-one)
-([Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [rate limiting rules](https://developers.cloudflare.com/waf/rate-limiting-rules/)).
-Monitor usage without recording search text.
-
-After every Worker deployment, verify the root response reports
-`"contractVersion": 3`, then run these live UI smoke checks from an allowlisted
-Cellucid origin:
-
-1. Search CAP for `T cell` and confirm a bounded T-cell result.
-2. Search ontology for `CL:0000084` and confirm that exact ontology ID.
-3. Search markers for `CD3D` and confirm a result containing `CD3D` in its
-   general or canonical markers.
-
-### Self-Hosting / Using Your Own Worker
-
-If you want to run your own worker + GitHub App (recommended for organizations), follow:
-
-- `docs/github-oauth-cloudflare-setup.md`
-
-The checked-in Wrangler configuration deploys on the Cloudflare Workers Free
-plan (see *Limits* above). The setup guide explains the CPU diagnosis and when
-to move to Workers Paid with a configured CPU limit.
-
-Two values are compiled into the client; set both, rebuild Cellucid, and
-deploy the rebuilt site:
-
-- `DEFAULT_WORKER_ORIGIN` in
-  `assets/js/app/community-annotations/github-auth.js`: the Worker origin.
-- `appInstallUrl` in
-  `assets/js/app/ui/modules/community-annotation/github-connection-flow.js`:
-  the **Add repo** link,
-  `https://github.com/apps/cellucid-community-annotations/installations/new`,
-  which names cellucid.com's GitHub App by its slug. Replace the slug with your
-  own app's, or **Add repo** opens the wrong app's installation page.
-
-Local development pages may set
-`window.__CELLUCID_GITHUB_WORKER_ORIGIN__` to an exact HTTP(S) origin before
-Cellucid's application modules load.
-
-Notes:
-
-- Non-local builds refuse a runtime origin different from the compiled
-  `DEFAULT_WORKER_ORIGIN`.
-- The Worker `ALLOWED_ORIGINS` secret must contain the exact Cellucid page
-  origin. Production origins must use HTTPS; HTTP is accepted only for
-  canonical loopback development hosts.
-- The GitHub App must keep **Expire user authorization tokens** on; the
-  Worker refuses a token that never expires.
-- The self-hosting guide includes the GitHub App permissions, token-expiration
-  setting, required Worker secrets, deploy commands, executable contract tests,
-  live acceptance test, and exact failure diagnosis.
-
-This lets you keep the same repo template and UI while controlling the auth infrastructure.
+**Continue with GitHub** signs in through the Cloudflare Worker at
+`https://api.cellucid.com` (`annotation-worker/`). What it answers, how the
+GitHub App and the Worker are set up, how to run your own, the live checks
+after a deployment and what each failure means:
+`docs/github-oauth-cloudflare-setup.md`.

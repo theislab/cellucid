@@ -679,7 +679,7 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     const other = map.getByRole('checkbox', { name: 'Choose Renamed' });
     await pressAcross(page, other, async () => {
       await letGo();
-      await expect.poll(() => page.evaluate(() => globalThis.__fakeHistory.records.branches.find(each => each.id === 'b2').archived)).toBe(true);
+      await expect.poll(() => page.evaluate(() => globalThis.__fakeHistory.records.branches.find(each => each.id === 'b2')?.archived)).toBe(true);
     });
     await expect(other).toBeChecked();
     await map.locator('.app-dialog-close').click();

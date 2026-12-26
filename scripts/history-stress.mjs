@@ -29,8 +29,8 @@
  *
  * Each run is one Node process with `--expose-gc` (memory is read after a
  * collection). Run it alone: on a 16 GB machine, never beside another heavy
- * job. Nothing it
- * writes is committed; `tests/stress/RESULTS.md` records what it measured.
+ * job. Nothing it writes is committed; `tests/stress/RESULTS.md` says how to
+ * run it and where its figures are kept.
  */
 
 import { spawn, spawnSync } from 'node:child_process';

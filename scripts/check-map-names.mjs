@@ -63,7 +63,6 @@ export const NO_FILES = Object.freeze({
   'ghid_*.json': 'the same file by its name',
   'cellucid-annotations/': 'the folder of a person\'s own annotations in an annotation repository',
   'annotations/Users/': 'a misspelt folder the validator refuses, named to say so',
-  'merged.json': 'a consensus file an annotation repository never commits, named to say so',
   'cellucid-consensus.json': 'the consensus a person downloads from the app',
   '.cellucid-in-place.json': 'the marker a save writes into a person\'s Zarr folder',
   'deployed.json': 'the file each deployment adds to app.cellucid.com, saying which commit it serves',

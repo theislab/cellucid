@@ -21,7 +21,7 @@ import {
 import {
   createDataState,
 } from '../assets/js/app/state/core/data-state.js';
-import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
+import { cancellationKind } from '../assets/js/utils/abort.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { stillFieldText } from '../assets/js/app/unplaced-cells-notice.js';
 import { VELOCITY_STILL_SPEED } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';

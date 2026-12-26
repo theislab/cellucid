@@ -12,7 +12,7 @@ import test from 'node:test';
 import {
   ACTION_READ_INPUTS, catalogDocument, createActionCatalog, defineAction, isSteplessEffect,
 } from '../assets/js/app/actions/catalog.js';
-import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
+import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { DOMAIN_IDS, createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { exampleOf, schemaProblem, withDefaults } from '../assets/js/app/actions/schema.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';

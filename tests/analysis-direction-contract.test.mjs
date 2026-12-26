@@ -19,7 +19,6 @@ import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { CATEGORY_LISTING } from './helpers/category-listing.mjs';
 import { studyOfAmounts } from './helpers/composition-study.mjs';
 import { everyCellShown } from './helpers/every-cell-shown.mjs';
-import { heldCells } from './helpers/held-cells.mjs';
 
 /** Two conditions: T cells are three times as many in the second, and the gene is higher there. */
 const HEALTHY = ['healthy', 'disease'];

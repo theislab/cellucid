@@ -17,7 +17,6 @@ import {
   setFramePhaseDriver,
 } from '../assets/js/rendering/frame-phases.js';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
-import { WEBGL2_CONSTANTS as GL } from './helpers/fake-webgl2.mjs';
 
 const DRAWS = new Set(['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'multiDrawArraysWEBGL']);
 /** The index in `calls` of each mark and each draw from `from` on. */

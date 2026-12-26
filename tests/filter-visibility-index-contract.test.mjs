@@ -4,9 +4,6 @@ import test from 'node:test';
 import {
   DataStateFilterMethods,
 } from '../assets/js/app/state/managers/filter-manager.js';
-import {
-  DataStateColorMethods,
-} from '../assets/js/app/state/managers/color-manager.js';
 
 // A state carrying exactly what setCellVisibility touches. computeGlobalVisibility
 // is recorded rather than executed so these tests observe argument handling only;

@@ -185,7 +185,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
 
 import {
   categoryLabelText, createBy, createBranch, createGroup, createJournalEntry, createNote, createStep, createHistory, createTurn, emptyPatch,

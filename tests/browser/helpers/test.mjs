@@ -31,7 +31,6 @@ export {
   closePageWithApplicationRetirement,
   newContextWithoutJavaScript,
   retireContextApplications,
-  retirePageApplication,
 } from './retirement.mjs';
 
 /**

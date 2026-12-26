@@ -8,9 +8,7 @@ import {
 } from '../assets/js/app/analysis/operations/compute-manager.js';
 import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import {
-  CPU_CAPABLE_OPERATIONS,
   OperationType,
-  WORKER_CAPABLE_OPERATIONS
 } from '../assets/js/app/analysis/operations/operations.js';
 import { WorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { undoLater } from './helpers/teardown.mjs';

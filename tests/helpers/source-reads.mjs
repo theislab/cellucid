@@ -104,17 +104,6 @@ export function findSourceReads(file, text) {
     }
     return false;
   };
-  const mentions = (node, names) => {
-    let hit = false;
-    const visit = n => {
-      if (hit) return;
-      if (ts.isIdentifier(n) && names.has(n.text)) hit = true;
-      if (ts.isCallExpression(n) && textFunctions.has(calleeName(n) ?? '')) hit = true;
-      ts.forEachChild(n, visit);
-    };
-    visit(node);
-    return hit;
-  };
   // Names a test writes as a list (`const surfaces = ['app/x.js', …]`), and the names taken from one (a for…of
   // variable, the parameter of .map, .forEach and their kin over one).
   const nameLists = new Set();

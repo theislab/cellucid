@@ -534,16 +534,6 @@ function storeFromRgba(colors) {
   return Uint8Array.from(colors);
 }
 
-function copyBytes(view) {
-  return Uint8Array.from(
-    new Uint8Array(
-      view.buffer,
-      view.byteOffset,
-      view.byteLength,
-    )
-  );
-}
-
 function replaceCalculationNotifications(overrides) {
   const notifications = getNotificationCenter();
   const previous = {
@@ -1808,7 +1798,7 @@ test('view-state invalidation resets semantic caches without GPU buffer churn', 
 });
 
 test('a custom snapshot publishes its positions without building a tree, and a failed build is reported once', () => {
-  const { gl, renderer } = createRenderer();
+  const { renderer } = createRenderer();
   const snapshot = renderer.snapshotBuffers.get('snap_1');
   renderer._positions = snapshot.positions.slice();
   renderer._liveGeometryGeneration = 2;

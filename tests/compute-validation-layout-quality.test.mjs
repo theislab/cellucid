@@ -32,7 +32,7 @@ import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { dense } from './helpers/anndata-store.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
-import { LATENT, openComputePage, plantedLatent, readElement, stepsOf } from './helpers/compute-page.mjs';
+import { LATENT, openComputePage, plantedLatent, readElement } from './helpers/compute-page.mjs';
 import { datasetReader, readRows } from './helpers/dataset-folder.mjs';
 import { unpacked } from './helpers/numerics-fixtures.mjs';
 

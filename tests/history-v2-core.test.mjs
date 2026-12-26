@@ -565,7 +565,7 @@ test('a turn that made no step (it only read, or changed nothing) has no record:
 // Provenance, search, reads
 
 test('stale: a result whose inputs changed since, with the step that made it stale', async () => {
-  const { history, act, step } = await makePage();
+  const { act, step } = await makePage();
   await step('a.set', { v: 1 });
   const derived = await step('c.derive');
   assert.deepEqual(derived.reads.filters !== undefined && derived.reads.colors !== undefined, true, 'a step records what it read');

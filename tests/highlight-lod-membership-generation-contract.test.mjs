@@ -8,7 +8,6 @@ import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js'
 import { requireLodMembership } from '../assets/js/rendering/high-perf/renderer-contracts.js';
 import { HighlightRenderer } from '../assets/js/rendering/highlight-renderer.js';
 import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
-import { extractConnectivityEdges } from '../assets/js/data/connectivity-edges.js';
 
 const FULL_DETAIL_ADMISSION = 0xff;
 

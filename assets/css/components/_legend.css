@@ -222,7 +222,7 @@
 }
 
 /* Scoped to the row so it outranks the global `input[type="checkbox"]`
-   reset (0,1,1), which used to zero this margin and press the tick against
+   reset (0,1,1), which would zero this margin and press the tick against
    the swatch. */
 .legend-item > .legend-checkbox {
   width: var(--control-check-size);

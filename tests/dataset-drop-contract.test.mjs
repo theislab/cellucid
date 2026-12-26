@@ -6,7 +6,6 @@ import {
   describeDatasetDrop,
 } from '../assets/js/app/ui/modules/dataset-drop.js';
 import { readFolderEntry } from '../assets/js/data/local-folder.js';
-import { cellucidFileOfName } from '../assets/js/data/input-formats.js';
 
 function fileItem(name, entry = null) {
   const file = new File([new Uint8Array([1])], name);

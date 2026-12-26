@@ -23,7 +23,6 @@ import { existsSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
@@ -146,7 +145,6 @@ for (const schema of SCHEMAS) {
 // The documentation's defaults tables.
 // ---------------------------------------------------------------------------
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DOCS_ROOT = pythonDocsRoot();
 const ANALYSIS_DOCS = path.join(DOCS_ROOT, 'user_guide', 'web_app', 'h_analysis');
 

@@ -438,7 +438,10 @@ correct the GitHub App callback before testing sign-in.
 
 Production uses the exact `DEFAULT_WORKER_ORIGIN` constant in
 `assets/js/app/community-annotations/github-auth.js`. Set it to the deployed
-Worker origin, rebuild Cellucid, and deploy the rebuilt site.
+Worker origin, rebuild Cellucid, and deploy the rebuilt site. With a GitHub App
+of your own, set `GITHUB_APP_INSTALL_URL` in
+`assets/js/app/ui/modules/community-annotation/github-connection-flow.js` in the
+same change: it names the app by its slug, and **Add repo** opens it.
 
 Local Cellucid pages may set
 `window.__CELLUCID_GITHUB_WORKER_ORIGIN__` to an exact HTTP(S) Worker origin

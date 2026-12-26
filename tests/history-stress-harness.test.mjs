@@ -3,16 +3,15 @@
  * at a size the contract suite runs in seconds: a mixed history of a few
  * hundred steps with branches and histories, and every kind of step alone.
  * It keeps the suite runnable as the history changes; the figures themselves
- * are measured by `npm run
- * stress:history` and recorded in `tests/stress/RESULTS.md`, never asserted
- * here: a timing on a shared runner is not a result.
+ * are measured by `npm run stress:history` (`tests/stress/RESULTS.md`), never
+ * asserted here: a timing on a shared runner is not a result.
  */
 // It reads the process's resident memory: the harness's memory guard, which skips a load back past half of it.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { CONNECTOR_RESULT_CHARACTERS, MIX, STEP_KINDS, runMixedHistory, runStepKinds } from './stress/history-stress.mjs';
+import { MIX, STEP_KINDS, runMixedHistory, runStepKinds } from './stress/history-stress.mjs';
 
 test('a mixed history is built, measured at each checkpoint and loads back whole from its session file', async () => {
   const result = await runMixedHistory({

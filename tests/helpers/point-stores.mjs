@@ -26,11 +26,6 @@ export function vertexArrayOver(gl, positions, colors, dimension) {
   return vertexArray;
 }
 
-/** The buffers of a store (or the buffer itself, for a raw handle). */
-export function buffersOf(store) {
-  return store instanceof PointStore ? store.segments.map(segment => segment.buffer) : [store];
-}
-
 // The one buffer or VAO each one-segment store or vertex array held, so a
 // test can still name it after it was deleted: recorded when a test first
 // looks, and by deletion itself (the prototypes' `delete` is wrapped here,

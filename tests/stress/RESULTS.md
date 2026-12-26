@@ -59,8 +59,7 @@ CELLUCID_HISTORY_STRESS=1 CELLUCID_HISTORY_STRESS_OUT=<file.json> \
 ## Where the results are
 
 Section "Measurements that justify it" of
-`33_decisions_actions_domains_and_history.md`: the conditions of each run, the mixed history at
-each size, the recorder by step kind, the bytes per kind and where they go by domain, what breaks
-first, the real page (recording on against bypassed, the timeline and the graph), the Python and
-R readers, and the cost of persistence. When the suite is run again, add the new figures there in
-the same change, beside the ones they are compared with.
+`33_decisions_actions_domains_and_history.md`: the conditions of every run, the history at each
+size, the bytes a step of each kind adds, the real page (recording on against bypassed, the State
+panel's graph, the page's memory), and Python and R reading a session file. When the suite is run
+again, put the new figures there in place of the ones they replace, in the same change.

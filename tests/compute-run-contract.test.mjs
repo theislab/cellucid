@@ -78,7 +78,7 @@ import { STATED_KEPT_READ_MS, STATED_MEMORY_READ_MS, linkReadMs } from '../asset
 import { MEMORIES_A_PAGE } from '../assets/js/utils/large-arrays.js';
 import { heldMachine, holdMachine } from '../assets/js/utils/machine.js';
 import { defineExample } from './helpers/define-example.mjs';
-import { array, categorical, dense, group, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
+import { array, dense, group, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
 import { priceChain } from './helpers/chain-price.mjs';
 import { openGenesOf } from './helpers/cite-state.mjs';
 import { RESIDENCY_SHARES, memoryAllowanceBytes, memoryReport, onMemoryChange, setWorkingSet, workingSetBytes } from '../assets/js/data/memory-budget.js';

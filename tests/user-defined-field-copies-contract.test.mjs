@@ -429,7 +429,6 @@ test('the categories of a field say what percent of each the view hides, once it
 
 test('two deleted fields of one name: the field list names both, and Restore and Delete for good each act on the one named by its place', async t => {
   const { getActions } = await import('../assets/js/app/actions/index.js');
-  const { ActionRefused } = await import('../assets/js/app/actions/dispatcher.js');
   const { installFieldActions } = await import('../assets/js/app/state/actions/field-actions.js');
   const { getFieldRegistry } = await import('../assets/js/app/utils/field-registry.js');
   const { createDatasetReads } = await import('../assets/js/app/reads/dataset.js');

@@ -169,7 +169,7 @@ test.describe('in a window whose storage lasts', () => {
     await expect.poll(() => page.evaluate(() => window._cellucidState.getViewLayoutKey('live'))).toBe(layoutKey);
     expect(await page.evaluate(() => window._cellucidState.getDataMapping().knn)).toBe('pushed_graph');
     // The view shows it again: its values were stored again by the page's maker, from the step's arrays in IndexedDB.
-    await expect.poll(() => page.evaluate(() => window._cellucidCompute.results().find(row => row.result === 'obsm/X_pushed').state)).toBe('ready');
+    await expect.poll(() => page.evaluate(() => window._cellucidCompute.results().find(row => row.result === 'obsm/X_pushed')?.state)).toBe('ready');
     expect(await drawnAsPushed()).toEqual({ stored: true, drawn: true, edges: 300 });
     expect(await page.evaluate(() => window._cellucidHistories.current().pool.stats().read)).toBeGreaterThan(readBefore);
     expect(await page.evaluate(() => window._cellucidHistories.current().active.steps.size)).toBe(stepsBefore);

@@ -14,7 +14,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { validateDataMapping } from '../assets/js/data/data-mapping.js';
 import {
   VIEWER_BINARY_COMMAND_HEADER_FIELDS,
   VIEWER_BINARY_EVENT_HEADER_FIELDS,

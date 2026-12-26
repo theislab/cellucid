@@ -50,8 +50,6 @@ export function authorizeUrl({ clientId, redirectUri = CLAUDE_REDIRECT, challeng
   return url.href;
 }
 
-export const APPROVER_COOKIE = '__Host-cellucid-approver';
-
 /**
  * Start an authorization in a browser: `cookie` is the approver cookie that
  * browser holds already (null: none). Returns the page, the connect code and

@@ -11,7 +11,7 @@
  * same bytes in every engine, the determinism specs'.
  */
 import { expect, test } from './helpers/test.mjs';
-import { act, expectPriced, look } from './helpers/compute-rows.mjs';
+import { act, look } from './helpers/compute-rows.mjs';
 import { idle, openRow, runFromRow } from './helpers/compute-workflow.mjs';
 import { SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';

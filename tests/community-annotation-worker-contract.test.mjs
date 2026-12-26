@@ -17,16 +17,6 @@ function request(path, options = {}) {
   return new Request(`https://worker.example${path}`, options);
 }
 
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, reject, resolve };
-}
-
 async function responseJson(response) {
   return parseExactJson(await response.text(), {
     path: `worker HTTP ${response.status} response`,

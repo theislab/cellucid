@@ -320,7 +320,7 @@ test('a 3-column array in 2D and a 2-column one in 1D: views, highlight, figure 
   await page.locator('#categorical-field').selectOption('cell_type');
   // The field loads before its categories can be highlighted.
   await expect.poll(() => page.evaluate(() => window._cellucidState.obsData.fields
-    .find(field => field.key === 'cell_type').codes?.length ?? 0)).toBe(300);
+    .find(field => field.key === 'cell_type')?.codes?.length ?? 0)).toBe(300);
   await page.evaluate(() => {
     const state = window._cellucidState;
     const fieldIndex = state.obsData.fields.findIndex(field => field.key === 'cell_type');

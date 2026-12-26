@@ -117,7 +117,6 @@ test('the principal-component start is the first principal components, each stre
 test('one epoch of two joined vertices is the paper\'s forces, with det-math\'s power', () => {
   const a = 0.6;
   const b = 1.3;
-  const epochs = 10;
   const seed = 5;
   const negatives = 4;
   // Two cells apart along the first axis only: stretched, the start is (0, 0) and (10, 0).

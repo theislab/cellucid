@@ -20,9 +20,6 @@ import {
   DetailedAnalysisUI,
 } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import {
-  FormBasedAnalysisUI,
-} from '../assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js';
-import {
   clearPlotOptions,
   renderPlotOptions,
 } from '../assets/js/app/analysis/ui/components/options.js';

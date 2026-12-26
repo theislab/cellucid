@@ -115,7 +115,8 @@ shows in the rounds below the list.
    `expect.poll(…)`, `until(…)`: never one look, a pause, or a number of turns.
    (`unseen-steps-contract`, `fixed-waits-contract`,
    `browser-spec-counted-waits-contract`) A value your own script reads from the
-   page once is not found by them: poll it.
+   page once is not found by them: poll it. A poll ends at the first throw, so
+   its question answers undefined while there is nothing yet (`find(…)?.label`).
 3. **Count work, do not time it.** Calls, tasks, frames drawn. A test that has
    to compare a time is tagged `BROWSER_ALONE_TAG` and runs in no push.
    (`test-suites-contract`) A contract test sets no time limit of its own: the

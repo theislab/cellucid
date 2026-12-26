@@ -26,7 +26,6 @@ import { runForm as pressRun } from './helpers/run-form.mjs';
 const { ANALYSIS_MODES, analysisModeNamed, analysisModeOfId } = await import('../assets/js/app/analysis/options/analysis-modes.js');
 const { followed, labelNow, namesShown, renames } = await import('../assets/js/app/analysis/options/followed-names.js');
 const { COMPARED_ANALYSES } = await import('../assets/js/app/analysis/options/compare-options.js');
-const { comparisonsOf } = await import('../assets/js/app/analysis/compare/comparison.js');
 const { DataLayer } = await import('../assets/js/app/analysis/data/data-layer.js');
 const { createMultiVariableAnalysis } = await import('../assets/js/app/analysis/stats/multi-variable-analysis.js');
 const { followedResult, nameInResult, renamedWords } = await import('../assets/js/app/analysis/shared/result-names.js');

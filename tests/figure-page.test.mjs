@@ -13,7 +13,7 @@ import test from 'node:test';
 import { panelMarkup, pageSvg } from '../assets/js/app/figure-page/compose.js';
 import { changesSince, dataNow, plotReads, viewReads } from '../assets/js/app/figure-page/data-record.js';
 import { createFigurePage } from '../assets/js/app/figure-page/index.js';
-import { EMPTY_PAGE, LETTER_STRIP_MM, PANEL_GAP_MM, markOf, panelNamed, panelsOf, placePage, placeUnder, placesToMove, rowsOf, rowsWithMoved, sharesWithBorder, withPanels } from '../assets/js/app/figure-page/page.js';
+import { EMPTY_PAGE, LETTER_STRIP_MM, PANEL_GAP_MM, markOf, panelNamed, panelsOf, placePage, placeUnder, placesToMove, rowsWithMoved, sharesWithBorder, withPanels } from '../assets/js/app/figure-page/page.js';
 import { createFigureDomain } from '../assets/js/app/state/domains/figure.js';
 import { withDefaults } from '../assets/js/app/actions/schema.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
